@@ -942,6 +942,11 @@ int lc_halo(const int *nxyz,
 /**
  * Bin radii for `cutoff * depth`. `out_width` receives three counts.
  *
+ * Nonzero when `bin_width` or `out_width` is null, `cutoff` is not
+ * finite or is negative, `cutoff * depth` is not finite, or a
+ * positive length divided by a positive width is not finite or its
+ * ceiling does not fit in `uint32_t`.
+ *
  * # Safety
  *
  * `bin_width` is readable for 3 doubles. `out_width` is writable for

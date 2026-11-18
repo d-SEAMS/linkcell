@@ -928,6 +928,14 @@ A non-finite lattice vector is `BadBox` from the `Cell` constructor, before any 
 `TooManyImages`, `TooManyCells`, and `Degenerate`. Its `Overflow` cases include a
 point count above `u32::MAX` and a relative periodic image offset that
 does not fit the stored shift.
+`pairs_within_pbc` and `pairs_open` also return `NonFinite` for a non-finite coordinate.
+On an open or mixed cell their `Overflow` is a bin floor, a relative image, or
+`shift + image_i - image_j` (and its negation on a full list) that does not fit in `i32`.
+`TooManyImages` on an open or mixed cell is also a stencil reach `ceil(cutoff / edge)`
+that is not finite or above `i32::MAX - 2`.
+`halo_width` returns `BadCutoff` when `cutoff` is not finite or is negative, or when
+`cutoff * depth` is not finite, and `Overflow` when a positive length over a positive
+width is not finite or its ceiling does not fit in `u32`.
 Positions and cell vectors share one length unit.
 `dist2` is that unit squared.
 `cutoff` and `cell_hint` are lengths in that unit.

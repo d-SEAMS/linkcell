@@ -322,6 +322,11 @@ pub struct PartScore {
 /// Axis `i` gets the smallest integer `r` with `r * bin_width[i]` at
 /// least that length. `depth` is the number of cutoff shells the
 /// caller must cover. Zero cutoff or zero depth is a zero radius.
+///
+/// Returns [`Error::BadCutoff`] when `cutoff` is not finite or is
+/// negative, or when `cutoff * depth` is not finite, and
+/// [`Error::Overflow`] when a positive length divided by a positive
+/// width is not finite or its ceiling does not fit in `u32`.
 pub fn halo_width(cutoff: f64, depth: u32, bin_width: [f64; 3]) -> Result<[u32; 3], Error> {
     if !cutoff.is_finite() || cutoff < 0.0 {
         return Err(Error::BadCutoff);
