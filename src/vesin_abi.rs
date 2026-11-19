@@ -164,6 +164,8 @@ impl NeighborCalc {
     ///
     /// `periodic` is three axis flags. A false flag returns
     /// [`Error::Partial`] from this function; the C entry tries vesin.
+    /// A finite negative `skin` selects `0.1 * cutoff` before the list
+    /// is built. `skin == 0` uses [`crate::pairs_within_columns`].
     pub fn compute(
         &mut self,
         xyz: &[[f64; 3]],

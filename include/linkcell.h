@@ -1423,8 +1423,10 @@ int lc_pairs_within_csr(const double *xyz,
  *
  * `xyz` is readable for `n * 3` doubles. `simbox`, if any axis is
  * periodic, points at one `lc_cell`. `pbc`, if non-null, is three
- * ints. `mask`, if non-null, is `n` ints. `out_count` is writable.
- * On a fill, `out` is writable for `cap` rows.
+ * ints. `mask`, if non-null, is readable for `n` ints (caller
+ * precondition: C passes no mask length, and passing a shorter buffer
+ * is undefined behaviour). `out_count` is writable. On a fill, `out`
+ * is writable for `cap` rows.
  */
 int lc_pairs_within_pbc(const double *xyz,
                         size_t n,
