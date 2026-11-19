@@ -539,8 +539,10 @@ pub fn partition_graph(graph: &CellGraph, request: PartRequest) -> Result<Vec<u3
 /// Curve split on the device, including the copies both ways.
 ///
 /// The result is the prefix assignment, with no refinement pass.
-/// [`Error::NoDevice`] means the driver is absent. A mismatch with the
-/// host histogram is [`Error::DeviceMismatch`].
+/// [`Error::NoDevice`] means the driver is absent or the device call
+/// failed, and is also returned when `method` is not Morton or Hilbert
+/// (with or without refinement). A mismatch with the host histogram is
+/// [`Error::DeviceMismatch`].
 pub fn curve_split_device(
     xyz: &[[f64; 3]],
     sim: &Cell,

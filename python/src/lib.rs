@@ -632,8 +632,11 @@ fn cell_graph_py<'py>(
 /// `rcb-fm`, `multi`, or `scotch`. `balance` of `None` selects
 /// `1 + parts * w_max / total`, where `w_max` is the heaviest cell
 /// weight and `total` is the sum of the cell weights.
-/// `device` runs the curve split on CUDA and raises when that device
-/// is absent.
+/// `device` runs the curve split on CUDA and raises `RuntimeError` when
+/// that device is absent, the method is not a curve, or the device
+/// split disagrees with the host. A singular cell raises `ValueError`.
+/// `parts == 0`, and a `balance` that is not finite, is below 1, does
+/// not scale into a `u64`, or rounds below 1, raise `RuntimeError`.
 #[pyfunction]
 #[pyo3(
     name = "partition",
@@ -675,6 +678,10 @@ fn partition_py<'py>(
 }
 
 /// Three bin radii for `cutoff * depth`.
+/// `bin_width` must have length 3 (`ValueError` otherwise). A cutoff
+/// that is not finite or is negative, a non-finite `cutoff * depth`,
+/// and a positive length over a positive width whose ratio is not
+/// finite or whose ceiling does not fit in `uint32` raise `RuntimeError`.
 #[pyfunction]
 #[pyo3(name = "halo_width")]
 fn halo_width_py(cutoff: f64, depth: u32, bin_width: Vec<f64>) -> PyResult<(u32, u32, u32)> {

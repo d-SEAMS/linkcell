@@ -594,7 +594,9 @@ void lc_vesin_free(struct lc_vesin_list *neighbors);
 ```
 
 The caller zero-initializes the output list before its first call and
-may pass it back to reuse its buffers. A zero return is success. On
+may pass it back to reuse its buffers. A zero return is success (and
+sets `*error_message` to `NULL`). If `error_message` itself is `NULL`,
+the call returns `1` immediately without writing it. Otherwise, on
 failure, `error_message` receives a borrowed string. The output pointers
 remain owned by the list and are valid until its next call or
 `lc_vesin_free`. `lc_vesin_free` accepts a null pointer, releases a list
@@ -777,7 +779,8 @@ The grid keeps no pointer of the caller.
 `knearest` returns an owning packed `Neighbours` (`n * k` ints).
 `knearest_into` writes a caller buffer and requires `out_len == n * k`.
 Neither returns `std::vector<std::vector<int>>`.
-Failure throws `linkcell::Error`.
+Failure throws `linkcell::Error`, and `Neighbours::neighbour` and
+`Neighbours::dist2` throw `std::out_of_range` when `i >= n()` or `j >= k()`.
 Requires C++17.
 
 `ShiftedPair` has the layout of `lc_pair`.
@@ -792,7 +795,7 @@ When that is short it resizes `out` and copies the kept rows, so a reused `PairC
 Edge weights are pair counts from `lc_pairs_within` with `half` set.
 `lc_partition` writes one domain id per cell.
 `method` is 0 Morton, 1 Hilbert, 2 recursive coordinate bisection (RCB), 3 Hilbert plus Fiduccia-Mattheyses, 4 bisection plus that pass, 5 Scotch, 6 multilevel, 7 parallel Scotch.
-`balance <= 0` selects `1 + parts * w_max / total`, where `w_max` is the heaviest cell weight and `total` is the sum of the cell weights.
+`balance <= 0` (including `-INFINITY`) selects `1 + parts * w_max / total`, where `w_max` is the heaviest cell weight and `total` is the sum of the cell weights; `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past `UINT64_MAX` fails.
 That is the tightest bound a cell-aligned cut can promise, and it is the ratio the d-SEAMS domain driver derives per frame.
 `lc_halo_width` writes three bin radii for `cutoff * depth`.
 `lc_halo` writes the ghost cell ids.
@@ -899,9 +902,9 @@ A null function removes the hook, and the device partition then reports that no 
 | `Overflow` | A size, index, graph weight, open-cell coordinate, or periodic image offset does not fit its representation (`n * k overflows`) |
 | `NdProduct` | `n * d` does not fit in `usize` (`n * d overflows`) |
 | `DistanceOverflow` | An N-dimensional distance overflowed binary64 (`distance overflowed`) |
-| `BadPartition` | The part count is zero, or the balance bound is below 1 |
+| `BadPartition` | The part count is zero, or the balance bound is not usable |
 | `BadGraph` | The cell graph must be a square compressed sparse row (CSR) of that grid |
-| `NoDevice` | A device curve split was requested and no device is loaded |
+| `NoDevice` | A device curve split was requested and no device is loaded, the device call failed, or the method is not a curve |
 | `ScotchDisabled` | Scotch support was not compiled in |
 | `TooManyImages` | The periodic image count exceeds 2^24 |
 | `Degenerate` | A periodic face width is zero or non-finite (`periodic cell is degenerate: a face width is zero or non-finite`). A positive finite width is cutoff-aware and uses the image and bin caps. An open axis is replaced before this test |
