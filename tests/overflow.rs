@@ -147,6 +147,15 @@ fn mixed_image_shift_outside_i32_is_overflow() {
 }
 
 #[test]
+fn open_cell_tiny_edge_quotient_overflows() {
+    let xyz = [[1.0e308, 0.0, 0.0]];
+    assert_overflow(pairs_open(&xyz, 1.0, Some(1.0e-10)));
+    let tiny = Cell::ortho(1.0e-10, 1.0, 1.0).unwrap();
+    let query = PbcQuery::new([true, false, false], 1.0e-11);
+    assert_overflow(pairs_within_pbc(&xyz, &tiny, &query));
+}
+
+#[test]
 fn halo_width_ratio_overflows() {
     assert_overflow(halo_width(1.0, 1, [1.0e-10, 1.0, 1.0]));
     assert_overflow(halo_width(1.0, 1, [1.0e-300, 1.0, 1.0]));
