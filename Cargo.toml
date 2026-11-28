@@ -43,7 +43,8 @@ scotch = []
 ptscotch = []
 
 [dependencies]
-minimage = { version = "0.2.3", default-features = false }
+# Unreleased: the commit that stores a diagonal cell with positive edges.
+minimage = { git = "https://github.com/lode-org/minimage", rev = "c9085f0", default-features = false }
 capnp = { version = "0.21", optional = true }
 rayon = { version = "1.10", optional = true }
 

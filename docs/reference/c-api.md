@@ -25,8 +25,9 @@ Lattice vectors are rows `a`, `b`, `c` (the same order vesin uses) plus an origi
 A cell is accepted when its determinant is finite and at least `1e-18` in magnitude, in the cube of the length unit, and every face width is positive.
 The bound is absolute, so a cell given in a unit that puts its determinant outside that range is refused; a host with such lengths scales positions, cell, and cutoff by a power of two, which changes no rounding, and searches at lengths near one.
 A left-handed cell is accepted.
-A diagonal cell is searched with its edge lengths as its widths, so each periodic edge must be positive: a negative edge names the same lattice and is refused, and the host passes the length.
-Both refusals are `singular or non-positive cell`.
+A refused cell is `singular or non-positive cell`.
+A negative edge of a diagonal cell is its length: `diag(-15, -15, 15)` spans the lattice of `diag(15, 15, 15)`, and the search stores each vector with a positive diagonal entry, so it returns the rows of the lengths, and an integer shift counts the positive vector.
+A sheared cell keeps the vectors it was given, whatever their signs.
 
 ## Search
 

@@ -684,12 +684,14 @@ fn a_visit_can_stop_the_walk() {
     }
 }
 
-/// A diagonal cell with a negative periodic edge names the same lattice
-/// as the cell with that edge positive, but the search takes an edge as
-/// its width. It is refused, where it once returned a part of the pairs,
-/// and the cell with the lengths gives the pairs of a brute-force scan.
+/// A diagonal cell with a negative periodic edge names the lattice of
+/// the cell with that edge positive, and the cell stores it that way:
+/// every search returns the rows of the cell with the lengths, with the
+/// same shifts and the same bits in every distance. Where an edge was
+/// once refused, and before that returned a part of the pairs, the rows
+/// are also those of a brute-force scan over the images.
 #[test]
-fn a_negative_edge_on_a_diagonal_cell_is_refused() {
+fn a_negative_edge_on_a_diagonal_cell_is_its_length() {
     let turned = Cell::from_vectors(
         [-15.0, 0.0, 0.0],
         [0.0, -15.0, 0.0],
@@ -698,78 +700,66 @@ fn a_negative_edge_on_a_diagonal_cell_is_refused() {
     )
     .unwrap();
     let lengths = Cell::ortho(15.0, 15.0, 15.0).unwrap();
+    assert_eq!(turned.h(), lengths.h(), "the stored basis is the lengths");
     let xyz = points(ortho(15.0, 15.0, 15.0), 300, -1.0, 1.0, 0x77);
     let cutoff = 3.0;
-    assert_eq!(
-        pairs_within(&xyz, &turned, cutoff, None, None, true).err(),
-        Some(Error::BadBox)
-    );
-    assert_eq!(
-        RowGrid::build(&xyz, &turned, &PbcQuery::periodic(cutoff)).err(),
-        Some(Error::BadBox)
-    );
-    // With an open axis the cell is rebuilt around the periodic rows. It
-    // is then either still diagonal, and refused, or general, and searched
-    // in a basis that reads the sign: the pairs are those of the lengths.
+    let sorted = |rows: Vec<Pair>| {
+        let mut keys: Vec<Row> = rows.iter().map(key).collect();
+        keys.sort_unstable();
+        keys
+    };
+
+    // The fully periodic list, half and full.
+    for half in [true, false] {
+        let want = sorted(pairs_within(&xyz, &lengths, cutoff, None, None, half).unwrap());
+        assert!(!want.is_empty());
+        let got = sorted(pairs_within(&xyz, &turned, cutoff, None, None, half).unwrap());
+        assert_eq!(got, want, "pairs_within, half {half}");
+    }
+
+    // The query list, the CSR list, and the row grid, on the periodic
+    // cell and with open axes, where the cell is rebuilt around the
+    // periodic rows.
     for periodic in [
+        [true, true, true],
         [true, false, true],
         [false, true, false],
         [true, true, false],
     ] {
-        let query = PbcQuery::new(periodic, cutoff).half(true);
-        let listed = |cell: &Cell| {
-            pairs_within_pbc(&xyz, cell, &query).map(|rows| {
-                let mut keys: Vec<(usize, usize)> = rows.iter().map(|p| (p.i, p.j)).collect();
-                keys.sort_unstable();
-                keys
-            })
-        };
-        let want = listed(&lengths).unwrap();
-        assert!(!want.is_empty());
-        match listed(&turned) {
-            Err(err) => {
-                assert_eq!(err, Error::BadBox, "{periodic:?}");
-                assert_eq!(
-                    RowGrid::build(&xyz, &turned, &query).err(),
-                    Some(Error::BadBox),
-                    "{periodic:?}"
-                );
-            }
-            Ok(got) => {
-                assert_eq!(got, want, "{periodic:?}");
-                let grid = RowGrid::build(&xyz, &turned, &query).unwrap();
-                let mut rows: Vec<(usize, usize)> = visited(&grid, true)
-                    .iter()
-                    .map(|row| (row.0, row.1))
-                    .collect();
-                rows.sort_unstable();
-                assert_eq!(rows, want, "{periodic:?}: row grid");
-            }
+        for half in [true, false] {
+            let query = PbcQuery::new(periodic, cutoff).half(half);
+            let want = sorted(pairs_within_pbc(&xyz, &lengths, &query).unwrap());
+            assert!(!want.is_empty(), "{periodic:?}");
+            let got = sorted(pairs_within_pbc(&xyz, &turned, &query).unwrap());
+            assert_eq!(got, want, "pairs_within_pbc {periodic:?} half {half}");
+
+            let mut csr_want = linkcell::PairCsr::default();
+            let mut csr_got = linkcell::PairCsr::default();
+            linkcell::pairs_within_csr(&xyz, &lengths, &query, true, &mut csr_want).unwrap();
+            linkcell::pairs_within_csr(&xyz, &turned, &query, true, &mut csr_got).unwrap();
+            assert_eq!(
+                csr_got.offsets, csr_want.offsets,
+                "csr {periodic:?} half {half}"
+            );
+            assert_eq!(csr_got.cols, csr_want.cols, "csr {periodic:?} half {half}");
+            let bits = |csr: &linkcell::PairCsr| -> Vec<u64> {
+                csr.dist2.iter().map(|d| d.to_bits()).collect()
+            };
+            assert_eq!(
+                bits(&csr_got),
+                bits(&csr_want),
+                "csr {periodic:?} half {half}"
+            );
+
+            let grid = RowGrid::build(&xyz, &turned, &query).unwrap();
+            let mut rows = visited(&grid, half);
+            rows.sort_unstable();
+            assert_eq!(rows, want, "row grid {periodic:?} half {half}");
         }
     }
-    // An open axis has no edge to fold by, so its sign is not read.
-    let open_z = Cell::from_vectors(
-        [15.0, 0.0, 0.0],
-        [0.0, 15.0, 0.0],
-        [0.0, 0.0, -15.0],
-        [0.0; 3],
-    )
-    .unwrap();
-    let slab = PbcQuery::new([true, true, false], cutoff);
-    assert_eq!(
-        pairs_within_pbc(&xyz, &open_z, &slab.half(true))
-            .unwrap()
-            .len(),
-        pairs_within_pbc(
-            &xyz,
-            &lengths,
-            &PbcQuery::new([true, true, false], cutoff).half(true)
-        )
-        .unwrap()
-        .len()
-    );
+
     // The lengths: every pair of a scan over the images.
-    let found = pairs_within(&xyz, &lengths, cutoff, None, None, true).unwrap();
+    let found = pairs_within(&xyz, &turned, cutoff, None, None, true).unwrap();
     let mut brute = 0usize;
     for i in 0..xyz.len() {
         for j in i + 1..xyz.len() {
@@ -1446,13 +1436,14 @@ mod c_abi {
         assert_eq!(fails(&args(&near, &speck, PPP, 10.0)).0, TOO_MANY_IMAGES);
         let bad = [[1.0, f64::NAN, 1.0], [2.0, 1.0, 1.0]];
         assert_eq!(fails(&args(&bad, &cube, PPP, 3.0)).0, NON_FINITE);
+        // A negative edge of a diagonal cell is its length, not a bad cell.
         let turned = raw([[-10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        assert!(Grid::build(&ops, &args(&near, &turned, PPP, 3.0)).is_ok());
+        let flat = raw([[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]]);
         assert_eq!(
-            fails(&args(&near, &turned, PPP, 3.0)),
+            fails(&args(&near, &flat, PPP, 3.0)),
             (BAD_CELL, "singular or non-positive cell".to_owned())
         );
-        let flat = raw([[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]]);
-        assert_eq!(fails(&args(&near, &flat, PPP, 3.0)).0, BAD_CELL);
         assert_eq!(
             fails(&args(&near[..0], &cube, PPP, 3.0)),
             (EMPTY, "no points".to_owned())
@@ -1755,6 +1746,35 @@ mod c_abi {
                 });
             }
         });
+    }
+
+    /// The C build takes `diag(-15, -15, 15)` as the cube of edge 15:
+    /// the rows, their shifts, distances, and vectors are those of the
+    /// lengths, on the periodic cell and with an open axis.
+    #[test]
+    fn a_negative_diagonal_edge_gives_the_rows_of_its_length() {
+        let ops = ops();
+        let turned = raw([[-15.0, 0.0, 0.0], [0.0, -15.0, 0.0], [0.0, 0.0, 15.0]]);
+        let lengths = raw(ortho(15.0, 15.0, 15.0));
+        let xyz = points(ortho(15.0, 15.0, 15.0), 300, -1.0, 1.0, 0x77);
+        let n = xyz.len() as u64;
+        for periodic in [PPP, [true, true, false]] {
+            for half in [true, false] {
+                let read = |cell: &LcCell| {
+                    let grid = Grid::build(&ops, &args(&xyz, cell, periodic, 3.0)).unwrap();
+                    let mut seen = Seen::default();
+                    assert_eq!(grid.rows(0, n, half, &mut seen), OK);
+                    let mut cursor = grid.cursor(0, half);
+                    assert_eq!(grid.drain(&mut cursor, n, 17), seen.rows);
+                    seen
+                };
+                let want = read(&lengths);
+                let got = read(&turned);
+                assert!(!want.rows.is_empty());
+                assert_eq!(got.rows, want.rows, "{periodic:?} half {half}");
+                assert_eq!(got.vectors, want.vectors, "{periodic:?} half {half}");
+            }
+        }
     }
 
     /// One `NeighborRequest` in the stream framing, written word by word

@@ -1206,8 +1206,7 @@ pub const LC_STATUS_TOO_MANY_IMAGES: i32 = 4;
 /// A coordinate is not finite.
 pub const LC_STATUS_NON_FINITE: i32 = 5;
 /// The cell is singular, has a determinant outside the accepted range,
-/// a zero or non-finite periodic face width, or a negative periodic
-/// edge on a diagonal cell.
+/// or has a zero or non-finite periodic face width.
 pub const LC_STATUS_BAD_CELL: i32 = 6;
 /// There are no points.
 pub const LC_STATUS_EMPTY: i32 = 7;

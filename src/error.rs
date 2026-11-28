@@ -11,9 +11,9 @@ pub enum Error {
     ///
     /// A cell needs a finite determinant of magnitude at least `1e-18`,
     /// in the cube of its length unit, and every face width positive. A
-    /// diagonal cell needs each periodic edge positive: a negative edge
-    /// names the same lattice and is refused, and the caller passes its
-    /// length.
+    /// negative edge of a diagonal cell is its length: the cell stores
+    /// the vector with a positive diagonal entry, which spans the same
+    /// lattice, and shifts count that vector.
     BadBox,
     /// `n == 0` or the point list is empty. Not a buffer-size mismatch.
     Empty,
@@ -140,6 +140,12 @@ impl From<minimage::Error> for Error {
             minimage::Error::BadBox => Error::BadBox,
             minimage::Error::BufferSize => Error::BufferSize,
             minimage::Error::Empty => Error::Empty,
+            minimage::Error::BadCutoff => Error::BadCutoff,
+            minimage::Error::NonFinite => Error::NonFinite,
+            minimage::Error::ImageShiftOverflow => Error::Overflow,
+            minimage::Error::ImageExtent { .. } | minimage::Error::ImageCount { .. } => {
+                Error::TooManyImages
+            }
         }
     }
 }

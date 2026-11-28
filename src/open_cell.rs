@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::bins::certify;
-use crate::cell::{periodic_edge_negative, periodic_face_collapsed};
+use crate::cell::periodic_face_collapsed;
 use crate::pairs::{keep_half, Pair};
 use crate::{Cell, Error};
 
@@ -194,9 +194,6 @@ pub fn pairs_within_pbc(
     }
     let binning = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
     let cell = &binning;
-    if periodic_edge_negative(cell, query.periodic) {
-        return Err(Error::BadBox);
-    }
     let frame = place(xyz, cell, query)?;
     if frame.n_active == 0 {
         return Ok(Vec::new());
@@ -1157,9 +1154,6 @@ impl MixedRows {
         query: &PbcQuery<'_>,
     ) -> Result<Option<Self>, Error> {
         let cell = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
-        if periodic_edge_negative(&cell, query.periodic) {
-            return Err(Error::BadBox);
-        }
         let frame = place(xyz, &cell, query)?;
         if frame.n_active == 0 {
             return Ok(None);
