@@ -229,7 +229,19 @@ int main() {
   CHECK(linkcell::library_abi() == linkcell::header_abi());
   const linkcell::Capabilities caps = linkcell::capabilities();
   CHECK(caps.row_grid && caps.row_vector && caps.row_stop && caps.open_axes &&
-        caps.row_fill && caps.closed_periodic && caps.row_bound);
+        caps.row_fill && caps.closed_periodic && caps.row_bound &&
+        caps.row_status);
+  // A cell the library cannot bin throws with the code that says so.
+  try {
+    const Points two = {{1.0, 1.0, 1.0}, {2.0, 1.0, 1.0}};
+    linkcell::RowQuery wide;
+    wide.cutoff = 3.0;
+    linkcell::RowGrid(two, linkcell::Cell::ortho(1.0e10, 10.0, 10.0), wide);
+    CHECK(false);
+  } catch (const linkcell::Error &err) {
+    CHECK(err.status() == LC_STATUS_TOO_MANY_CELLS);
+    CHECK(std::string(err.what()) == "linked-cell mesh is too fine");
+  }
 
   // A pair exactly at the cutoff, directly and through a periodic image.
   {

@@ -318,7 +318,8 @@ int main(int argc, char **argv) {
     CHECK(caps.size == sizeof caps);
     CHECK(caps.row_grid == 1 && caps.row_vector == 1 && caps.row_stop == 1 &&
           caps.open_axes == 1 && caps.row_fill == 1 &&
-          caps.closed_periodic == 1 && caps.row_bound == 1);
+          caps.closed_periodic == 1 && caps.row_bound == 1 &&
+          caps.row_status == 1);
     CHECK((caps.row_request == 1) == (ops.build_request != NULL));
     printf("caps row_grid=%d row_vector=%d row_stop=%d row_request=%d "
            "open_axes=%d threads=%d\n",
@@ -347,11 +348,21 @@ int main(int argc, char **argv) {
     parity("mixed fpf", &skew, fpf, 200, -0.5, 1.5, 3.5);
     parity("open", &box, fff, 200, 0.0, 1.0, 3.5);
 
+    /* A geometry the library cannot bin is told apart by its code. */
+    const lc_cell needle = lc_cell_ortho(1.0e10, 10.0, 10.0);
+    const double two[6] = {1.0, 1.0, 1.0, 2.0, 1.0, 1.0};
+    lc_row_grid *refused = NULL;
+    CHECK(lc.row_grid_build(two, 2, &needle, ppp, 3.0, NULL, 0.0, 0, 0,
+                            &refused) == LC_STATUS_TOO_MANY_CELLS);
+    CHECK(refused == NULL);
+    CHECK(strcmp(lc.last_error(), "linked-cell mesh is too fine") == 0);
+
     lc.row_grid_free(NULL);
     CHECK(lc.row_grid_len(NULL) == 0);
     lc_row_grid *grid = NULL;
     const double one[3] = {0.0, 0.0, 0.0};
-    CHECK(lc.row_grid_build(one, 0, &box, ppp, 3.5, NULL, 0.0, 0, 0, &grid) != 0);
+    CHECK(lc.row_grid_build(one, 0, &box, ppp, 3.5, NULL, 0.0, 0, 0, &grid) ==
+          LC_STATUS_EMPTY);
     CHECK(grid == NULL);
     CHECK(strcmp(lc.last_error(), "no points") == 0);
     dlclose(lib);

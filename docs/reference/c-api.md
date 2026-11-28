@@ -22,6 +22,12 @@ lc_cell lc_cell_ortho(double lx, double ly, double lz);
 Lattice vectors are rows `a`, `b`, `c` (the same order vesin uses) plus an origin.
 `lc_cell_ortho` builds a diagonal box at the origin.
 
+A cell is accepted when its determinant is finite and at least `1e-18` in magnitude, in the cube of the length unit, and every face width is positive.
+The bound is absolute, so a cell given in a unit that puts its determinant outside that range is refused; a host with such lengths scales positions, cell, and cutoff by a power of two, which changes no rounding, and searches at lengths near one.
+A left-handed cell is accepted.
+A diagonal cell is searched with its edge lengths as its widths, so each periodic edge must be positive: a negative edge names the same lattice and is refused, and the host passes the length.
+Both refusals are `singular or non-positive cell`.
+
 ## Search
 
 ```c
@@ -286,7 +292,7 @@ A cell with an open axis is searched on the calling thread, and its rows are the
 
 ```c
 #define LC_ABI_MAJOR 1
-#define LC_ABI_MINOR 0
+#define LC_ABI_MINOR 1
 #define LC_ABI_LAYOUT_REVISION 1
 
 typedef struct lc_abi {
@@ -309,6 +315,7 @@ typedef struct lc_caps {
   int row_fill;
   int closed_periodic;
   int row_bound;
+  int row_status;
 } lc_caps;
 
 int lc_capabilities(lc_caps *out);
@@ -319,6 +326,7 @@ The `LC_ABI_*` constants are the ABI of the header a host compiled against.
 `lc_abi_compatible` returns 1 when that library serves a host compiled against `*host`: the same major, the same layout revision, and a host minor no higher than the library's.
 It returns 0 otherwise and for a null `host`.
 The minor grows when an entry point or a capability is added.
+Minor 1 added the `LC_STATUS_*` codes of the row-grid builds.
 The layout revision changes when `lc_row`, `lc_caps`, or `lc_abi` changes layout.
 A host that loads the library at run time resolves these two symbols first and resolves nothing else from a library that does not serve it.
 Neither call touches `lc_last_error`.
@@ -339,6 +347,7 @@ A member the host knows and an older library does not stays zero.
 | `row_fill` | `lc_row_grid_fill` reads rows into a buffer |
 | `closed_periodic` | `closed` keeps `dist2 == cutoff²` on a fully periodic cell too |
 | `row_bound` | `lc_row_grid_bound` and `lc_row_grid_bins` exist |
+| `row_status` | The row-grid builds return the `LC_STATUS_*` codes |
 
 ## Row grid
 
@@ -435,10 +444,26 @@ Several threads may visit one grid at once, and disjoint ranges cover each row o
 `lc_row_grid_update` and `lc_row_grid_free` need the grid to themselves.
 No panic crosses these calls: one that is caught becomes a nonzero return with `lc_last_error` set.
 
+`lc_row_grid_build`, `lc_row_grid_build_request`, and `lc_row_grid_update` return a status code.
+A host acts on the code and shows the `lc_last_error` text to a person.
+
+| Code | Value | Meaning |
+| --- | --- | --- |
+| `LC_STATUS_OK` | 0 | The grid is built |
+| `LC_STATUS_ERROR` | 1 | A failure with no code of its own: a null pointer, a bad cutoff, a mask of the wrong length, a request that does not decode |
+| `LC_STATUS_TOO_MANY_CELLS` | 2 | `linked-cell mesh is too fine`: a periodic cell far longer than its shortest width. The geometry is valid, and a host can still take every pair as a candidate |
+| `LC_STATUS_OVERFLOW` | 3 | `n * k overflows`: points too far apart for a bin index, or too many of them. A host can still take every pair as a candidate |
+| `LC_STATUS_TOO_MANY_IMAGES` | 4 | `periodic image count exceeds 2^24`: the cutoff needs more images or a larger stencil than the caps allow |
+| `LC_STATUS_NON_FINITE` | 5 | `a coordinate is not finite` |
+| `LC_STATUS_BAD_CELL` | 6 | The cell is outside the contract of the Cell section, or a periodic face width is zero or not finite |
+| `LC_STATUS_EMPTY` | 7 | `no points` |
+
+The other `lc_*` entries return 1 for every failure.
+
 | Call | Result |
 | --- | --- |
-| `lc_row_grid_build` with `n == 0` | Returns nonzero with `no points`; `*out` is null |
-| `lc_row_grid_build` with a bad cutoff, cell, mask, or coordinate | Returns nonzero with the message `lc_pairs_within_pbc` sets; `*out` is null |
+| `lc_row_grid_build` with `n == 0` | Returns `LC_STATUS_EMPTY` with `no points`; `*out` is null |
+| `lc_row_grid_build` with a bad cutoff, cell, mask, or coordinate | Returns its code with the message `lc_pairs_within_pbc` sets; `*out` is null |
 | `lc_row_grid_update` that fails | Returns nonzero; the grid holds no point and stays valid for another update or the free |
 | `lc_row_grid_rows` with `begin >= end` | Visits nothing, returns 0 |
 | `lc_row_grid_rows` with `end` past the length, or `lc_row_grid_point` with `i` at or past it | Returns 1 with `point index is out of range` before any visit |
@@ -624,7 +649,7 @@ bool abi_compatible() noexcept;           /* lc_abi_compatible */
 
 struct Capabilities {
   bool row_grid, row_vector, row_stop, row_request, open_axes, threads,
-      row_fill, closed_periodic, row_bound;
+      row_fill, closed_periodic, row_bound, row_status;
 };
 Capabilities capabilities();
 

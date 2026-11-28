@@ -565,6 +565,7 @@ struct Capabilities {
   bool row_fill = false;
   bool closed_periodic = false;
   bool row_bound = false;
+  bool row_status = false;
 };
 
 /// `lc_capabilities` of the library in this process.
@@ -587,6 +588,7 @@ struct Capabilities {
   caps.row_fill = raw.row_fill != 0;
   caps.closed_periodic = raw.closed_periodic != 0;
   caps.row_bound = raw.row_bound != 0;
+  caps.row_status = raw.row_status != 0;
   return caps;
 }
 
@@ -631,7 +633,9 @@ class RowGrid {
 public:
   /// Bin `n` points, `xyz` being `n` packed `x y z` triples. `mask` is
   /// nullptr or `n` ints, nonzero to keep the point. Throws `Error` with
-  /// the `lc_last_error` text.
+  /// the `lc_last_error` text; its `status()` is the `LC_STATUS_*` code,
+  /// which tells a geometry the library cannot bin
+  /// (`LC_STATUS_TOO_MANY_CELLS`, `LC_STATUS_OVERFLOW`) from a bad one.
   RowGrid(const double *xyz, std::size_t n, const Cell &cell,
           const RowQuery &query, const int *mask = nullptr) {
     const lc_cell raw = cell.raw();

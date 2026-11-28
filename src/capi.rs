@@ -1176,12 +1176,55 @@ pub unsafe extern "C" fn lc_pairs_within_rows(
 pub const LC_ABI_MAJOR: u16 = 1;
 /// Minor version of the C ABI. It grows when an entry point or a
 /// capability is added. A library serves a host compiled against the
-/// same or a lower minor.
-pub const LC_ABI_MINOR: u16 = 0;
+/// same or a lower minor. Minor 1 added the `LC_STATUS_*` codes of the
+/// row-grid builds.
+pub const LC_ABI_MINOR: u16 = 1;
 /// Revision of the struct layouts the row-grid calls pass (`lc_row`,
 /// `lc_caps`, `lc_abi`). A library serves a host compiled against the
 /// same revision.
 pub const LC_ABI_LAYOUT_REVISION: u16 = 1;
+
+/// A row-grid build or update succeeded.
+pub const LC_STATUS_OK: c_int = 0;
+/// A failure with no code of its own: a null pointer, a bad cutoff, a
+/// mask of the wrong length, a request that does not decode. Every
+/// other `lc_*` entry returns this for any failure.
+pub const LC_STATUS_ERROR: c_int = 1;
+/// The mesh would exceed the bin cap ("linked-cell mesh is too fine"): a
+/// periodic cell far longer than its shortest width. The geometry is
+/// valid, and a host can still take every pair as a candidate.
+pub const LC_STATUS_TOO_MANY_CELLS: c_int = 2;
+/// A size, an index, a coordinate, or an image offset does not fit its
+/// representation ("n * k overflows"): points too far apart for a bin
+/// index, or too many of them. A host can still take every pair as a
+/// candidate.
+pub const LC_STATUS_OVERFLOW: c_int = 3;
+/// The cutoff needs more periodic images, or a larger partner stencil,
+/// than the caps allow ("periodic image count exceeds 2^24").
+pub const LC_STATUS_TOO_MANY_IMAGES: c_int = 4;
+/// A coordinate is not finite.
+pub const LC_STATUS_NON_FINITE: c_int = 5;
+/// The cell is singular, has a determinant outside the accepted range,
+/// a zero or non-finite periodic face width, or a negative periodic
+/// edge on a diagonal cell.
+pub const LC_STATUS_BAD_CELL: c_int = 6;
+/// There are no points.
+pub const LC_STATUS_EMPTY: c_int = 7;
+
+/// The status of a row-grid build that failed with `err`, with the
+/// message stored for `lc_last_error`.
+fn row_fail(err: Error) -> c_int {
+    set_error(&err.to_string());
+    match err {
+        Error::TooManyCells => LC_STATUS_TOO_MANY_CELLS,
+        Error::Overflow => LC_STATUS_OVERFLOW,
+        Error::TooManyImages => LC_STATUS_TOO_MANY_IMAGES,
+        Error::NonFinite => LC_STATUS_NON_FINITE,
+        Error::BadBox | Error::Degenerate => LC_STATUS_BAD_CELL,
+        Error::Empty => LC_STATUS_EMPTY,
+        _ => LC_STATUS_ERROR,
+    }
+}
 
 /// The C ABI a header or a library was built for.
 #[repr(C)]
@@ -1221,8 +1264,6 @@ pub unsafe extern "C" fn lc_abi_compatible(host: *const lc_abi) -> c_int {
         return 0;
     }
     let host = unsafe { *host };
-    // The minor is 0 today, which makes the last comparison an equality.
-    #[allow(clippy::absurd_extreme_comparisons)]
     let serves = host.major == LC_ABI_MAJOR
         && host.layout_revision == LC_ABI_LAYOUT_REVISION
         && host.minor <= LC_ABI_MINOR;
@@ -1261,6 +1302,8 @@ pub struct lc_caps {
     pub closed_periodic: c_int,
     /// `lc_row_grid_bound` and `lc_row_grid_bins` exist.
     pub row_bound: c_int,
+    /// The row-grid builds return the `LC_STATUS_*` codes.
+    pub row_status: c_int,
 }
 
 /// Fill `out` with the capabilities of this library. Returns 0, or
@@ -1290,6 +1333,7 @@ pub unsafe extern "C" fn lc_capabilities(out: *mut lc_caps) -> c_int {
         row_fill: 1,
         closed_periodic: 1,
         row_bound: 1,
+        row_status: 1,
     };
     let wrote = host.min(std::mem::size_of::<lc_caps>());
     caps.size = wrote as u32;
@@ -1362,13 +1406,13 @@ unsafe fn row_ref<'a>(ptr: *const lc_row_grid) -> Result<&'a RowHandle, c_int> {
 /// Checks the points both builds share and views them as triples.
 unsafe fn row_points<'a>(xyz: *const f64, n: usize) -> Result<&'a [[f64; 3]], c_int> {
     if n == 0 {
-        return Err(fail(Error::Empty));
+        return Err(row_fail(Error::Empty));
     }
     if xyz.is_null() {
         return Err(fail_msg("null pointer"));
     }
     if n > c_int::MAX as usize || n > (isize::MAX as usize) / 3 {
-        return Err(fail(Error::Overflow));
+        return Err(row_fail(Error::Overflow));
     }
     Ok(unsafe { std::slice::from_raw_parts(xyz.cast::<[f64; 3]>(), n) })
 }
@@ -1377,7 +1421,7 @@ unsafe fn row_points<'a>(xyz: *const f64, n: usize) -> Result<&'a [[f64; 3]], c_
 /// axis is open.
 unsafe fn row_cell(simbox: *const lc_cell, periodic: [bool; 3]) -> Result<Cell, c_int> {
     if periodic == [false, false, false] {
-        return Cell::ortho(1.0, 1.0, 1.0).map_err(|err| fail(err.into()));
+        return Cell::ortho(1.0, 1.0, 1.0).map_err(|err| row_fail(err.into()));
     }
     if simbox.is_null() {
         return Err(fail_msg("null pointer"));
@@ -1392,7 +1436,7 @@ unsafe fn row_cell(simbox: *const lc_cell, periodic: [bool; 3]) -> Result<Cell, 
         [raw.ox, raw.oy, raw.oz],
         periodic,
     )
-    .map_err(fail)
+    .map_err(row_fail)
 }
 
 /// Checks the arguments [`lc_row_grid_build`] and [`lc_row_grid_update`]
@@ -1443,9 +1487,9 @@ unsafe fn row_grid_bin(
     match with_threads(|| bin(pts, &cell, &query)) {
         Ok(()) => {
             clear_error();
-            0
+            LC_STATUS_OK
         }
-        Err(err) => fail(err),
+        Err(err) => row_fail(err),
     }
 }
 
@@ -1459,9 +1503,12 @@ unsafe fn row_grid_bin(
 /// `exclude_self_images` nonzero drops `i == j`. The grid copies what it needs from `xyz` and
 /// is released by [`lc_row_grid_free`]. It holds the bins and no pair.
 ///
-/// Returns 0 and writes the handle to `*out`. On failure `*out` is null,
-/// the return is nonzero, and `lc_last_error` holds the message.
-/// `n == 0` fails with "no points".
+/// Returns `LC_STATUS_OK` and writes the handle to `*out`. On failure
+/// `*out` is null, `lc_last_error` holds the message, and the return is
+/// one of the `LC_STATUS_*` codes: a host reacts to the code and shows
+/// the message. `LC_STATUS_TOO_MANY_CELLS` and `LC_STATUS_OVERFLOW` are
+/// a valid geometry this library cannot bin. `n == 0` is
+/// `LC_STATUS_EMPTY`, "no points".
 ///
 /// # Safety
 ///
@@ -1613,7 +1660,7 @@ unsafe fn row_grid_from_request(
     };
     let cell = match cell {
         Ok(cell) => cell,
-        Err(err) => return fail(err),
+        Err(err) => return row_fail(err),
     };
     let mask_vec: Option<Vec<bool>> = if mask.is_null() {
         None
@@ -1635,9 +1682,9 @@ unsafe fn row_grid_from_request(
                 }
             }
             clear_error();
-            0
+            LC_STATUS_OK
         }
-        Err(err) => fail(err),
+        Err(err) => row_fail(err),
     }
 }
 

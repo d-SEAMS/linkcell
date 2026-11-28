@@ -52,9 +52,60 @@
 /**
  * Minor version of the C ABI. It grows when an entry point or a
  * capability is added. A library serves a host compiled against the
- * same or a lower minor.
+ * same or a lower minor. Minor 1 added the `LC_STATUS_*` codes of the
+ * row-grid builds.
  */
-#define LC_ABI_MINOR 0
+#define LC_ABI_MINOR 1
+
+/**
+ * The cell is singular, has a determinant outside the accepted range,
+ * a zero or non-finite periodic face width, or a negative periodic
+ * edge on a diagonal cell.
+ */
+#define LC_STATUS_BAD_CELL 6
+
+/**
+ * There are no points.
+ */
+#define LC_STATUS_EMPTY 7
+
+/**
+ * A failure with no code of its own: a null pointer, a bad cutoff, a
+ * mask of the wrong length, a request that does not decode. Every
+ * other `lc_*` entry returns this for any failure.
+ */
+#define LC_STATUS_ERROR 1
+
+/**
+ * A coordinate is not finite.
+ */
+#define LC_STATUS_NON_FINITE 5
+
+/**
+ * A row-grid build or update succeeded.
+ */
+#define LC_STATUS_OK 0
+
+/**
+ * A size, an index, a coordinate, or an image offset does not fit its
+ * representation ("n * k overflows"): points too far apart for a bin
+ * index, or too many of them. A host can still take every pair as a
+ * candidate.
+ */
+#define LC_STATUS_OVERFLOW 3
+
+/**
+ * The mesh would exceed the bin cap ("linked-cell mesh is too fine"): a
+ * periodic cell far longer than its shortest width. The geometry is
+ * valid, and a host can still take every pair as a candidate.
+ */
+#define LC_STATUS_TOO_MANY_CELLS 2
+
+/**
+ * The cutoff needs more periodic images, or a larger partner stencil,
+ * than the caps allow ("periodic image count exceeds 2^24").
+ */
+#define LC_STATUS_TOO_MANY_IMAGES 4
 
 /**
  * How [`partition_graph`] cuts the cell graph.
@@ -175,6 +226,10 @@ typedef struct lc_caps {
      * `lc_row_grid_bound` and `lc_row_grid_bins` exist.
      */
     int row_bound;
+    /**
+     * The row-grid builds return the `LC_STATUS_*` codes.
+     */
+    int row_status;
 } lc_caps;
 
 /**
@@ -696,6 +751,9 @@ int lc_knearest_many(const double *xyz,
  * yet. [`lc_version`] does not read or write the slot.
  * Distinct threads have independent slots. The pointer is valid until
  * the next such `lc_*` call on this thread. Do not free it.
+ *
+ * A call made while its thread is being torn down, after the slot is
+ * gone, still returns its status, and this function then returns `NULL`.
  */
 const char *lc_last_error(void);
 
@@ -1175,9 +1233,12 @@ int lc_row_grid_bound(const struct lc_row_grid *grid, uint64_t *out);
  * `exclude_self_images` nonzero drops `i == j`. The grid copies what it needs from `xyz` and
  * is released by [`lc_row_grid_free`]. It holds the bins and no pair.
  *
- * Returns 0 and writes the handle to `*out`. On failure `*out` is null,
- * the return is nonzero, and `lc_last_error` holds the message.
- * `n == 0` fails with "no points".
+ * Returns `LC_STATUS_OK` and writes the handle to `*out`. On failure
+ * `*out` is null, `lc_last_error` holds the message, and the return is
+ * one of the `LC_STATUS_*` codes: a host reacts to the code and shows
+ * the message. `LC_STATUS_TOO_MANY_CELLS` and `LC_STATUS_OVERFLOW` are
+ * a valid geometry this library cannot bin. `n == 0` is
+ * `LC_STATUS_EMPTY`, "no points".
  *
  * # Safety
  *

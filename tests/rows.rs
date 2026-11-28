@@ -903,6 +903,7 @@ mod c_abi {
         row_fill: c_int,
         closed_periodic: c_int,
         row_bound: c_int,
+        row_status: c_int,
     }
 
     #[repr(C)]
@@ -1282,6 +1283,10 @@ mod c_abi {
             ..stamp
         };
         assert_eq!(unsafe { lc_abi_compatible(&newer_minor) }, 0);
+        // A host compiled against an earlier minor is served.
+        let older_minor = LcAbi { minor: 0, ..stamp };
+        assert!(stamp.minor >= 1);
+        assert_eq!(unsafe { lc_abi_compatible(&older_minor) }, 1);
         let other_major = LcAbi {
             major: stamp.major + 1,
             ..stamp
@@ -1307,9 +1312,10 @@ mod c_abi {
                 caps.open_axes,
                 caps.row_fill,
                 caps.closed_periodic,
-                caps.row_bound
+                caps.row_bound,
+                caps.row_status
             ),
-            (1, 1, 1, 1, 1, 1, 1)
+            (1, 1, 1, 1, 1, 1, 1, 1)
         );
         assert_eq!(caps.row_request, c_int::from(cfg!(feature = "request")));
         assert_eq!(caps.threads, c_int::from(cfg!(feature = "parallel")));
@@ -1578,5 +1584,83 @@ mod c_abi {
         .join()
         .unwrap();
         assert_eq!(EXIT_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A build that fails says why in a code a host can act on, beside
+    /// the message: the two refusals of a valid geometry, a cell outside
+    /// the contract, a coordinate that is not finite, no points, and the
+    /// general code for the rest.
+    #[test]
+    fn a_failed_build_returns_a_status_code() {
+        let build = |xyz: &[[f64; 3]], n: usize, h: [[f64; 3]; 3], pbc: [c_int; 3], cutoff: f64| {
+            let c_cell = raw(h);
+            let mut grid = std::ptr::null_mut();
+            let code = unsafe {
+                lc_row_grid_build(
+                    xyz.as_ptr().cast(),
+                    n,
+                    &c_cell,
+                    pbc.as_ptr(),
+                    cutoff,
+                    std::ptr::null(),
+                    0.0,
+                    0,
+                    0,
+                    &mut grid,
+                )
+            };
+            if code == 0 {
+                unsafe { lc_row_grid_free(grid) };
+            } else {
+                assert!(grid.is_null());
+            }
+            (
+                code,
+                if code == 0 {
+                    String::new()
+                } else {
+                    last_error()
+                },
+            )
+        };
+        let near = [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0]];
+        let cube = ortho(10.0, 10.0, 10.0);
+        assert_eq!(build(&near, 2, cube, [1, 1, 1], 3.0).0, 0);
+        // A periodic cell a billion times longer than it is wide.
+        assert_eq!(
+            build(&near, 2, ortho(1.0e10, 10.0, 10.0), [1, 1, 1], 3.0),
+            (2, "linked-cell mesh is too fine".to_owned())
+        );
+        // Two points too far apart for a bin index.
+        let far = [[0.0, 0.0, 0.0], [1.0e13, 0.0, 0.0]];
+        assert_eq!(
+            build(&far, 2, cube, [0, 0, 0], 1.0),
+            (3, "n * k overflows".to_owned())
+        );
+        // A cutoff that needs more images than the cap.
+        assert_eq!(
+            build(&near, 2, ortho(1.0e-3, 1.0e-3, 1.0e-3), [1, 1, 1], 10.0),
+            (4, "periodic image count exceeds 2^24".to_owned())
+        );
+        let bad = [[1.0, f64::NAN, 1.0], [2.0, 1.0, 1.0]];
+        assert_eq!(
+            build(&bad, 2, cube, [1, 1, 1], 3.0),
+            (5, "a coordinate is not finite".to_owned())
+        );
+        let turned = [[-10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
+        assert_eq!(
+            build(&near, 2, turned, [1, 1, 1], 3.0),
+            (6, "singular or non-positive cell".to_owned())
+        );
+        let flat = [[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]];
+        assert_eq!(build(&near, 2, flat, [1, 1, 1], 3.0).0, 6);
+        assert_eq!(
+            build(&near, 0, cube, [1, 1, 1], 3.0),
+            (7, "no points".to_owned())
+        );
+        assert_eq!(
+            build(&near, 2, cube, [1, 1, 1], -1.0),
+            (1, "cutoff must be finite and strictly positive".to_owned())
+        );
     }
 }
