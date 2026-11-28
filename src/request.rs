@@ -267,11 +267,18 @@ mod tests {
     #[test]
     fn the_c_entry_builds_the_same_grid() {
         use crate::capi::{
-            lc_row, lc_row_grid_build_request, lc_row_grid_free, lc_row_grid_len, lc_row_grid_rows,
+            lc_row, lc_row_info, lc_row_ops, lc_row_ops_get, lc_row_request, LC_STATUS_OK,
         };
-        use std::ffi::{c_int, c_void};
+        use std::ffi::c_void;
 
-        unsafe extern "C" fn collect(user: *mut c_void, row: *const lc_row) -> c_int {
+        let mut ops = lc_row_ops {
+            size: std::mem::size_of::<lc_row_ops>() as u32,
+            ..lc_row_ops::default()
+        };
+        assert_eq!(unsafe { lc_row_ops_get(&mut ops) }, LC_STATUS_OK);
+        let build_request = ops.build_request.expect("request support");
+
+        unsafe extern "C" fn collect(user: *mut c_void, row: *const lc_row) -> i32 {
             let rows = unsafe { &mut *(user as *mut Vec<(i32, i32, [i32; 3], u64)>) };
             let row = unsafe { *row };
             rows.push((row.i, row.j, row.shift, row.dist2.to_bits()));
@@ -305,30 +312,36 @@ mod tests {
             wire.exclude_self = true;
             let bytes = wire.bytes();
             let keep: Vec<bool> = (0..120).map(|i| i % 7 != 3).collect();
-            let mask: Vec<c_int> = keep.iter().map(|&on| c_int::from(on)).collect();
-            let mut grid = std::ptr::null_mut();
-            let mut half: c_int = -1;
-            let code = unsafe {
-                lc_row_grid_build_request(
-                    xyz.as_ptr().cast(),
-                    xyz.len(),
-                    mask.as_ptr(),
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    &mut half,
-                    &mut grid,
-                )
+            let mask: Vec<i32> = keep.iter().map(|&on| i32::from(on)).collect();
+            let args = lc_row_request {
+                size: std::mem::size_of::<lc_row_request>() as u32,
+                reserved: 0,
+                xyz: xyz.as_ptr().cast(),
+                n: xyz.len() as u64,
+                mask: mask.as_ptr(),
+                request: bytes.as_ptr(),
+                request_len: bytes.len() as u64,
             };
-            assert_eq!(code, 0);
+            let mut grid = std::ptr::null_mut();
+            let mut half = -1;
+            assert_eq!(
+                unsafe { build_request(&args, &mut half, &mut grid) },
+                LC_STATUS_OK
+            );
             assert_eq!(half, 0);
-            assert_eq!(unsafe { lc_row_grid_len(grid) }, 120);
+            let mut info = lc_row_info {
+                size: std::mem::size_of::<lc_row_info>() as u32,
+                ..lc_row_info::default()
+            };
+            assert_eq!(unsafe { ops.info.unwrap()(grid, &mut info) }, LC_STATUS_OK);
+            assert_eq!((info.points, info.radius), (120, 3.0));
             let mut got: Vec<(i32, i32, [i32; 3], u64)> = Vec::new();
             let user = (&mut got as *mut Vec<(i32, i32, [i32; 3], u64)>).cast();
             assert_eq!(
-                unsafe { lc_row_grid_rows(grid, 0, 120, 0, Some(collect), user) },
-                0
+                unsafe { ops.rows.unwrap()(grid, 0, 120, 0, Some(collect), user) },
+                LC_STATUS_OK
             );
-            unsafe { lc_row_grid_free(grid) };
+            unsafe { ops.free.unwrap()(grid) };
             let cell = crate::cell_for_pbc(
                 [
                     [BOX[0], BOX[1], BOX[2]],

@@ -26,14 +26,17 @@ header = """
  *   - lc_pairs_within writes caller-owned i, j, shift, dist2 rows.
  *     Null outputs query the row count.
  *   - lc_last_error returns a thread-local pointer. Do not free. The
- *     pointer is invalid after the next lc_knearest on the same thread.
+ *     pointer is valid until the next lc_ call on the same thread.
  *     lc_version does not read or write the slot.
+ *   - A row grid is owned by the library and released by the free
+ *     operation of lc_row_ops; see that struct.
  *   - lc_version returns a process-static pointer. Do not free.
  *
  * Thread safety
  *   - Distinct searches may run concurrently.
  *   - lc_last_error is a thread-local slot. Read it on the same thread
- *     that received a nonzero return from lc_knearest.
+ *     that received the nonzero return.
+ *   - The row-grid operations: see "Threads" on lc_row_ops.
  */
 """
 include_guard = "LINKCELL_H"
@@ -75,6 +78,31 @@ static inline lc_cell lc_cell_ortho(double lx, double ly, double lz) {
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif
+
+/*
+ * The layouts LC_ABI_LAYOUT_REVISION freezes. A translation unit that
+ * packs or aligns these structs another way does not compile.
+ */
+#if defined(__cplusplus)
+#define LC_LAYOUT_ASSERT(cond) static_assert(cond, #cond)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define LC_LAYOUT_ASSERT(cond) _Static_assert(cond, #cond)
+#else
+#define LC_LAYOUT_ASSERT(cond) extern char lc_layout_assert_[(cond) ? 1 : -1]
+#endif
+LC_LAYOUT_ASSERT(sizeof(lc_row) == 56);
+LC_LAYOUT_ASSERT(offsetof(lc_row, shift) == 8);
+LC_LAYOUT_ASSERT(offsetof(lc_row, vector) == 24);
+LC_LAYOUT_ASSERT(offsetof(lc_row, dist2) == 48);
+LC_LAYOUT_ASSERT(sizeof(lc_row_cursor) == 32);
+LC_LAYOUT_ASSERT(offsetof(lc_row_cursor, epoch) == 16);
+LC_LAYOUT_ASSERT(offsetof(lc_row_cursor, half) == 24);
+LC_LAYOUT_ASSERT(sizeof(lc_cell) == 96);
+LC_LAYOUT_ASSERT(sizeof(lc_abi) == 12);
+LC_LAYOUT_ASSERT(offsetof(lc_abi, layout_revision) == 8);
+LC_LAYOUT_ASSERT(sizeof(lc_pair) == 32);
+LC_LAYOUT_ASSERT(offsetof(lc_pair, dist2) == 24);
+#undef LC_LAYOUT_ASSERT
 
 #endif  /* LINKCELL_LC_CELL_ORTHO_H */
 """
@@ -134,6 +162,10 @@ exclude = [
     "lc_knn_shutdown",
     "lc_knn_shutdown_impl",
     "lc_omp_max_threads",
+    # Imports from the optional Scotch shim, which this library calls and
+    # does not export.
+    "lc_scotch_part",
+    "lc_ptscotch_part",
     # src/neighbor_capnp.rs is generated Cap'n Proto reader code, not C ABI.
     "TYPE_ID",
     "NEIGHBOR_FORMAT_PAIRS",

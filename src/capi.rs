@@ -349,9 +349,11 @@ fn fail_msg(msg: &str) -> c_int {
 ///
 /// Returns a pointer to a NUL-terminated UTF-8 C string, or `NULL` if
 /// the last such call on this thread succeeded, or if none has failed
-/// yet. [`lc_version`] does not read or write the slot.
+/// yet. [`lc_version`], `lc_abi_compatible`, and the `free` operation
+/// of a row grid do not read or write the slot.
 /// Distinct threads have independent slots. The pointer is valid until
-/// the next such `lc_*` call on this thread. Do not free it.
+/// the next `lc_*` call on this thread, an operation of [`lc_row_ops`]
+/// included. Do not free it.
 ///
 /// A call made while its thread is being torn down, after the slot is
 /// gone, still returns its status, and this function then returns `NULL`.
@@ -1174,46 +1176,85 @@ pub unsafe extern "C" fn lc_pairs_within_rows(
 /// Major version of the C ABI. A library serves a host compiled against
 /// the same major.
 pub const LC_ABI_MAJOR: u16 = 1;
-/// Minor version of the C ABI. It grows when an entry point or a
-/// capability is added. A library serves a host compiled against the
-/// same or a lower minor. Minor 1 added the `LC_STATUS_*` codes of the
-/// row-grid builds.
-pub const LC_ABI_MINOR: u16 = 1;
-/// Revision of the struct layouts the row-grid calls pass (`lc_row`,
-/// `lc_caps`, `lc_abi`). A library serves a host compiled against the
-/// same revision.
-pub const LC_ABI_LAYOUT_REVISION: u16 = 1;
+/// Minor version of the C ABI. It grows when an operation or a
+/// capability is added, and it is informational: a host finds out what a
+/// library has from the null members of [`lc_row_ops`] and from
+/// [`lc_caps`], never from this number.
+pub const LC_ABI_MINOR: u16 = 2;
+/// Revision of the frozen layouts the row-grid calls pass: `lc_row`,
+/// `lc_row_cursor`, `lc_cell`, and `lc_abi`. A library serves a host
+/// compiled against the same revision. `lc_caps`, `lc_row_ops`,
+/// `lc_row_build`, `lc_row_request`, and `lc_row_info` carry their own
+/// size and are not part of it.
+pub const LC_ABI_LAYOUT_REVISION: u16 = 2;
 
-/// A row-grid build or update succeeded.
-pub const LC_STATUS_OK: c_int = 0;
-/// A failure with no code of its own: a null pointer, a bad cutoff, a
-/// mask of the wrong length, a request that does not decode. Every
-/// other `lc_*` entry returns this for any failure.
-pub const LC_STATUS_ERROR: c_int = 1;
-/// The mesh would exceed the bin cap ("linked-cell mesh is too fine"): a
-/// periodic cell far longer than its shortest width. The geometry is
-/// valid, and a host can still take every pair as a candidate.
-pub const LC_STATUS_TOO_MANY_CELLS: c_int = 2;
-/// A size, an index, a coordinate, or an image offset does not fit its
-/// representation ("n * k overflows"): points too far apart for a bin
-/// index, or too many of them. A host can still take every pair as a
-/// candidate.
-pub const LC_STATUS_OVERFLOW: c_int = 3;
-/// The cutoff needs more periodic images, or a larger partner stencil,
-/// than the caps allow ("periodic image count exceeds 2^24").
-pub const LC_STATUS_TOO_MANY_IMAGES: c_int = 4;
+/// Success.
+pub const LC_STATUS_OK: i32 = 0;
+/// The visitor of a walk returned nonzero and the walk stopped. No other
+/// outcome returns this value.
+pub const LC_STATUS_STOPPED: i32 = 1;
+/// The mesh would exceed the bin cap: a periodic cell far longer than
+/// its shortest width. The geometry is valid, and a host can still take
+/// every pair as a candidate.
+pub const LC_STATUS_TOO_MANY_CELLS: i32 = 2;
+/// A coordinate or an image offset does not fit a bin index: points too
+/// far apart. A host can still take every pair as a candidate.
+pub const LC_STATUS_OVERFLOW: i32 = 3;
+/// The radius needs more periodic images, or a larger partner stencil,
+/// than the caps allow.
+pub const LC_STATUS_TOO_MANY_IMAGES: i32 = 4;
 /// A coordinate is not finite.
-pub const LC_STATUS_NON_FINITE: c_int = 5;
+pub const LC_STATUS_NON_FINITE: i32 = 5;
 /// The cell is singular, has a determinant outside the accepted range,
 /// a zero or non-finite periodic face width, or a negative periodic
 /// edge on a diagonal cell.
-pub const LC_STATUS_BAD_CELL: c_int = 6;
+pub const LC_STATUS_BAD_CELL: i32 = 6;
 /// There are no points.
-pub const LC_STATUS_EMPTY: c_int = 7;
+pub const LC_STATUS_EMPTY: i32 = 7;
+/// The cutoff is not finite and positive, or the skin is not finite and
+/// non-negative.
+pub const LC_STATUS_BAD_CUTOFF: i32 = 8;
+/// A required pointer is null.
+pub const LC_STATUS_NULL: i32 = -1;
+/// A size-prefixed struct is smaller than the members the call reads.
+pub const LC_STATUS_BAD_SIZE: i32 = -2;
+/// The point count is above `INT32_MAX`, or a byte count does not fit
+/// `size_t`.
+pub const LC_STATUS_TOO_LARGE: i32 = -3;
+/// A point index is past the grid, a range has its begin past its end,
+/// or a cursor is past the end of its read.
+pub const LC_STATUS_RANGE: i32 = -4;
+/// The cursor was made before the grid was last built or updated, or
+/// for another grid.
+pub const LC_STATUS_STALE: i32 = -5;
+/// An update was called while a walk or a fill of the same grid was
+/// running, on this thread from a visitor or on another thread.
+pub const LC_STATUS_BUSY: i32 = -6;
+/// The call needs something this library does not have: a capability
+/// [`lc_caps`] reports as 0, or a request this entry does not serve.
+pub const LC_STATUS_UNSUPPORTED: i32 = -7;
+/// An argument is outside its domain: an unknown boundary, or a request
+/// that does not decode or contradicts the call.
+pub const LC_STATUS_BAD_ARGUMENT: i32 = -8;
+/// A defect in the library, a panic included. A read leaves the grid as
+/// it was. After an update that returns this the grid still holds the
+/// bins it held before.
+pub const LC_STATUS_INTERNAL: i32 = -9;
 
-/// The status of a row-grid build that failed with `err`, with the
+/// Rows have `dist2 < radius²`.
+pub const LC_BOUNDARY_STRICT: u32 = 0;
+/// Rows have `dist2 <= radius²`.
+pub const LC_BOUNDARY_CLOSED: u32 = 1;
+
+/// Stores `msg` for `lc_last_error` and returns `status`.
+fn row_status(status: i32, msg: &str) -> i32 {
+    set_error(msg);
+    status
+}
+
+/// The status of a row-grid call that failed with `err`, with the
 /// message stored for `lc_last_error`.
-fn row_fail(err: Error) -> c_int {
+fn row_fail(err: Error) -> i32 {
     set_error(&err.to_string());
     match err {
         Error::TooManyCells => LC_STATUS_TOO_MANY_CELLS,
@@ -1222,464 +1263,597 @@ fn row_fail(err: Error) -> c_int {
         Error::NonFinite => LC_STATUS_NON_FINITE,
         Error::BadBox | Error::Degenerate => LC_STATUS_BAD_CELL,
         Error::Empty => LC_STATUS_EMPTY,
-        _ => LC_STATUS_ERROR,
+        Error::BadCutoff => LC_STATUS_BAD_CUTOFF,
+        Error::IndexOutOfRange => LC_STATUS_RANGE,
+        Error::MaskLen => LC_STATUS_BAD_ARGUMENT,
+        _ => LC_STATUS_INTERNAL,
     }
+}
+
+const NULL_POINTER: &str = "null pointer";
+
+/// The bytes a host declared in the `size` member a struct starts with.
+///
+/// # Safety
+///
+/// `ptr` is readable for four bytes.
+unsafe fn declared_size<T>(ptr: *const T) -> usize {
+    unsafe { ptr.cast::<u32>().read_unaligned() as usize }
+}
+
+/// Reads a size-prefixed argument struct. Members past the host's size
+/// are zero. `need` is the size of the members this call cannot do
+/// without.
+///
+/// # Safety
+///
+/// `arg` is null or readable for the bytes its `size` member declares.
+/// All-zero bytes are a valid `T`.
+unsafe fn read_sized<T: Copy>(arg: *const T, need: usize) -> Result<T, i32> {
+    if arg.is_null() {
+        return Err(row_status(LC_STATUS_NULL, NULL_POINTER));
+    }
+    let host = unsafe { declared_size(arg) };
+    if host < need {
+        return Err(row_status(
+            LC_STATUS_BAD_SIZE,
+            "argument struct is smaller than the members this call reads",
+        ));
+    }
+    let mut value = std::mem::MaybeUninit::<T>::zeroed();
+    // Safety: the host declared `host` readable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            arg.cast::<u8>(),
+            value.as_mut_ptr().cast::<u8>(),
+            host.min(std::mem::size_of::<T>()),
+        );
+        Ok(value.assume_init())
+    }
+}
+
+/// Writes a size-prefixed result struct: every byte the host declared is
+/// zeroed, then the members that fit are written and `size` is set to
+/// the bytes they take. A member the host knows and this library does
+/// not is therefore zero.
+///
+/// # Safety
+///
+/// `out` is null or writable for the bytes its `size` member declares.
+/// `T` starts with a `u32` size.
+unsafe fn write_sized<T: Copy>(out: *mut T, value: &T) -> i32 {
+    if out.is_null() {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    }
+    let host = unsafe { declared_size(out) };
+    if host < std::mem::size_of::<u32>() {
+        return row_status(
+            LC_STATUS_BAD_SIZE,
+            "result struct is smaller than its size member",
+        );
+    }
+    let wrote = host.min(std::mem::size_of::<T>());
+    // Safety: the host declared `host >= wrote` writable bytes.
+    unsafe {
+        std::ptr::write_bytes(out.cast::<u8>(), 0, host);
+        std::ptr::copy_nonoverlapping((value as *const T).cast::<u8>(), out.cast::<u8>(), wrote);
+        out.cast::<u32>().write_unaligned(wrote as u32);
+    }
+    clear_error();
+    LC_STATUS_OK
 }
 
 /// The C ABI a header or a library was built for.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct lc_abi {
+    /// Bytes of this struct: in, the host's; out, those written.
+    pub size: u32,
     /// `LC_ABI_MAJOR`.
     pub major: u16,
     /// `LC_ABI_MINOR`.
     pub minor: u16,
     /// `LC_ABI_LAYOUT_REVISION`.
     pub layout_revision: u16,
+    /// Zero.
+    pub reserved: u16,
 }
 
-/// The ABI this library was built for. A host compares it with the
-/// `LC_ABI_*` constants of the header it compiled against, or passes
-/// those to [`lc_abi_compatible`]. Does not touch `lc_last_error`.
-#[no_mangle]
-pub extern "C" fn lc_abi_stamp() -> lc_abi {
-    lc_abi {
-        major: LC_ABI_MAJOR,
-        minor: LC_ABI_MINOR,
-        layout_revision: LC_ABI_LAYOUT_REVISION,
-    }
-}
-
-/// 1 when this library serves a host compiled against `host`: the same
-/// major and layout revision, and a host minor no higher than the
-/// library's. 0 otherwise, and for a null `host`. Does not touch
-/// `lc_last_error`.
+/// Write the ABI this library was built for to `*out`.
 ///
-/// # Safety
-///
-/// `host` is null or points at one `lc_abi`.
-#[no_mangle]
-pub unsafe extern "C" fn lc_abi_compatible(host: *const lc_abi) -> c_int {
-    if host.is_null() {
-        return 0;
-    }
-    let host = unsafe { *host };
-    let serves = host.major == LC_ABI_MAJOR
-        && host.layout_revision == LC_ABI_LAYOUT_REVISION
-        && host.minor <= LC_ABI_MINOR;
-    c_int::from(serves)
-}
-
-/// What this library can do, for a host to read before it calls.
-///
-/// The host sets `size` to `sizeof(lc_caps)` as it compiled it. The
-/// library writes the members that fit in that size and sets `size` to
-/// the bytes it wrote, so a member a host knows and the library does not
-/// stays as the host initialised it (zero it first). Each flag is 1 when
-/// supported and 0 when not.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct lc_caps {
-    /// Bytes of this struct: in, the host's; out, those written.
-    pub size: u32,
-    /// The row grid: `lc_row_grid_build`, `lc_row_grid_update`,
-    /// `lc_row_grid_len`, `lc_row_grid_free`, `lc_row_grid_rows`, and
-    /// `lc_row_grid_point`.
-    pub row_grid: c_int,
-    /// `lc_row.vector` is filled.
-    pub row_vector: c_int,
-    /// A nonzero return of the visitor stops the walk.
-    pub row_stop: c_int,
-    /// `lc_row_grid_build_request` decodes a `NeighborRequest`.
-    pub row_request: c_int,
-    /// Open and mixed-periodic cells are accepted.
-    pub open_axes: c_int,
-    /// Binning may run on the pool `lc_set_threads` sets.
-    pub threads: c_int,
-    /// `lc_row_grid_fill` reads rows into a buffer.
-    pub row_fill: c_int,
-    /// `closed` keeps `dist2 == cutoff²` on a fully periodic cell too.
-    pub closed_periodic: c_int,
-    /// `lc_row_grid_bound` and `lc_row_grid_bins` exist.
-    pub row_bound: c_int,
-    /// The row-grid builds return the `LC_STATUS_*` codes.
-    pub row_status: c_int,
-}
-
-/// Fill `out` with the capabilities of this library. Returns 0, or
-/// nonzero with `lc_last_error` set when `out` is null or `out->size`
-/// is smaller than the `size` member itself.
+/// The host sets `out->size` to `sizeof(lc_abi)` first. Returns
+/// `LC_STATUS_OK`, `LC_STATUS_NULL` for a null `out`, or
+/// `LC_STATUS_BAD_SIZE` when `out->size` is smaller than the `size`
+/// member.
 ///
 /// # Safety
 ///
 /// `out` is null or writable for `out->size` bytes, which the host set.
 #[no_mangle]
-pub unsafe extern "C" fn lc_capabilities(out: *mut lc_caps) -> c_int {
-    if out.is_null() {
-        return fail_msg("null pointer");
-    }
-    let host = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() } as usize;
-    if host < std::mem::size_of::<u32>() {
-        return fail_msg("capability struct is smaller than its size member");
-    }
-    let mut caps = lc_caps {
+pub unsafe extern "C" fn lc_abi_stamp(out: *mut lc_abi) -> i32 {
+    let stamp = lc_abi {
         size: 0,
-        row_grid: 1,
-        row_vector: 1,
-        row_stop: 1,
-        row_request: c_int::from(cfg!(feature = "request")),
-        open_axes: 1,
-        threads: c_int::from(cfg!(feature = "parallel")),
-        row_fill: 1,
-        closed_periodic: 1,
-        row_bound: 1,
-        row_status: 1,
+        major: LC_ABI_MAJOR,
+        minor: LC_ABI_MINOR,
+        layout_revision: LC_ABI_LAYOUT_REVISION,
+        reserved: 0,
     };
-    let wrote = host.min(std::mem::size_of::<lc_caps>());
-    caps.size = wrote as u32;
-    // Safety: `out` is writable for the `host >= wrote` bytes it declared.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            std::ptr::addr_of!(caps).cast::<u8>(),
-            out.cast::<u8>(),
-            wrote,
-        );
-    }
-    clear_error();
-    0
+    unsafe { write_sized(out, &stamp) }
 }
 
-/// Runs an entry point's body. A panic does not cross into C: it becomes
-/// a nonzero return with `lc_last_error` set.
-fn no_unwind(body: impl FnOnce() -> c_int) -> c_int {
+/// 1 when this library serves a host compiled against `*host`: the same
+/// major and the same layout revision. The minor is not compared. 0
+/// otherwise, for a null `host`, and for a `host->size` that does not
+/// reach `layout_revision`. Does not touch `lc_last_error`.
+///
+/// # Safety
+///
+/// `host` is null or readable for `host->size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lc_abi_compatible(host: *const lc_abi) -> i32 {
+    if host.is_null() {
+        return 0;
+    }
+    let declared = unsafe { declared_size(host) };
+    if declared < std::mem::offset_of!(lc_abi, reserved) {
+        return 0;
+    }
+    let mut value = lc_abi::default();
+    // Safety: the host declared `declared` readable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            host.cast::<u8>(),
+            std::ptr::addr_of_mut!(value).cast::<u8>(),
+            declared.min(std::mem::size_of::<lc_abi>()),
+        );
+    }
+    i32::from(value.major == LC_ABI_MAJOR && value.layout_revision == LC_ABI_LAYOUT_REVISION)
+}
+
+/// What this library does, for a host to read before it calls.
+///
+/// These are the behaviours a null member of [`lc_row_ops`] cannot
+/// express. Each flag is 1 when supported and 0 when not. A call that
+/// needs a capability this library reports as 0 returns
+/// `LC_STATUS_UNSUPPORTED`; it never returns a different list.
+///
+/// The host sets `size` to `sizeof(lc_caps)` as it compiled it. The
+/// library zeroes that many bytes, writes the members that fit, and sets
+/// `size` to the bytes they take.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct lc_caps {
+    /// Bytes of this struct: in, the host's; out, those written.
+    pub size: u32,
+    /// A build accepts a cell with an open axis.
+    pub open_axes: i32,
+    /// A build accepts `LC_BOUNDARY_CLOSED` on a fully periodic cell.
+    pub closed_periodic: i32,
+    /// A nonzero return of the visitor stops a walk.
+    pub row_stop: i32,
+    /// Binning may run on the pool `lc_set_threads` sets.
+    pub threads: i32,
+    /// How many fields of `NeighborRequest` the request entry knows,
+    /// counted from ordinal 0, or 0 without request support. A field
+    /// past that count is ignored, as Cap'n Proto ignores a field a
+    /// reader does not know.
+    pub request_fields: i32,
+}
+
+/// The capabilities of this build. The checks in the calls read the
+/// same value [`lc_caps`] reports.
+const fn row_caps() -> lc_caps {
+    lc_caps {
+        size: 0,
+        open_axes: 1,
+        closed_periodic: 1,
+        row_stop: 1,
+        threads: cfg!(feature = "parallel") as i32,
+        request_fields: if cfg!(feature = "request") { 16 } else { 0 },
+    }
+}
+
+/// `capabilities` of [`lc_row_ops`].
+unsafe extern "C" fn row_capabilities(out: *mut lc_caps) -> i32 {
+    unsafe { write_sized(out, &row_caps()) }
+}
+
+/// Runs the body of an operation. A panic does not cross into C: it
+/// becomes `LC_STATUS_INTERNAL` with `lc_last_error` set.
+fn no_unwind(body: impl FnOnce() -> i32) -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(code) => code,
-        Err(_) => fail_msg("internal error: a panic was caught at the C boundary"),
+        Err(_) => row_status(
+            LC_STATUS_INTERNAL,
+            "internal error: a panic was caught at the C boundary",
+        ),
     }
+}
+
+/// Epochs are drawn from one counter for the process, so no two builds
+/// or updates, of one grid or of two, share one.
+static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_epoch() -> u64 {
+    NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)
 }
 
 struct RowHandle {
     grid: crate::RowGrid,
+    /// The bins of the grid before the last update, kept so the next
+    /// update bins into their buffers while `grid` stays readable.
+    spare: Option<crate::RowGrid>,
+    epoch: u64,
+    boundary: u32,
+    exclude_self: bool,
+    /// Walks and fills running on this handle.
+    readers: AtomicUsize,
 }
 
-/// Opaque handle of the bins of one cutoff search.
-///
-/// Callers only ever hold a pointer returned by `lc_row_grid_build`. The
-/// byte makes this a complete object type in C99 and C++17.
-#[repr(C)]
+/// Counts one walk or fill on a handle for as long as it lives.
+struct Reading<'a>(&'a AtomicUsize);
+
+impl<'a> Reading<'a> {
+    fn new(handle: &'a RowHandle) -> Self {
+        handle.readers.fetch_add(1, Ordering::AcqRel);
+        Reading(&handle.readers)
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Opaque handle of the bins of one cutoff search. A host only ever
+/// holds a pointer the `build` or `build_request` operation wrote, and
+/// releases it with the `free` operation and nothing else.
+#[allow(non_camel_case_types)]
 pub struct lc_row_grid {
-    _private: u8,
+    _opaque: [u8; 0],
 }
 
-/// One entry of a row: an image of point `j` within the cutoff of point
-/// `i`.
+/// One entry of a row: an image of point `j` within the radius of point
+/// `i`. The layout is frozen: 56 bytes, `vector` at offset 24.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct lc_row {
     /// Source index: the point the row belongs to.
-    pub i: c_int,
+    pub i: i32,
     /// Target index.
-    pub j: c_int,
+    pub j: i32,
     /// Integer cell shift `(na, nb, nc)` applied to the target.
-    pub shift: [c_int; 3],
-    /// `r_j - r_i` with the shift applied. Its squared length is `dist2`.
+    pub shift: [i32; 3],
+    /// Zero.
+    pub reserved: i32,
+    /// `r_j - r_i` with the shift applied, always written.
     pub vector: [f64; 3],
-    /// Squared distance after the shift.
+    /// Squared distance after the shift: the value the radius test
+    /// compared. It is the squared length of `vector` up to rounding.
     pub dist2: f64,
 }
 
-/// Receives one row entry from [`lc_row_grid_rows`] or
-/// [`lc_row_grid_point`]. `user` is the pointer given to that call.
-/// `row` is valid until the callback returns. Return 0 to go on. Any
-/// other value stops the walk, and the call returns that value.
+/// Receives one row entry from the `rows` or `point` operation. `user`
+/// is the pointer given to that call. `row` points at storage of this
+/// one invocation and is valid until the callback returns. Return 0 to
+/// go on; any other value stops the walk, and the operation returns
+/// `LC_STATUS_STOPPED`.
+///
+/// The callback must not unwind, and must not call `update` or `free` on
+/// the grid it is visiting. An `update` from inside it returns
+/// `LC_STATUS_BUSY` and changes nothing. It may read that grid or any
+/// other, and build other grids; each such call sets or clears
+/// `lc_last_error`, and the outer operation sets or clears it again when
+/// it returns.
 #[allow(non_camel_case_types)]
-pub type lc_row_visit =
-    Option<unsafe extern "C" fn(user: *mut c_void, row: *const lc_row) -> c_int>;
+pub type lc_row_visit = Option<unsafe extern "C" fn(user: *mut c_void, row: *const lc_row) -> i32>;
 
-unsafe fn row_ref<'a>(ptr: *const lc_row_grid) -> Result<&'a RowHandle, c_int> {
-    if ptr.is_null() {
-        return Err(fail_msg("null pointer"));
+/// What a row grid is built for: the one argument of the `build` and
+/// `update` operations.
+///
+/// The host zeroes the struct, sets `size` to `sizeof(lc_row_build)` as
+/// it compiled it, and fills the members. A member past the host's size
+/// reads as zero. The grid copies what it needs from `xyz`, `cell`, and
+/// `mask` before the operation returns and keeps no pointer of the host.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct lc_row_build {
+    /// Bytes of this struct as the host compiled it.
+    pub size: u32,
+    /// `LC_BOUNDARY_STRICT` or `LC_BOUNDARY_CLOSED`. This member alone
+    /// decides whether a pair exactly at the radius is a row.
+    pub boundary: u32,
+    /// `n` packed `x y z` triples, aligned as `double`.
+    pub xyz: *const f64,
+    /// Number of points, at most `INT32_MAX`.
+    pub n: u64,
+    /// The lattice. Not read, and may be null, when every axis is open.
+    pub cell: *const lc_cell,
+    /// Null, or `n` flags, nonzero to keep the point. A masked point has
+    /// an empty row and is in no row.
+    pub mask: *const i32,
+    /// Pair cutoff, in the length unit of `xyz` and `cell`.
+    pub cutoff: f64,
+    /// Added to the cutoff: the rows are tested against the radius
+    /// `cutoff + skin`. It widens the search and changes nothing else.
+    pub skin: f64,
+    /// Edge of the bins. Zero or less leaves it to the library, which
+    /// then uses the radius.
+    pub bin_edge: f64,
+    /// Nonzero for an axis that takes periodic images, for a, b, c.
+    pub periodic: [i32; 3],
+    /// Nonzero drops every row with `i == j`, the images of a point
+    /// itself. The pair of a point with itself at zero shift is never a
+    /// row.
+    pub exclude_self_images: i32,
+}
+
+/// The argument of the `build_request` operation: the buffers that
+/// travel beside a serialized `NeighborRequest`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct lc_row_request {
+    /// Bytes of this struct as the host compiled it.
+    pub size: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// `n` packed `x y z` triples.
+    pub xyz: *const f64,
+    /// Number of points, at most `INT32_MAX`.
+    pub n: u64,
+    /// Null, or `n` flags, nonzero to keep the point.
+    pub mask: *const i32,
+    /// One message in the standard stream framing, not packed, whose
+    /// root is a `NeighborRequest`.
+    pub request: *const u8,
+    /// Bytes at `request`.
+    pub request_len: u64,
+}
+
+/// What a grid was bound to, as the `info` operation reports it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct lc_row_info {
+    /// Bytes of this struct: in, the host's; out, those written.
+    pub size: u32,
+    /// `LC_BOUNDARY_STRICT` or `LC_BOUNDARY_CLOSED`.
+    pub boundary: u32,
+    /// Number of points, masked ones included. Rows are numbered from
+    /// zero up to this.
+    pub points: u64,
+    /// Number of bins held.
+    pub bins: u64,
+    /// The epoch of the bins: a value no other build or update in this
+    /// process has. A cursor carries it.
+    pub epoch: u64,
+    /// The radius the rows are tested against, `cutoff + skin`.
+    pub radius: f64,
+    /// The periodic axes.
+    pub periodic: [i32; 3],
+    /// Whether rows with `i == j` are dropped.
+    pub exclude_self_images: i32,
+}
+
+/// Where a buffered read of rows stands: the next entry is entry
+/// `entry` of the row of point `point`. The `cursor` operation makes
+/// one, and the `fill` operation moves it. The layout is frozen: 32
+/// bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct lc_row_cursor {
+    /// Point whose row is read next.
+    pub point: u64,
+    /// Entries of that row already read.
+    pub entry: u64,
+    /// The epoch of the grid the cursor was made for.
+    pub epoch: u64,
+    /// Nonzero for the half list.
+    pub half: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<lc_row>() == 56);
+    assert!(std::mem::offset_of!(lc_row, vector) == 24);
+    assert!(std::mem::offset_of!(lc_row, dist2) == 48);
+    assert!(std::mem::size_of::<lc_row_cursor>() == 32);
+    assert!(std::mem::size_of::<lc_cell>() == 96);
+    assert!(std::mem::size_of::<lc_abi>() == 12);
+    assert!(std::mem::size_of::<lc_pair>() == 32);
+};
+
+/// A resolved build: the points, the cell, and the query.
+struct Bound<'a> {
+    pts: &'a [[f64; 3]],
+    cell: Cell,
+    periodic: [bool; 3],
+    radius: f64,
+    closed: bool,
+    exclude_self: bool,
+    bin_edge: Option<f64>,
+    mask: Option<Vec<bool>>,
+}
+
+impl Bound<'_> {
+    fn query(&self) -> crate::PbcQuery<'_> {
+        let mut query = crate::PbcQuery::new(self.periodic, self.radius)
+            .cell_hint(self.bin_edge)
+            .closed(self.closed)
+            .exclude_self_images(self.exclude_self);
+        query.mask = self.mask.as_deref();
+        query
     }
-    Ok(unsafe { &*(ptr as *const RowHandle) })
+
+    fn boundary(&self) -> u32 {
+        if self.closed {
+            LC_BOUNDARY_CLOSED
+        } else {
+            LC_BOUNDARY_STRICT
+        }
+    }
 }
 
 /// Checks the points both builds share and views them as triples.
-unsafe fn row_points<'a>(xyz: *const f64, n: usize) -> Result<&'a [[f64; 3]], c_int> {
+unsafe fn row_points<'a>(xyz: *const f64, n: u64) -> Result<&'a [[f64; 3]], i32> {
     if n == 0 {
         return Err(row_fail(Error::Empty));
     }
+    if n > i32::MAX as u64 || n > (isize::MAX as u64) / 24 {
+        return Err(row_status(
+            LC_STATUS_TOO_LARGE,
+            "the point count is above INT32_MAX",
+        ));
+    }
     if xyz.is_null() {
-        return Err(fail_msg("null pointer"));
+        return Err(row_status(LC_STATUS_NULL, NULL_POINTER));
     }
-    if n > c_int::MAX as usize || n > (isize::MAX as usize) / 3 {
-        return Err(row_fail(Error::Overflow));
-    }
-    Ok(unsafe { std::slice::from_raw_parts(xyz.cast::<[f64; 3]>(), n) })
+    Ok(unsafe { std::slice::from_raw_parts(xyz.cast::<[f64; 3]>(), n as usize) })
 }
 
-/// The lattice of `simbox` for `periodic`, or a unit cube when every
-/// axis is open.
-unsafe fn row_cell(simbox: *const lc_cell, periodic: [bool; 3]) -> Result<Cell, c_int> {
+unsafe fn row_mask(mask: *const i32, n: usize) -> Option<Vec<bool>> {
+    if mask.is_null() {
+        return None;
+    }
+    let raw = unsafe { std::slice::from_raw_parts(mask, n) };
+    Some(raw.iter().map(|&v| v != 0).collect())
+}
+
+/// Refuses what [`row_caps`] says this build does not do.
+fn row_supported(periodic: [bool; 3], closed: bool) -> Result<(), i32> {
+    let caps = row_caps();
+    if periodic != [true, true, true] && caps.open_axes == 0 {
+        return Err(row_status(
+            LC_STATUS_UNSUPPORTED,
+            "this library does not bin a cell with an open axis",
+        ));
+    }
+    if periodic == [true, true, true] && closed && caps.closed_periodic == 0 {
+        return Err(row_status(
+            LC_STATUS_UNSUPPORTED,
+            "this library has no closed boundary on a periodic cell",
+        ));
+    }
+    Ok(())
+}
+
+fn row_lattice(lattice: [[f64; 3]; 3], origin: [f64; 3], periodic: [bool; 3]) -> Result<Cell, i32> {
     if periodic == [false, false, false] {
         return Cell::ortho(1.0, 1.0, 1.0).map_err(|err| row_fail(err.into()));
     }
-    if simbox.is_null() {
-        return Err(fail_msg("null pointer"));
+    crate::cell_for_pbc(lattice, origin, periodic).map_err(row_fail)
+}
+
+/// Reads and checks the argument of `build` and `update`.
+unsafe fn resolve_build<'a>(args: *const lc_row_build) -> Result<Bound<'a>, i32> {
+    let args = unsafe { read_sized(args, std::mem::size_of::<lc_row_build>()) }?;
+    let pts = unsafe { row_points(args.xyz, args.n) }?;
+    let closed = match args.boundary {
+        LC_BOUNDARY_STRICT => false,
+        LC_BOUNDARY_CLOSED => true,
+        _ => {
+            return Err(row_status(
+                LC_STATUS_BAD_ARGUMENT,
+                "boundary is neither LC_BOUNDARY_STRICT nor LC_BOUNDARY_CLOSED",
+            ))
+        }
+    };
+    let periodic = args.periodic.map(|flag| flag != 0);
+    row_supported(periodic, closed)?;
+    if !(args.cutoff.is_finite() && args.cutoff > 0.0) {
+        return Err(row_fail(Error::BadCutoff));
     }
-    let raw = unsafe { *simbox };
-    crate::cell_for_pbc(
-        [
-            [raw.ax, raw.ay, raw.az],
-            [raw.bx, raw.by, raw.bz],
-            [raw.cx, raw.cy, raw.cz],
-        ],
-        [raw.ox, raw.oy, raw.oz],
+    if !(args.skin.is_finite() && args.skin >= 0.0) {
+        return Err(row_status(
+            LC_STATUS_BAD_CUTOFF,
+            "skin must be finite and not negative",
+        ));
+    }
+    let cell = if periodic == [false, false, false] {
+        row_lattice([[0.0; 3]; 3], [0.0; 3], periodic)?
+    } else {
+        if args.cell.is_null() {
+            return Err(row_status(LC_STATUS_NULL, NULL_POINTER));
+        }
+        let raw = unsafe { *args.cell };
+        row_lattice(
+            [
+                [raw.ax, raw.ay, raw.az],
+                [raw.bx, raw.by, raw.bz],
+                [raw.cx, raw.cy, raw.cz],
+            ],
+            [raw.ox, raw.oy, raw.oz],
+            periodic,
+        )?
+    };
+    Ok(Bound {
+        pts,
+        cell,
         periodic,
-    )
-    .map_err(row_fail)
-}
-
-/// Checks the arguments [`lc_row_grid_build`] and [`lc_row_grid_update`]
-/// share, then runs `bin` with the points, the cell, and the query.
-#[allow(clippy::too_many_arguments)]
-unsafe fn row_grid_bin(
-    xyz: *const f64,
-    n: usize,
-    simbox: *const lc_cell,
-    pbc: *const c_int,
-    cutoff: f64,
-    mask: *const c_int,
-    cell_hint: f64,
-    closed: c_int,
-    exclude_self_images: c_int,
-    bin: impl FnOnce(&[[f64; 3]], &Cell, &crate::PbcQuery<'_>) -> Result<(), Error> + Send,
-) -> c_int {
-    let periodic = if pbc.is_null() {
-        [true, true, true]
-    } else {
-        let flags = unsafe { [*pbc, *pbc.add(1), *pbc.add(2)] };
-        [flags[0] != 0, flags[1] != 0, flags[2] != 0]
-    };
-    let pts = match unsafe { row_points(xyz, n) } {
-        Ok(pts) => pts,
-        Err(code) => return code,
-    };
-    let cell = match unsafe { row_cell(simbox, periodic) } {
-        Ok(cell) => cell,
-        Err(code) => return code,
-    };
-    let mask_vec: Option<Vec<bool>> = if mask.is_null() {
-        None
-    } else {
-        let raw = unsafe { std::slice::from_raw_parts(mask, n) };
-        Some(raw.iter().map(|&v| v != 0).collect())
-    };
-    let hint = if cell_hint > 0.0 {
-        Some(cell_hint)
-    } else {
-        None
-    };
-    let mut query = crate::PbcQuery::new(periodic, cutoff)
-        .cell_hint(hint)
-        .closed(closed != 0)
-        .exclude_self_images(exclude_self_images != 0);
-    query.mask = mask_vec.as_deref();
-    match with_threads(|| bin(pts, &cell, &query)) {
-        Ok(()) => {
-            clear_error();
-            LC_STATUS_OK
-        }
-        Err(err) => row_fail(err),
-    }
-}
-
-/// Bin `n` points for the rows of one cutoff search and keep the bins.
-///
-/// The arguments are those of [`lc_pairs_within_pbc`], less `half` and
-/// the row buffer: `pbc` is null for a fully periodic cell or three
-/// ints, nonzero for a periodic axis; `mask` is null or `n` ints;
-/// `cell_hint <= 0` selects the default bin edge; `closed` nonzero keeps
-/// `dist2 <= cutoff²`, on a periodic cell as on an open one;
-/// `exclude_self_images` nonzero drops `i == j`. The grid copies what it needs from `xyz` and
-/// is released by [`lc_row_grid_free`]. It holds the bins and no pair.
-///
-/// Returns `LC_STATUS_OK` and writes the handle to `*out`. On failure
-/// `*out` is null, `lc_last_error` holds the message, and the return is
-/// one of the `LC_STATUS_*` codes: a host reacts to the code and shows
-/// the message. `LC_STATUS_TOO_MANY_CELLS` and `LC_STATUS_OVERFLOW` are
-/// a valid geometry this library cannot bin. `n == 0` is
-/// `LC_STATUS_EMPTY`, "no points".
-///
-/// # Safety
-///
-/// `xyz` is readable for `n * 3` doubles. `simbox`, if any axis is
-/// periodic, points at one `lc_cell`. `pbc`, if non-null, is three
-/// ints. `mask`, if non-null, is `n` ints. `out` is writable for one
-/// pointer.
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_build(
-    xyz: *const f64,
-    n: usize,
-    simbox: *const lc_cell,
-    pbc: *const c_int,
-    cutoff: f64,
-    mask: *const c_int,
-    cell_hint: f64,
-    closed: c_int,
-    exclude_self_images: c_int,
-    out: *mut *mut lc_row_grid,
-) -> c_int {
-    if out.is_null() {
-        return fail_msg("null pointer");
-    }
-    unsafe {
-        *out = ptr::null_mut();
-    }
-    no_unwind(|| {
-        let mut built = None;
-        let slot = &mut built;
-        let code = unsafe {
-            row_grid_bin(
-                xyz,
-                n,
-                simbox,
-                pbc,
-                cutoff,
-                mask,
-                cell_hint,
-                closed,
-                exclude_self_images,
-                move |pts, cell, query| {
-                    *slot = Some(crate::RowGrid::build(pts, cell, query)?);
-                    Ok(())
-                },
-            )
-        };
-        if let Some(grid) = built {
-            unsafe {
-                *out = Box::into_raw(Box::new(RowHandle { grid })) as *mut lc_row_grid;
-            }
-        }
-        code
+        radius: args.cutoff + args.skin,
+        closed,
+        exclude_self: args.exclude_self_images != 0,
+        bin_edge: (args.bin_edge > 0.0).then_some(args.bin_edge),
+        mask: unsafe { row_mask(args.mask, pts.len()) },
     })
 }
 
-/// [`lc_row_grid_build`] from a Cap'n Proto `NeighborRequest`.
-///
-/// `request` holds one message in the standard stream framing (segment
-/// table, then segments, not packed) whose root is the `NeighborRequest`
-/// of the shared potential schema. The request is read as follows.
-///
-/// - `cutoff` and `skin`: with `cut == 0` the rows have `dist2 <
-///   cutoff²` and `skin` must be 0. With `cut == 1` they have `dist2 <
-///   (cutoff + skin)²`; `cut == 1` with a zero `skin` asks for `dist2 <=
-///   cutoff²`, the closed cutoff of [`lc_row_grid_build`].
-/// - `periodic`: empty for a fully periodic cell, or three flags.
-/// - `systems`: exactly one, with `count == n` and `box` the nine
-///   lattice entries, rows a, b, c. The box is not read when every axis
-///   is open and may then be empty.
-/// - `format` must be 0 (pairs) and `mode` must not be 0.
-/// - `shifts`, `vectors`, `distances`, `cursor`, and `limit` describe a
-///   stored reply and are not read: a visit always passes all three and
-///   takes its range from the call.
-///
-/// - `shell`: written to `*out_half` when `out_half` is not null, 1
-///   for a half list and 0 for a full one, for the caller to pass to
-///   each visit. The grid itself serves both.
-/// - `binEdge`: the bin edge; 0 or less selects the default.
-/// - `origin`: empty for a cell at the origin, or three coordinates.
-/// - `excludeSelfImages`: drops `i == j`.
-///
-/// `mask` is null or `n` ints, nonzero to keep the point, as in
-/// [`lc_row_grid_build`]. It is a buffer beside the positions and not a
-/// field of the request.
-///
-/// Returns nonzero with `lc_last_error` set for a message that does not
-/// decode, a request this entry does not serve, and every failure of
-/// [`lc_row_grid_build`]. A library built without request support
-/// returns nonzero with "this library was built without NeighborRequest
-/// support"; `lc_capabilities` reports that as `row_request == 0`.
-///
-/// # Safety
-///
-/// `xyz` is readable for `n * 3` doubles. `mask`, if non-null, is `n`
-/// ints. `request` is readable for `request_len` bytes. `out_half`, if
-/// non-null, is writable for one int. `out` is writable for one pointer.
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_build_request(
-    xyz: *const f64,
-    n: usize,
-    mask: *const c_int,
-    request: *const u8,
-    request_len: usize,
-    out_half: *mut c_int,
-    out: *mut *mut lc_row_grid,
-) -> c_int {
-    if out.is_null() {
-        return fail_msg("null pointer");
-    }
-    unsafe {
-        *out = ptr::null_mut();
-    }
-    no_unwind(|| unsafe {
-        row_grid_from_request(xyz, n, mask, request, request_len, out_half, out)
-    })
-}
-
+/// Reads and checks the argument of `build_request`. The second value is
+/// the shell the request declares, `true` for a half list.
 #[cfg(feature = "request")]
-unsafe fn row_grid_from_request(
-    xyz: *const f64,
-    n: usize,
-    mask: *const c_int,
-    request: *const u8,
-    request_len: usize,
-    out_half: *mut c_int,
-    out: *mut *mut lc_row_grid,
-) -> c_int {
-    let pts = match unsafe { row_points(xyz, n) } {
-        Ok(pts) => pts,
-        Err(code) => return code,
-    };
-    if request.is_null() {
-        return fail_msg("null pointer");
+unsafe fn resolve_request<'a>(args: *const lc_row_request) -> Result<(Bound<'a>, bool), i32> {
+    let args = unsafe { read_sized(args, std::mem::size_of::<lc_row_request>()) }?;
+    let pts = unsafe { row_points(args.xyz, args.n) }?;
+    if args.request.is_null() {
+        return Err(row_status(LC_STATUS_NULL, NULL_POINTER));
     }
-    let bytes = unsafe { std::slice::from_raw_parts(request, request_len) };
-    let decoded = match crate::request::decode(bytes, n) {
-        Ok(decoded) => decoded,
-        Err(msg) => return fail_msg(&msg),
-    };
-    let cell = if decoded.periodic == [false, false, false] {
-        Cell::ortho(1.0, 1.0, 1.0).map_err(Error::from)
-    } else {
-        let h = decoded.lattice;
-        crate::cell_for_pbc(
-            [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], h[8]]],
-            decoded.origin,
-            decoded.periodic,
-        )
-    };
-    let cell = match cell {
-        Ok(cell) => cell,
-        Err(err) => return row_fail(err),
-    };
-    let mask_vec: Option<Vec<bool>> = if mask.is_null() {
-        None
-    } else {
-        let raw = unsafe { std::slice::from_raw_parts(mask, n) };
-        Some(raw.iter().map(|&v| v != 0).collect())
-    };
-    let mut query = crate::PbcQuery::new(decoded.periodic, decoded.cutoff)
-        .cell_hint(decoded.cell_hint)
-        .closed(decoded.closed)
-        .exclude_self_images(decoded.exclude_self);
-    query.mask = mask_vec.as_deref();
-    match with_threads(|| crate::RowGrid::build(pts, &cell, &query)) {
+    if args.request_len > isize::MAX as u64 {
+        return Err(row_status(
+            LC_STATUS_TOO_LARGE,
+            "the request length does not fit size_t",
+        ));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(args.request, args.request_len as usize) };
+    let decoded = crate::request::decode(bytes, pts.len())
+        .map_err(|msg| row_status(LC_STATUS_BAD_ARGUMENT, &msg))?;
+    row_supported(decoded.periodic, decoded.closed)?;
+    let h = decoded.lattice;
+    let cell = row_lattice(
+        [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], h[8]]],
+        decoded.origin,
+        decoded.periodic,
+    )?;
+    Ok((
+        Bound {
+            pts,
+            cell,
+            periodic: decoded.periodic,
+            radius: decoded.cutoff,
+            closed: decoded.closed,
+            exclude_self: decoded.exclude_self,
+            bin_edge: decoded.cell_hint,
+            mask: unsafe { row_mask(args.mask, pts.len()) },
+        },
+        decoded.half,
+    ))
+}
+
+/// Bins `bound` into a new handle and writes it to `*out`.
+unsafe fn row_new(bound: &Bound<'_>, out: *mut *mut lc_row_grid) -> i32 {
+    let query = bound.query();
+    match with_threads(|| crate::RowGrid::build(bound.pts, &bound.cell, &query)) {
         Ok(grid) => {
+            let handle = RowHandle {
+                grid,
+                spare: None,
+                epoch: next_epoch(),
+                boundary: bound.boundary(),
+                exclude_self: bound.exclude_self,
+                readers: AtomicUsize::new(0),
+            };
             unsafe {
-                *out = Box::into_raw(Box::new(RowHandle { grid })) as *mut lc_row_grid;
-                if !out_half.is_null() {
-                    *out_half = c_int::from(decoded.half);
-                }
+                *out = Box::into_raw(Box::new(handle)) as *mut lc_row_grid;
             }
             clear_error();
             LC_STATUS_OK
@@ -1688,138 +1862,96 @@ unsafe fn row_grid_from_request(
     }
 }
 
-#[cfg(not(feature = "request"))]
-unsafe fn row_grid_from_request(
-    _xyz: *const f64,
-    _n: usize,
-    _mask: *const c_int,
-    _request: *const u8,
-    _request_len: usize,
-    _out_half: *mut c_int,
-    _out: *mut *mut lc_row_grid,
-) -> c_int {
-    fail_msg("this library was built without NeighborRequest support")
+/// `build` of [`lc_row_ops`].
+unsafe extern "C" fn row_build(args: *const lc_row_build, out: *mut *mut lc_row_grid) -> i32 {
+    if out.is_null() {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    }
+    unsafe {
+        *out = ptr::null_mut();
+    }
+    no_unwind(|| match unsafe { resolve_build(args) } {
+        Ok(bound) => unsafe { row_new(&bound, out) },
+        Err(code) => code,
+    })
 }
 
-/// Bin new points, a new cell, or a new query into a grid from
-/// [`lc_row_grid_build`], reusing its buffers.
-///
-/// The arguments after `grid` are those of [`lc_row_grid_build`]. On
-/// failure the grid holds no point, every row is out of range, and the
-/// handle is still valid for another update or for
-/// [`lc_row_grid_free`].
-///
-/// # Safety
-///
-/// `grid` is a pointer returned by [`lc_row_grid_build`], not freed, and
-/// no other thread is reading it. The other pointers are as in
-/// [`lc_row_grid_build`].
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_update(
-    grid: *mut lc_row_grid,
-    xyz: *const f64,
-    n: usize,
-    simbox: *const lc_cell,
-    pbc: *const c_int,
-    cutoff: f64,
-    mask: *const c_int,
-    cell_hint: f64,
-    closed: c_int,
-    exclude_self_images: c_int,
-) -> c_int {
+/// `build_request` of [`lc_row_ops`].
+#[cfg(feature = "request")]
+unsafe extern "C" fn row_build_request(
+    args: *const lc_row_request,
+    out_half: *mut i32,
+    out: *mut *mut lc_row_grid,
+) -> i32 {
+    if out.is_null() {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    }
+    unsafe {
+        *out = ptr::null_mut();
+    }
+    no_unwind(|| match unsafe { resolve_request(args) } {
+        Ok((bound, half)) => {
+            let code = unsafe { row_new(&bound, out) };
+            if code == LC_STATUS_OK && !out_half.is_null() {
+                unsafe { *out_half = i32::from(half) };
+            }
+            code
+        }
+        Err(code) => code,
+    })
+}
+
+/// `update` of [`lc_row_ops`].
+unsafe extern "C" fn row_update(grid: *mut lc_row_grid, args: *const lc_row_build) -> i32 {
     if grid.is_null() {
-        return fail_msg("null pointer");
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
     }
     no_unwind(|| {
+        let bound = match unsafe { resolve_build(args) } {
+            Ok(bound) => bound,
+            Err(code) => return code,
+        };
+        if unsafe { &*(grid as *const RowHandle) }
+            .readers
+            .load(Ordering::Acquire)
+            != 0
+        {
+            return row_status(
+                LC_STATUS_BUSY,
+                "the grid is being read: an update cannot run during a walk or a fill",
+            );
+        }
+        // The new bins go into the spare grid, so a failure leaves the
+        // grid the host is reading from as it was.
         let handle = unsafe { &mut *(grid as *mut RowHandle) };
-        // A call that fails on its arguments never reaches the update, and
-        // still leaves the grid without rows.
-        handle.grid.clear();
-        let target = &mut handle.grid;
-        unsafe {
-            row_grid_bin(
-                xyz,
-                n,
-                simbox,
-                pbc,
-                cutoff,
-                mask,
-                cell_hint,
-                closed,
-                exclude_self_images,
-                move |pts, cell, query| target.update(pts, cell, query),
-            )
+        let query = bound.query();
+        let mut next = handle.spare.take();
+        let binned = with_threads(|| match next.as_mut() {
+            Some(spare) => spare.update(bound.pts, &bound.cell, &query),
+            None => crate::RowGrid::build(bound.pts, &bound.cell, &query).map(|built| {
+                next = Some(built);
+            }),
+        });
+        match binned {
+            Ok(()) => {
+                let fresh = next.take().expect("a successful bin leaves a grid");
+                handle.spare = Some(std::mem::replace(&mut handle.grid, fresh));
+                handle.epoch = next_epoch();
+                handle.boundary = bound.boundary();
+                handle.exclude_self = bound.exclude_self;
+                clear_error();
+                LC_STATUS_OK
+            }
+            Err(err) => {
+                handle.spare = next;
+                row_fail(err)
+            }
         }
     })
 }
 
-/// Number of points a grid holds, masked ones included. Rows are
-/// numbered from zero up to this. Null gives zero.
-///
-/// # Safety
-///
-/// `grid` is null or a valid pointer returned by [`lc_row_grid_build`].
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_len(grid: *const lc_row_grid) -> usize {
-    if grid.is_null() {
-        return 0;
-    }
-    unsafe { &*(grid as *const RowHandle) }.grid.points()
-}
-
-/// Number of bins a grid holds. Null gives zero.
-///
-/// # Safety
-///
-/// `grid` is null or a valid pointer returned by [`lc_row_grid_build`].
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_bins(grid: *const lc_row_grid) -> usize {
-    if grid.is_null() {
-        return 0;
-    }
-    unsafe { &*(grid as *const RowHandle) }.grid.bins()
-}
-
-/// An upper bound on the entries of every full row of a grid together,
-/// from the bin occupancy alone: for each point, the points in the bins
-/// its row reads, less itself. No distance is computed, so a host that
-/// must decide whether a stored list fits in memory reads this and does
-/// not count the pairs. A half list holds at most half of it, rounded
-/// up. The sum saturates at `UINT64_MAX`.
-///
-/// Returns 0 and writes `*out`, or 1 with `lc_last_error` set.
-///
-/// # Safety
-///
-/// `grid` is a valid pointer returned by [`lc_row_grid_build`], and no
-/// thread updates or frees it during the call. `out` is writable.
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_bound(grid: *const lc_row_grid, out: *mut u64) -> c_int {
-    let handle = match unsafe { row_ref(grid) } {
-        Ok(handle) => handle,
-        Err(code) => return code,
-    };
-    if out.is_null() {
-        return fail_msg("null pointer");
-    }
-    no_unwind(|| match handle.grid.candidate_bound() {
-        Ok(bound) => {
-            unsafe { *out = bound };
-            clear_error();
-            0
-        }
-        Err(err) => fail(err),
-    })
-}
-
-/// Free a grid built by [`lc_row_grid_build`]. Null is accepted.
-///
-/// # Safety
-///
-/// `grid` is null or a pointer returned by [`lc_row_grid_build`] and not
-/// already freed.
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_free(grid: *mut lc_row_grid) {
+/// `free` of [`lc_row_ops`].
+unsafe extern "C" fn row_free(grid: *mut lc_row_grid) {
     if grid.is_null() {
         return;
     }
@@ -1828,179 +1960,206 @@ pub unsafe extern "C" fn lc_row_grid_free(grid: *mut lc_row_grid) {
     });
 }
 
-/// The entry a visit passes to C, and what its callback said.
-fn row_call(
-    visit: unsafe extern "C" fn(*mut c_void, *const lc_row) -> c_int,
-    user: *mut c_void,
-    row: &crate::Row,
-) -> std::ops::ControlFlow<c_int> {
-    let entry = lc_row {
-        i: row.i as c_int,
-        j: row.j as c_int,
+unsafe fn row_ref<'a>(grid: *const lc_row_grid) -> Result<&'a RowHandle, i32> {
+    if grid.is_null() {
+        return Err(row_status(LC_STATUS_NULL, NULL_POINTER));
+    }
+    Ok(unsafe { &*(grid as *const RowHandle) })
+}
+
+/// `info` of [`lc_row_ops`].
+unsafe extern "C" fn row_info(grid: *const lc_row_grid, out: *mut lc_row_info) -> i32 {
+    let handle = match unsafe { row_ref(grid) } {
+        Ok(handle) => handle,
+        Err(code) => return code,
+    };
+    no_unwind(|| {
+        let info = lc_row_info {
+            size: 0,
+            boundary: handle.boundary,
+            points: handle.grid.points() as u64,
+            bins: handle.grid.bins() as u64,
+            epoch: handle.epoch,
+            radius: handle.grid.cutoff(),
+            periodic: handle.grid.periodic().map(i32::from),
+            exclude_self_images: i32::from(handle.exclude_self),
+        };
+        unsafe { write_sized(out, &info) }
+    })
+}
+
+/// `bound` of [`lc_row_ops`].
+unsafe extern "C" fn row_bound(grid: *const lc_row_grid, out: *mut u64) -> i32 {
+    let handle = match unsafe { row_ref(grid) } {
+        Ok(handle) => handle,
+        Err(code) => return code,
+    };
+    if out.is_null() {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    }
+    no_unwind(|| match handle.grid.candidate_bound() {
+        Ok(bound) => {
+            unsafe { *out = bound };
+            clear_error();
+            LC_STATUS_OK
+        }
+        Err(err) => row_fail(err),
+    })
+}
+
+fn row_entry(row: &crate::Row) -> lc_row {
+    lc_row {
+        i: row.i as i32,
+        j: row.j as i32,
         shift: row.shift,
+        reserved: 0,
         vector: row.vector,
         dist2: row.dist2,
-    };
-    match unsafe { visit(user, &entry) } {
-        0 => std::ops::ControlFlow::Continue(()),
-        stop => std::ops::ControlFlow::Break(stop),
     }
 }
 
-/// The return of a visit: 0 after a whole walk, the callback's value
-/// after a stop, both with the last error cleared, or a failure.
-fn row_done(walked: Result<std::ops::ControlFlow<c_int>, Error>) -> c_int {
-    match walked {
-        Ok(std::ops::ControlFlow::Continue(())) => {
-            clear_error();
-            0
-        }
-        Ok(std::ops::ControlFlow::Break(stop)) => {
-            clear_error();
-            stop
-        }
-        Err(err) => fail(err),
+/// Checks a range of points against the grid.
+fn row_range(handle: &RowHandle, begin: u64, end: u64) -> Result<std::ops::Range<usize>, i32> {
+    let points = handle.grid.points() as u64;
+    if begin > end {
+        return Err(row_status(LC_STATUS_RANGE, "the range begins past its end"));
     }
+    if end > points {
+        return Err(row_fail(Error::IndexOutOfRange));
+    }
+    Ok(begin as usize..end as usize)
 }
 
-/// Visit the rows of points `begin .. end` of a grid, in ascending point
-/// order, without storing them.
-///
-/// `visit(user, row)` is called on the calling thread once for every
-/// image of `row->j` within the cutoff of `row->i`, with the shift and
-/// squared distance [`lc_pairs_within_pbc`] writes for that row and the
-/// vector `r_j - r_i` with that shift applied. `half` nonzero keeps the
-/// entries the half list has under `i`. Over every point the entries are
-/// the rows of [`lc_pairs_within_pbc`] for the grid's arguments. Entries
-/// of one row come in bin order (the bins around the point, then the
-/// points in each bin), not sorted by `j`; that order does not depend on
-/// how the points are split into ranges.
-///
-/// The call reads the grid and writes nothing in it, so several threads
-/// may visit one grid at once, on disjoint or overlapping ranges.
-///
-/// Returns 0 after every entry was visited. When `visit` returns a
-/// nonzero value the walk stops and the call returns that value with
-/// `lc_last_error` cleared. A failure returns 1 with `lc_last_error`
-/// set, before any visit when `visit` is null or `end` is past
-/// [`lc_row_grid_len`] ("point index is out of range"). A callback that
-/// returns 1 to stop is told apart from a failure by a null
-/// `lc_last_error`. `begin >= end` visits nothing and returns 0.
-///
-/// # Safety
-///
-/// `grid` is a valid pointer returned by [`lc_row_grid_build`], and no
-/// thread updates or frees it during the call. `visit` may be called
-/// with `user` any number of times and must not unwind.
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_rows(
+/// `rows` of [`lc_row_ops`].
+unsafe extern "C" fn row_rows(
     grid: *const lc_row_grid,
-    begin: usize,
-    end: usize,
-    half: c_int,
+    begin: u64,
+    end: u64,
+    half: i32,
     visit: lc_row_visit,
     user: *mut c_void,
-) -> c_int {
+) -> i32 {
     let handle = match unsafe { row_ref(grid) } {
         Ok(handle) => handle,
         Err(code) => return code,
     };
     let Some(visit) = visit else {
-        return fail_msg("null pointer");
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
     };
     no_unwind(|| {
-        row_done(
-            handle
-                .grid
-                .try_for_rows(begin..end, half != 0, |row| row_call(visit, user, row)),
-        )
+        let range = match row_range(handle, begin, end) {
+            Ok(range) => range,
+            Err(code) => return code,
+        };
+        let _reading = Reading::new(handle);
+        let walked = handle.grid.try_for_rows(range, half != 0, |row| {
+            let entry = row_entry(row);
+            match unsafe { visit(user, &entry) } {
+                0 => std::ops::ControlFlow::Continue(()),
+                _ => std::ops::ControlFlow::Break(()),
+            }
+        });
+        match walked {
+            Ok(std::ops::ControlFlow::Continue(())) => {
+                clear_error();
+                LC_STATUS_OK
+            }
+            Ok(std::ops::ControlFlow::Break(())) => {
+                clear_error();
+                LC_STATUS_STOPPED
+            }
+            Err(err) => row_fail(err),
+        }
     })
 }
 
-/// Visit the row of point `i` of a grid: [`lc_row_grid_rows`] on
-/// `i .. i + 1`, for a caller that reads one point at a time.
-///
-/// # Safety
-///
-/// As [`lc_row_grid_rows`].
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_point(
+/// `point` of [`lc_row_ops`].
+unsafe extern "C" fn row_point(
     grid: *const lc_row_grid,
-    i: usize,
-    half: c_int,
+    i: u64,
+    half: i32,
     visit: lc_row_visit,
     user: *mut c_void,
-) -> c_int {
+) -> i32 {
+    if i == u64::MAX {
+        return row_fail(Error::IndexOutOfRange);
+    }
     let handle = match unsafe { row_ref(grid) } {
         Ok(handle) => handle,
         Err(code) => return code,
     };
-    let Some(visit) = visit else {
-        return fail_msg("null pointer");
+    if i >= handle.grid.points() as u64 {
+        return row_fail(Error::IndexOutOfRange);
+    }
+    unsafe { row_rows(grid, i, i + 1, half, visit, user) }
+}
+
+/// `cursor` of [`lc_row_ops`].
+unsafe extern "C" fn row_cursor(
+    grid: *const lc_row_grid,
+    begin: u64,
+    half: i32,
+    out: *mut lc_row_cursor,
+) -> i32 {
+    let handle = match unsafe { row_ref(grid) } {
+        Ok(handle) => handle,
+        Err(code) => return code,
     };
-    no_unwind(|| {
-        row_done(
-            handle
-                .grid
-                .try_for_point(i, half != 0, |row| row_call(visit, user, row)),
-        )
-    })
+    if out.is_null() {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    }
+    if begin > handle.grid.points() as u64 {
+        return row_fail(Error::IndexOutOfRange);
+    }
+    unsafe {
+        *out = lc_row_cursor {
+            point: begin,
+            entry: 0,
+            epoch: handle.epoch,
+            half: u32::from(half != 0),
+            reserved: 0,
+        };
+    }
+    clear_error();
+    LC_STATUS_OK
 }
 
-/// Where a buffered read of rows stands: the next entry is entry
-/// `entry` of the row of point `point`. Start a read with `{begin, 0}`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct lc_row_cursor {
-    /// Point whose row is read next.
-    pub point: usize,
-    /// Entries of that row already read.
-    pub entry: usize,
-}
-
-/// Copy row entries into `out`, from `*cursor` up to the row of point
-/// `end`, and move `*cursor` past them.
-///
-/// The entries are those [`lc_row_grid_rows`] visits over
-/// `cursor->point .. end`, less the first `cursor->entry` of the first
-/// row, in the same order. `*count` receives how many were written, at
-/// most `cap`. The read is done when `cursor->point == end`. A host
-/// calls this in a loop and handles a buffer of rows at a time, with one
-/// call per buffer and none per entry.
-///
-/// Returns 0, or 1 with `lc_last_error` set: a null pointer, or `end`
-/// past [`lc_row_grid_len`] or `cursor->point` past `end` ("point index
-/// is out of range"). `cap == 0` writes nothing and returns 0.
-///
-/// # Safety
-///
-/// `grid` is a valid pointer returned by [`lc_row_grid_build`], and no
-/// thread updates or frees it during the call. `cursor` and `count` are
-/// writable. `out` is writable for `cap` rows.
-#[no_mangle]
-pub unsafe extern "C" fn lc_row_grid_fill(
+/// `fill` of [`lc_row_ops`].
+unsafe extern "C" fn row_fill(
     grid: *const lc_row_grid,
     cursor: *mut lc_row_cursor,
-    end: usize,
-    half: c_int,
+    end: u64,
     out: *mut lc_row,
-    cap: usize,
-    count: *mut usize,
-) -> c_int {
+    cap: u64,
+    count: *mut u64,
+) -> i32 {
     let handle = match unsafe { row_ref(grid) } {
         Ok(handle) => handle,
         Err(code) => return code,
     };
     if cursor.is_null() || count.is_null() || (cap > 0 && out.is_null()) {
-        return fail_msg("null pointer");
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
     }
     no_unwind(|| {
         unsafe { *count = 0 };
-        let mut at = unsafe {
-            crate::RowCursor {
-                point: (*cursor).point,
-                entry: (*cursor).entry,
-            }
+        let start = unsafe { *cursor };
+        if start.epoch != handle.epoch {
+            return row_status(
+                LC_STATUS_STALE,
+                "the cursor was made before the grid was last built or updated",
+            );
+        }
+        let range = match row_range(handle, start.point, end) {
+            Ok(range) => range,
+            Err(code) => return code,
+        };
+        let end = range.end;
+        let half = start.half != 0;
+        let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+        let _reading = Reading::new(handle);
+        let mut at = crate::RowCursor {
+            point: range.start,
+            entry: usize::try_from(start.entry).unwrap_or(usize::MAX),
         };
         // The rows are read in blocks on the stack and copied out, so
         // the caller's buffer needs no initial value.
@@ -2016,187 +2175,266 @@ pub unsafe extern "C" fn lc_row_grid_fill(
             let want = block.len().min(cap - written);
             let got = match handle
                 .grid
-                .fill_rows(&mut at, end, half != 0, &mut block[..want])
+                .fill_rows(&mut at, end, half, &mut block[..want])
             {
                 Ok(got) => got,
-                Err(err) => return fail(err),
+                Err(err) => return row_fail(err),
             };
             for (k, row) in block[..got].iter().enumerate() {
-                let entry = lc_row {
-                    i: row.i as c_int,
-                    j: row.j as c_int,
-                    shift: row.shift,
-                    vector: row.vector,
-                    dist2: row.dist2,
-                };
-                unsafe { out.add(written + k).write(entry) };
+                unsafe { out.add(written + k).write(row_entry(row)) };
             }
             written += got;
             unsafe {
                 *cursor = lc_row_cursor {
-                    point: at.point,
-                    entry: at.entry,
+                    point: at.point as u64,
+                    entry: at.entry as u64,
+                    ..start
                 };
-                *count = written;
-            }
-        }
-        if cap == 0 || at.point >= end {
-            // Nothing was read: the range is still checked.
-            if let Err(err) = handle.grid.fill_rows(&mut at, end, half != 0, &mut []) {
-                return fail(err);
+                *count = written as u64;
             }
         }
         clear_error();
-        0
+        LC_STATUS_OK
     })
 }
 
 /// The row-grid operations of this library, as function pointers.
 ///
-/// A host that loads the library at run time resolves `lc_abi_stamp`,
-/// `lc_abi_compatible`, and [`lc_row_ops_get`] by name, and takes every
-/// row-grid entry from this table. The host sets `size` to
-/// `sizeof(lc_row_ops)` as it compiled it and zeroes the rest; the
-/// library writes the members that fit and sets `size` to the bytes it
-/// wrote. A null member is an operation this library does not have: one
-/// the host's header knows and an older library lacks, or
-/// `build_request` in a library built without request support. Each
-/// member is the entry point of the same name with the `lc_row_grid_`
-/// prefix, and `last_error` is `lc_last_error`.
+/// A host resolves three symbols by name, [`lc_abi_stamp`],
+/// [`lc_abi_compatible`], and [`lc_row_ops_get`], and takes every
+/// row-grid operation from this table. The library exports no other
+/// row-grid symbol.
+///
+/// The host zeroes the struct and sets `size` to `sizeof(lc_row_ops)` as
+/// it compiled it. The library zeroes that many bytes, writes the
+/// members that fit, and sets `size` to the bytes they take. A null
+/// member is an operation this library does not have: one the host's
+/// header knows and an older library lacks, or `build_request` in a
+/// library built without request support. A member is appended and never
+/// changes its signature.
+///
+/// # Status
+///
+/// Every operation but `free` and `last_error` returns an `int32_t`:
+/// `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows` and `point` only,
+/// when the visitor stopped the walk; a larger positive `LC_STATUS_*`
+/// for a geometry the call cannot serve, which leaves every grid as it
+/// was; or a negative `LC_STATUS_*` for a call that breaks this
+/// contract. A host decides on the code. `last_error` is a sentence for
+/// a person, and its wording is not part of the ABI.
+///
+/// # The message
+///
+/// An operation that returns `LC_STATUS_OK` or `LC_STATUS_STOPPED`
+/// clears the message of the calling thread, and any other return sets
+/// it. `free` and `last_error` leave it alone. The pointer `last_error`
+/// returns is valid until the next `lc_*` call on the same thread.
+///
+/// # Ownership
+///
+/// The host owns every buffer it passes, and may release or change it
+/// as soon as the operation returns: a grid copies what it needs from
+/// the positions, the cell, the periodic flags, and the mask before
+/// `build`, `build_request`, or `update` returns. The library owns the
+/// grid; `free` is the only way to release it.
+///
+/// # Threads
+///
+/// `rows`, `point`, `fill`, `cursor`, `info`, and `bound` read a grid
+/// and write nothing in it. Any number of threads may run them on one
+/// grid at once, on disjoint or overlapping ranges, each `fill` with its
+/// own cursor. `update` and `free` need the grid to themselves: no other
+/// thread may be in any operation on it. Operations on different grids
+/// never share state, `build` included; binning may run on the pool
+/// `lc_set_threads` sets, which is one per process. The message is one
+/// per thread.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct lc_row_ops {
     /// Bytes of this struct: in, the host's; out, those written.
     pub size: u32,
-    /// [`lc_row_grid_build`].
-    pub build: Option<
-        unsafe extern "C" fn(
-            *const f64,
-            usize,
-            *const lc_cell,
-            *const c_int,
-            f64,
-            *const c_int,
-            f64,
-            c_int,
-            c_int,
-            *mut *mut lc_row_grid,
-        ) -> c_int,
-    >,
-    /// [`lc_row_grid_build_request`], or null without request support.
+    /// Zero.
+    pub reserved: u32,
+    /// Bin the points of `*args` and write the handle to `*out`.
+    ///
+    /// On any failure `*out` is null. `LC_STATUS_TOO_MANY_CELLS` and
+    /// `LC_STATUS_OVERFLOW` are a valid geometry this library cannot
+    /// bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
+    /// `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
+    /// `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
+    /// `LC_STATUS_NULL`, `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
+    /// `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a
+    /// boundary or an open axis [`lc_caps`] reports as 0.
+    pub build:
+        Option<unsafe extern "C" fn(args: *const lc_row_build, out: *mut *mut lc_row_grid) -> i32>,
+    /// `build` from a serialized `NeighborRequest` of the shared
+    /// potential schema, or null without request support.
+    ///
+    /// The request is read as its schema defines it. `cut` is the
+    /// boundary: `neighborCutStrict` keeps `dist2 < cutoff²` and takes
+    /// no skin; `neighborCutLoose` keeps `dist2 < (cutoff + skin)²`, or
+    /// `dist2 <= cutoff²` when the skin is zero, which is
+    /// `LC_BOUNDARY_CLOSED`. `periodic` is empty for a fully periodic
+    /// cell or three flags. `systems` holds exactly one system, with
+    /// `count == n` and `box` the nine lattice entries, rows a, b, c;
+    /// the box may be empty when every axis is open. `binEdge`,
+    /// `origin`, and `excludeSelfImages` are `bin_edge`, the cell
+    /// origin, and `exclude_self_images` of [`lc_row_build`]. `format`
+    /// must be pairs and `mode` must not be 0. `shifts`, `vectors`,
+    /// `distances`, `cursor`, and `limit` describe a stored reply and
+    /// are not read. A field past [`lc_caps`]`.request_fields` is
+    /// ignored.
+    ///
+    /// `*out_half`, when `out_half` is not null, receives 1 for a half
+    /// shell and 0 for a full one, for the host to pass to each read;
+    /// the grid serves both. A request that does not decode, or that
+    /// this entry does not serve, is `LC_STATUS_BAD_ARGUMENT`. The
+    /// other codes are those of `build`.
     pub build_request: Option<
         unsafe extern "C" fn(
-            *const f64,
-            usize,
-            *const c_int,
-            *const u8,
-            usize,
-            *mut c_int,
-            *mut *mut lc_row_grid,
-        ) -> c_int,
+            args: *const lc_row_request,
+            out_half: *mut i32,
+            out: *mut *mut lc_row_grid,
+        ) -> i32,
     >,
-    /// [`lc_row_grid_update`].
-    pub update: Option<
-        unsafe extern "C" fn(
-            *mut lc_row_grid,
-            *const f64,
-            usize,
-            *const lc_cell,
-            *const c_int,
-            f64,
-            *const c_int,
-            f64,
-            c_int,
-            c_int,
-        ) -> c_int,
-    >,
-    /// [`lc_row_grid_len`].
-    pub len: Option<unsafe extern "C" fn(*const lc_row_grid) -> usize>,
-    /// [`lc_row_grid_free`].
-    pub free: Option<unsafe extern "C" fn(*mut lc_row_grid)>,
-    /// [`lc_row_grid_rows`].
+    /// Bin the points of `*args` into an existing grid and give it a
+    /// new epoch, which makes every cursor of the grid stale.
+    ///
+    /// On any nonzero return the grid is unchanged: it holds the bins
+    /// and the epoch it held before. The first update of a grid
+    /// allocates a second set of bins; a later one reuses the buffers
+    /// of the set before last and allocates only when the points or the
+    /// bins grow. `LC_STATUS_BUSY` when a walk or a fill of this grid
+    /// is running. The other codes are those of `build`.
+    pub update:
+        Option<unsafe extern "C" fn(grid: *mut lc_row_grid, args: *const lc_row_build) -> i32>,
+    /// Release a grid. Null is accepted. It returns nothing because it
+    /// cannot fail: a pointer that is not null must be a live handle of
+    /// this library, which the library cannot check.
+    pub free: Option<unsafe extern "C" fn(grid: *mut lc_row_grid)>,
+    /// Write what the grid was bound to: the point and bin counts, the
+    /// epoch, the radius, the boundary, and the periodic axes.
+    /// `LC_STATUS_NULL` for a null grid or `out`.
+    pub info: Option<unsafe extern "C" fn(grid: *const lc_row_grid, out: *mut lc_row_info) -> i32>,
+    /// Write an upper bound on the entries of every full row together,
+    /// from the bin occupancy alone: for each point, the points in the
+    /// bins its row reads, less itself. No distance is computed. The
+    /// half list holds at most `bound / 2 + bound % 2` entries. The sum
+    /// saturates at `UINT64_MAX`.
+    pub bound: Option<unsafe extern "C" fn(grid: *const lc_row_grid, out: *mut u64) -> i32>,
+    /// Visit the rows of points `begin .. end`, in ascending point
+    /// order, without storing them.
+    ///
+    /// `visit(user, row)` runs on the calling thread once for every
+    /// image of `row->j` within the radius of `row->i`. `half` nonzero
+    /// keeps the entries the half list has under `i`: `j > i`, and the
+    /// images of `i` itself whose first nonzero shift is negative.
+    /// Entries of one row come in bin order, not sorted by `j`; that
+    /// order depends on the grid alone and not on how the points are
+    /// split into ranges. `visit` and `user` are not kept after the
+    /// call.
+    ///
+    /// `begin == end` visits nothing and is `LC_STATUS_OK`.
+    /// `LC_STATUS_RANGE` before any visit when `begin > end` or `end`
+    /// is past the points. `LC_STATUS_STOPPED` when `visit` returned
+    /// nonzero.
     pub rows: Option<
         unsafe extern "C" fn(
-            *const lc_row_grid,
-            usize,
-            usize,
-            c_int,
-            lc_row_visit,
-            *mut c_void,
-        ) -> c_int,
+            grid: *const lc_row_grid,
+            begin: u64,
+            end: u64,
+            half: i32,
+            visit: lc_row_visit,
+            user: *mut c_void,
+        ) -> i32,
     >,
-    /// [`lc_row_grid_point`].
+    /// `rows` on `i .. i + 1`. `LC_STATUS_RANGE` when `i` is not a
+    /// point.
     pub point: Option<
-        unsafe extern "C" fn(*const lc_row_grid, usize, c_int, lc_row_visit, *mut c_void) -> c_int,
+        unsafe extern "C" fn(
+            grid: *const lc_row_grid,
+            i: u64,
+            half: i32,
+            visit: lc_row_visit,
+            user: *mut c_void,
+        ) -> i32,
     >,
-    /// [`lc_row_grid_fill`].
+    /// Write a cursor at the first entry of the row of point `begin`,
+    /// for the half list when `half` is nonzero, with the epoch of the
+    /// grid. `LC_STATUS_RANGE` when `begin` is past the points.
+    pub cursor: Option<
+        unsafe extern "C" fn(
+            grid: *const lc_row_grid,
+            begin: u64,
+            half: i32,
+            out: *mut lc_row_cursor,
+        ) -> i32,
+    >,
+    /// Copy row entries into `out`, from `*cursor` up to the row of
+    /// point `end`, and move `*cursor` past them.
+    ///
+    /// The entries are those `rows` visits over `cursor->point .. end`
+    /// for the cursor's list, less the first `cursor->entry` of the
+    /// first row, in the same order. `*count` receives how many were
+    /// written, at most `cap`. A point with no entry is passed over, so
+    /// a call with `cap > 0` either writes an entry or leaves
+    /// `cursor->point == end`, which ends the read.
+    ///
+    /// `cap == 0` is a probe: `out` may be null, nothing is written,
+    /// `*count` is 0, the cursor does not move, and the cursor and the
+    /// range are still checked. `LC_STATUS_STALE` when the cursor's
+    /// epoch is not the grid's; `LC_STATUS_RANGE` when `end` is past
+    /// the points or `cursor->point` is past `end`. On a nonzero return
+    /// the cursor is where the last written entry left it.
     pub fill: Option<
         unsafe extern "C" fn(
-            *const lc_row_grid,
-            *mut lc_row_cursor,
-            usize,
-            c_int,
-            *mut lc_row,
-            usize,
-            *mut usize,
-        ) -> c_int,
+            grid: *const lc_row_grid,
+            cursor: *mut lc_row_cursor,
+            end: u64,
+            out: *mut lc_row,
+            cap: u64,
+            count: *mut u64,
+        ) -> i32,
     >,
     /// [`lc_last_error`].
     pub last_error: Option<extern "C" fn() -> *const c_char>,
-    /// [`lc_capabilities`].
-    pub capabilities: Option<unsafe extern "C" fn(*mut lc_caps) -> c_int>,
-    /// [`lc_row_grid_bins`].
-    pub bins: Option<unsafe extern "C" fn(*const lc_row_grid) -> usize>,
-    /// [`lc_row_grid_bound`].
-    pub bound: Option<unsafe extern "C" fn(*const lc_row_grid, *mut u64) -> c_int>,
+    /// Write the capabilities of this library; see [`lc_caps`].
+    pub capabilities: Option<unsafe extern "C" fn(out: *mut lc_caps) -> i32>,
 }
 
-/// Fill `out` with the row-grid operations of this library; see
-/// [`lc_row_ops`]. Returns 0, or nonzero with `lc_last_error` set when
-/// `out` is null or `out->size` is smaller than the `size` member.
+/// Write the row-grid operations of this library to `*out`; see
+/// [`lc_row_ops`]. Returns `LC_STATUS_OK`, `LC_STATUS_NULL` for a null
+/// `out`, or `LC_STATUS_BAD_SIZE` when `out->size` is smaller than the
+/// `size` member.
 ///
 /// # Safety
 ///
 /// `out` is null or writable for `out->size` bytes, which the host set.
 #[no_mangle]
-pub unsafe extern "C" fn lc_row_ops_get(out: *mut lc_row_ops) -> c_int {
-    if out.is_null() {
-        return fail_msg("null pointer");
-    }
-    let host = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() } as usize;
-    if host < std::mem::size_of::<u32>() {
-        return fail_msg("operations struct is smaller than its size member");
-    }
-    let wrote = host.min(std::mem::size_of::<lc_row_ops>());
+pub unsafe extern "C" fn lc_row_ops_get(out: *mut lc_row_ops) -> i32 {
+    #[cfg(feature = "request")]
+    let build_request: Option<
+        unsafe extern "C" fn(*const lc_row_request, *mut i32, *mut *mut lc_row_grid) -> i32,
+    > = Some(row_build_request);
+    #[cfg(not(feature = "request"))]
+    let build_request = None;
     let ops = lc_row_ops {
-        size: wrote as u32,
-        build: Some(lc_row_grid_build),
-        build_request: if cfg!(feature = "request") {
-            Some(lc_row_grid_build_request)
-        } else {
-            None
-        },
-        update: Some(lc_row_grid_update),
-        len: Some(lc_row_grid_len),
-        free: Some(lc_row_grid_free),
-        rows: Some(lc_row_grid_rows),
-        point: Some(lc_row_grid_point),
-        fill: Some(lc_row_grid_fill),
+        size: 0,
+        reserved: 0,
+        build: Some(row_build),
+        build_request,
+        update: Some(row_update),
+        free: Some(row_free),
+        info: Some(row_info),
+        bound: Some(row_bound),
+        rows: Some(row_rows),
+        point: Some(row_point),
+        cursor: Some(row_cursor),
+        fill: Some(row_fill),
         last_error: Some(lc_last_error),
-        capabilities: Some(lc_capabilities),
-        bins: Some(lc_row_grid_bins),
-        bound: Some(lc_row_grid_bound),
+        capabilities: Some(row_capabilities),
     };
-    // Safety: `out` is writable for the `host >= wrote` bytes it declared.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            std::ptr::addr_of!(ops).cast::<u8>(),
-            out.cast::<u8>(),
-            wrote,
-        );
-    }
-    clear_error();
-    0
+    unsafe { write_sized(out, &ops) }
 }
 
 /// How many partner stencils have been built in this process.

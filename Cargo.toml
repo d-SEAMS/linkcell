@@ -32,8 +32,8 @@ parallel = ["dep:rayon"]
 tune = ["capi"]
 # Benchmark counters (`SimdTiming`). Off by default.
 timing = []
-# `lc_row_grid_build_request`: the neighbour declaration as a Cap'n Proto
-# `NeighborRequest`. A build without it reports `row_request = 0`.
+# The `build_request` row-grid operation: the neighbour declaration as a Cap'n Proto
+# `NeighborRequest`. A build without it reports `request_fields = 0`.
 request = ["capi", "dep:capnp"]
 # Serial Scotch (`SCOTCH_graphPart`). Off by default. Not vendored.
 scotch = []

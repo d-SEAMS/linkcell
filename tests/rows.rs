@@ -864,7 +864,29 @@ fn bad_arguments_are_errors() {
 #[cfg(feature = "capi")]
 mod c_abi {
     use super::*;
-    use std::ffi::{c_char, c_int, c_void, CStr};
+    use std::ffi::{c_char, c_void, CStr};
+
+    // The structs and codes are written out here as a C host compiles
+    // them, and not taken from the crate, so a change of layout or of a
+    // value fails a test.
+    const OK: i32 = 0;
+    const STOPPED: i32 = 1;
+    const TOO_MANY_CELLS: i32 = 2;
+    const OVERFLOW: i32 = 3;
+    const TOO_MANY_IMAGES: i32 = 4;
+    const NON_FINITE: i32 = 5;
+    const BAD_CELL: i32 = 6;
+    const EMPTY: i32 = 7;
+    const BAD_CUTOFF: i32 = 8;
+    const NULL: i32 = -1;
+    const BAD_SIZE: i32 = -2;
+    const TOO_LARGE: i32 = -3;
+    const RANGE: i32 = -4;
+    const STALE: i32 = -5;
+    const BUSY: i32 = -6;
+    const BAD_ARGUMENT: i32 = -8;
+    const STRICT: u32 = 0;
+    const CLOSED: u32 = 1;
 
     #[repr(C)]
     struct LcCell {
@@ -873,191 +895,176 @@ mod c_abi {
     }
 
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Default)]
     struct LcRow {
-        i: c_int,
-        j: c_int,
-        shift: [c_int; 3],
+        i: i32,
+        j: i32,
+        shift: [i32; 3],
+        reserved: i32,
         vector: [f64; 3],
         dist2: f64,
     }
 
     #[repr(C)]
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct LcAbi {
+        size: u32,
         major: u16,
         minor: u16,
         layout_revision: u16,
+        reserved: u16,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct LcCaps {
         size: u32,
-        row_grid: c_int,
-        row_vector: c_int,
-        row_stop: c_int,
-        row_request: c_int,
-        open_axes: c_int,
-        threads: c_int,
-        row_fill: c_int,
-        closed_periodic: c_int,
-        row_bound: c_int,
-        row_status: c_int,
+        open_axes: i32,
+        closed_periodic: i32,
+        row_stop: i32,
+        threads: i32,
+        request_fields: i32,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct LcRowCursor {
-        point: usize,
-        entry: usize,
+        point: u64,
+        entry: u64,
+        epoch: u64,
+        half: u32,
+        reserved: u32,
     }
 
-    type BuildFn = unsafe extern "C" fn(
-        *const f64,
-        usize,
-        *const LcCell,
-        *const c_int,
-        f64,
-        *const c_int,
-        f64,
-        c_int,
-        c_int,
-        *mut *mut LcRowGrid,
-    ) -> c_int;
-    type RequestFn = unsafe extern "C" fn(
-        *const f64,
-        usize,
-        *const c_int,
-        *const u8,
-        usize,
-        *mut c_int,
-        *mut *mut LcRowGrid,
-    ) -> c_int;
-    type UpdateFn = unsafe extern "C" fn(
-        *mut LcRowGrid,
-        *const f64,
-        usize,
-        *const LcCell,
-        *const c_int,
-        f64,
-        *const c_int,
-        f64,
-        c_int,
-        c_int,
-    ) -> c_int;
-    type FillFn = unsafe extern "C" fn(
-        *const LcRowGrid,
-        *mut LcRowCursor,
-        usize,
-        c_int,
-        *mut LcRow,
-        usize,
-        *mut usize,
-    ) -> c_int;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct LcRowBuild {
+        size: u32,
+        boundary: u32,
+        xyz: *const f64,
+        n: u64,
+        cell: *const LcCell,
+        mask: *const i32,
+        cutoff: f64,
+        skin: f64,
+        bin_edge: f64,
+        periodic: [i32; 3],
+        exclude_self_images: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct LcRowRequest {
+        size: u32,
+        reserved: u32,
+        xyz: *const f64,
+        n: u64,
+        mask: *const i32,
+        request: *const u8,
+        request_len: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    struct LcRowInfo {
+        size: u32,
+        boundary: u32,
+        points: u64,
+        bins: u64,
+        epoch: u64,
+        radius: f64,
+        periodic: [i32; 3],
+        exclude_self_images: i32,
+    }
+
+    #[repr(C)]
+    struct LcRowGrid {
+        _opaque: [u8; 0],
+    }
+
+    type Visit = Option<unsafe extern "C" fn(*mut c_void, *const LcRow) -> i32>;
 
     /// `lc_row_ops` as a host compiled it.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     struct LcRowOps {
         size: u32,
-        build: Option<BuildFn>,
-        build_request: Option<RequestFn>,
-        update: Option<UpdateFn>,
-        len: Option<unsafe extern "C" fn(*const LcRowGrid) -> usize>,
+        reserved: u32,
+        build: Option<unsafe extern "C" fn(*const LcRowBuild, *mut *mut LcRowGrid) -> i32>,
+        build_request:
+            Option<unsafe extern "C" fn(*const LcRowRequest, *mut i32, *mut *mut LcRowGrid) -> i32>,
+        update: Option<unsafe extern "C" fn(*mut LcRowGrid, *const LcRowBuild) -> i32>,
         free: Option<unsafe extern "C" fn(*mut LcRowGrid)>,
+        info: Option<unsafe extern "C" fn(*const LcRowGrid, *mut LcRowInfo) -> i32>,
+        bound: Option<unsafe extern "C" fn(*const LcRowGrid, *mut u64) -> i32>,
         rows: Option<
+            unsafe extern "C" fn(*const LcRowGrid, u64, u64, i32, Visit, *mut c_void) -> i32,
+        >,
+        point: Option<unsafe extern "C" fn(*const LcRowGrid, u64, i32, Visit, *mut c_void) -> i32>,
+        cursor: Option<unsafe extern "C" fn(*const LcRowGrid, u64, i32, *mut LcRowCursor) -> i32>,
+        fill: Option<
             unsafe extern "C" fn(
                 *const LcRowGrid,
-                usize,
-                usize,
-                c_int,
-                Visit,
-                *mut c_void,
-            ) -> c_int,
+                *mut LcRowCursor,
+                u64,
+                *mut LcRow,
+                u64,
+                *mut u64,
+            ) -> i32,
         >,
-        point: Option<
-            unsafe extern "C" fn(*const LcRowGrid, usize, c_int, Visit, *mut c_void) -> c_int,
-        >,
-        fill: Option<FillFn>,
         last_error: Option<unsafe extern "C" fn() -> *const c_char>,
-        capabilities: Option<unsafe extern "C" fn(*mut LcCaps) -> c_int>,
-        bins: Option<unsafe extern "C" fn(*const LcRowGrid) -> usize>,
-        bound: Option<unsafe extern "C" fn(*const LcRowGrid, *mut u64) -> c_int>,
+        capabilities: Option<unsafe extern "C" fn(*mut LcCaps) -> i32>,
     }
-
-    #[repr(C)]
-    struct LcRowGrid {
-        _private: u8,
-    }
-
-    type Visit = Option<unsafe extern "C" fn(*mut c_void, *const LcRow) -> c_int>;
 
     extern "C" {
         fn lc_last_error() -> *const c_char;
-        fn lc_abi_stamp() -> LcAbi;
-        fn lc_abi_compatible(host: *const LcAbi) -> c_int;
-        fn lc_capabilities(out: *mut LcCaps) -> c_int;
-        fn lc_row_grid_build_request(
-            xyz: *const f64,
-            n: usize,
-            mask: *const c_int,
-            request: *const u8,
-            request_len: usize,
-            out_half: *mut c_int,
-            out: *mut *mut LcRowGrid,
-        ) -> c_int;
-        fn lc_row_ops_get(out: *mut LcRowOps) -> c_int;
-        fn lc_row_grid_fill(
-            grid: *const LcRowGrid,
-            cursor: *mut LcRowCursor,
-            end: usize,
-            half: c_int,
-            out: *mut LcRow,
-            cap: usize,
-            count: *mut usize,
-        ) -> c_int;
-        fn lc_row_grid_build(
-            xyz: *const f64,
-            n: usize,
-            simbox: *const LcCell,
-            pbc: *const c_int,
-            cutoff: f64,
-            mask: *const c_int,
-            cell_hint: f64,
-            closed: c_int,
-            exclude_self_images: c_int,
-            out: *mut *mut LcRowGrid,
-        ) -> c_int;
-        fn lc_row_grid_update(
-            grid: *mut LcRowGrid,
-            xyz: *const f64,
-            n: usize,
-            simbox: *const LcCell,
-            pbc: *const c_int,
-            cutoff: f64,
-            mask: *const c_int,
-            cell_hint: f64,
-            closed: c_int,
-            exclude_self_images: c_int,
-        ) -> c_int;
-        fn lc_row_grid_len(grid: *const LcRowGrid) -> usize;
-        fn lc_row_grid_free(grid: *mut LcRowGrid);
-        fn lc_row_grid_rows(
-            grid: *const LcRowGrid,
-            begin: usize,
-            end: usize,
-            half: c_int,
-            visit: Visit,
-            user: *mut c_void,
-        ) -> c_int;
-        fn lc_row_grid_point(
-            grid: *const LcRowGrid,
-            i: usize,
-            half: c_int,
-            visit: Visit,
-            user: *mut c_void,
-        ) -> c_int;
+        fn lc_abi_stamp(out: *mut LcAbi) -> i32;
+        fn lc_abi_compatible(host: *const LcAbi) -> i32;
+        fn lc_row_ops_get(out: *mut LcRowOps) -> i32;
+    }
+
+    /// The operations table, every member this file calls checked.
+    struct Ops {
+        build: unsafe extern "C" fn(*const LcRowBuild, *mut *mut LcRowGrid) -> i32,
+        update: unsafe extern "C" fn(*mut LcRowGrid, *const LcRowBuild) -> i32,
+        free: unsafe extern "C" fn(*mut LcRowGrid),
+        info: unsafe extern "C" fn(*const LcRowGrid, *mut LcRowInfo) -> i32,
+        bound: unsafe extern "C" fn(*const LcRowGrid, *mut u64) -> i32,
+        rows: unsafe extern "C" fn(*const LcRowGrid, u64, u64, i32, Visit, *mut c_void) -> i32,
+        point: unsafe extern "C" fn(*const LcRowGrid, u64, i32, Visit, *mut c_void) -> i32,
+        cursor: unsafe extern "C" fn(*const LcRowGrid, u64, i32, *mut LcRowCursor) -> i32,
+        fill: unsafe extern "C" fn(
+            *const LcRowGrid,
+            *mut LcRowCursor,
+            u64,
+            *mut LcRow,
+            u64,
+            *mut u64,
+        ) -> i32,
+        capabilities: unsafe extern "C" fn(*mut LcCaps) -> i32,
+        raw: LcRowOps,
+    }
+
+    fn ops() -> Ops {
+        let mut raw = LcRowOps {
+            size: std::mem::size_of::<LcRowOps>() as u32,
+            ..LcRowOps::default()
+        };
+        assert_eq!(unsafe { lc_row_ops_get(&mut raw) }, OK);
+        assert_eq!(raw.size as usize, std::mem::size_of::<LcRowOps>());
+        Ops {
+            build: raw.build.unwrap(),
+            update: raw.update.unwrap(),
+            free: raw.free.unwrap(),
+            info: raw.info.unwrap(),
+            bound: raw.bound.unwrap(),
+            rows: raw.rows.unwrap(),
+            point: raw.point.unwrap(),
+            cursor: raw.cursor.unwrap(),
+            fill: raw.fill.unwrap(),
+            capabilities: raw.capabilities.unwrap(),
+            raw,
+        }
     }
 
     /// Rows and the vectors that came with them.
@@ -1069,15 +1076,20 @@ mod c_abi {
         stop_after: usize,
     }
 
-    unsafe extern "C" fn collect(user: *mut c_void, row: *const LcRow) -> c_int {
-        let seen = unsafe { &mut *(user as *mut Seen) };
-        let row = unsafe { *row };
-        seen.rows.push((
+    fn key_of(row: &LcRow) -> Row {
+        assert_eq!(row.reserved, 0);
+        (
             row.i as usize,
             row.j as usize,
             row.shift,
             row.dist2.to_bits(),
-        ));
+        )
+    }
+
+    unsafe extern "C" fn collect(user: *mut c_void, row: *const LcRow) -> i32 {
+        let seen = unsafe { &mut *(user as *mut Seen) };
+        let row = unsafe { *row };
+        seen.rows.push(key_of(&row));
         seen.vectors.push(row.vector.map(f64::to_bits));
         if seen.rows.len() == seen.stop_after {
             7
@@ -1105,444 +1117,760 @@ mod c_abi {
         }
     }
 
+    fn args(xyz: &[[f64; 3]], cell: &LcCell, periodic: [bool; 3], cutoff: f64) -> LcRowBuild {
+        LcRowBuild {
+            size: std::mem::size_of::<LcRowBuild>() as u32,
+            boundary: STRICT,
+            xyz: xyz.as_ptr().cast(),
+            n: xyz.len() as u64,
+            cell,
+            mask: std::ptr::null(),
+            cutoff,
+            skin: 0.0,
+            bin_edge: 0.0,
+            periodic: periodic.map(i32::from),
+            exclude_self_images: 0,
+        }
+    }
+
+    /// A grid, freed when dropped.
+    struct Grid<'a> {
+        ops: &'a Ops,
+        ptr: *mut LcRowGrid,
+    }
+
+    impl Drop for Grid<'_> {
+        fn drop(&mut self) {
+            unsafe { (self.ops.free)(self.ptr) };
+        }
+    }
+
+    impl<'a> Grid<'a> {
+        fn build(ops: &'a Ops, args: &LcRowBuild) -> Result<Self, i32> {
+            // A value the call must overwrite on every path.
+            let mut ptr = std::ptr::NonNull::<LcRowGrid>::dangling().as_ptr();
+            let code = unsafe { (ops.build)(args, &mut ptr) };
+            if code == OK {
+                assert!(!ptr.is_null());
+                assert!(no_error());
+                Ok(Grid { ops, ptr })
+            } else {
+                assert!(ptr.is_null());
+                assert!(!no_error());
+                Err(code)
+            }
+        }
+
+        fn info(&self) -> LcRowInfo {
+            let mut info = LcRowInfo {
+                size: std::mem::size_of::<LcRowInfo>() as u32,
+                ..LcRowInfo::default()
+            };
+            assert_eq!(unsafe { (self.ops.info)(self.ptr, &mut info) }, OK);
+            assert_eq!(info.size as usize, std::mem::size_of::<LcRowInfo>());
+            info
+        }
+
+        fn cursor(&self, begin: u64, half: bool) -> LcRowCursor {
+            let mut cursor = LcRowCursor::default();
+            let code = unsafe { (self.ops.cursor)(self.ptr, begin, i32::from(half), &mut cursor) };
+            assert_eq!(code, OK);
+            cursor
+        }
+
+        fn rows(&self, begin: u64, end: u64, half: bool, seen: &mut Seen) -> i32 {
+            let user = (seen as *mut Seen).cast();
+            unsafe { (self.ops.rows)(self.ptr, begin, end, i32::from(half), Some(collect), user) }
+        }
+
+        /// Every entry from `cursor` to `end`, read `cap` at a time.
+        fn drain(&self, cursor: &mut LcRowCursor, end: u64, cap: usize) -> Vec<Row> {
+            let mut block = vec![LcRow::default(); cap];
+            let mut out = Vec::new();
+            while cursor.point < end {
+                let mut count = 0u64;
+                let code = unsafe {
+                    (self.ops.fill)(
+                        self.ptr,
+                        cursor,
+                        end,
+                        block.as_mut_ptr(),
+                        cap as u64,
+                        &mut count,
+                    )
+                };
+                assert_eq!(code, OK, "{}", last_error());
+                assert!(count as usize <= cap);
+                assert!(count > 0 || cursor.point == end);
+                out.extend(block[..count as usize].iter().map(key_of));
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn the_layouts_are_the_frozen_ones() {
+        assert_eq!(std::mem::size_of::<LcRow>(), 56);
+        assert_eq!(std::mem::offset_of!(LcRow, vector), 24);
+        assert_eq!(std::mem::size_of::<LcRowCursor>(), 32);
+        assert_eq!(std::mem::size_of::<LcCell>(), 96);
+        assert_eq!(std::mem::size_of::<LcAbi>(), 12);
+        assert_eq!(std::mem::size_of::<LcRowBuild>(), 80);
+        assert_eq!(std::mem::size_of::<LcRowRequest>(), 48);
+        assert_eq!(std::mem::size_of::<LcRowInfo>(), 56);
+        assert_eq!(std::mem::size_of::<LcCaps>(), 24);
+    }
+
     #[test]
     fn c_rows_are_the_rust_rows() {
+        let ops = ops();
         let h = tilted(16.0, [0.25, -0.15, 0.2]);
         let cell = cell_of(h);
         let c_cell = raw(h);
         let xyz = points(h, 400, -0.6, 1.6, 77);
-        let n = xyz.len();
+        let n = xyz.len() as u64;
         for periodic in [PPP, [true, false, true], [false; 3]] {
-            let pbc = periodic.map(c_int::from);
-            let mut grid = std::ptr::null_mut();
-            let code = unsafe {
-                lc_row_grid_build(
-                    xyz.as_ptr().cast(),
-                    n,
-                    &c_cell,
-                    pbc.as_ptr(),
-                    3.5,
-                    std::ptr::null(),
-                    0.0,
-                    0,
-                    0,
-                    &mut grid,
-                )
-            };
-            assert_eq!(code, 0, "{}", last_error());
-            assert_eq!(unsafe { lc_row_grid_len(grid) }, n);
+            let grid = Grid::build(&ops, &args(&xyz, &c_cell, periodic, 3.5)).unwrap();
+            let info = grid.info();
+            assert_eq!(info.points, n);
+            assert_eq!(info.radius, 3.5);
+            assert_eq!(info.boundary, STRICT);
+            assert_eq!(info.periodic, periodic.map(i32::from));
             let rust = RowGrid::build(&xyz, &cell, &PbcQuery::new(periodic, 3.5)).unwrap();
+            assert_eq!(info.bins as usize, rust.bins());
+            let mut bound = 0u64;
+            assert_eq!(unsafe { (ops.bound)(grid.ptr, &mut bound) }, OK);
+            assert_eq!(bound, rust.candidate_bound().unwrap());
             for half in [false, true] {
                 let want = visited(&rust, half);
                 assert!(!want.is_empty());
+                // A range, single points, and a range again.
                 let mut got = Seen::default();
-                let user = (&mut got as *mut Seen).cast();
-                let mid = n / 3;
-                assert_eq!(
-                    unsafe {
-                        lc_row_grid_rows(grid, 0, mid, c_int::from(half), Some(collect), user)
-                    },
-                    0
-                );
-                for i in mid..n {
-                    assert_eq!(
-                        unsafe {
-                            lc_row_grid_point(grid, i, c_int::from(half), Some(collect), user)
-                        },
-                        0
-                    );
+                let (a, b) = (n / 3, 2 * n / 3);
+                assert_eq!(grid.rows(0, a, half, &mut got), OK);
+                assert!(no_error());
+                for i in a..b {
+                    let user = (&mut got as *mut Seen).cast();
+                    let code =
+                        unsafe { (ops.point)(grid.ptr, i, i32::from(half), Some(collect), user) };
+                    assert_eq!(code, OK);
                 }
+                assert_eq!(grid.rows(b, n, half, &mut got), OK);
                 assert_eq!(got.rows, want, "{periodic:?} half={half}");
+                // The vectors are those of the Rust walk, bit for bit.
                 let mut vectors = Vec::new();
-                rust.for_rows(0..n, half, |row| vectors.push(row.vector.map(f64::to_bits)))
-                    .unwrap();
-                assert_eq!(got.vectors, vectors, "{periodic:?} half={half}: vectors");
-                // A nonzero return stops the walk and comes back, with no error.
+                rust.for_rows(0..xyz.len(), half, |row| {
+                    vectors.push(row.vector.map(f64::to_bits))
+                })
+                .unwrap();
+                assert_eq!(got.vectors, vectors);
+                // The same entries through buffers of several sizes.
+                for cap in [1usize, 7, 64, 1000] {
+                    let mut cursor = grid.cursor(0, half);
+                    assert_eq!(
+                        cursor,
+                        LcRowCursor {
+                            point: 0,
+                            entry: 0,
+                            epoch: info.epoch,
+                            half: u32::from(half),
+                            reserved: 0
+                        }
+                    );
+                    assert_eq!(grid.drain(&mut cursor, n, cap), want, "cap {cap}");
+                }
+                // A visitor's nonzero return, whatever its value, is a stop.
                 let mut some = Seen {
                     stop_after: 5,
                     ..Seen::default()
                 };
-                let user = (&mut some as *mut Seen).cast();
-                assert_eq!(
-                    unsafe { lc_row_grid_rows(grid, 0, n, c_int::from(half), Some(collect), user) },
-                    7
-                );
+                assert_eq!(grid.rows(0, n, half, &mut some), STOPPED);
                 assert!(no_error());
                 assert_eq!(some.rows, want[..5]);
             }
-            // Out of range, a null callback, and a null grid are errors.
-            let mut got = Seen::default();
-            let user = (&mut got as *mut Seen).cast();
-            assert_ne!(
-                unsafe { lc_row_grid_rows(grid, 0, n + 1, 0, Some(collect), user) },
-                0
-            );
-            assert_eq!(last_error(), "point index is out of range");
-            assert_ne!(
-                unsafe { lc_row_grid_point(grid, n, 0, Some(collect), user) },
-                0
-            );
-            assert_ne!(unsafe { lc_row_grid_rows(grid, 0, n, 0, None, user) }, 0);
-            assert_eq!(last_error(), "null pointer");
-            assert_ne!(
-                unsafe { lc_row_grid_rows(std::ptr::null(), 0, 0, 0, Some(collect), user) },
-                0
-            );
-            assert!(got.rows.is_empty());
-            // Update in place with fewer points and a mask.
-            let fewer = &xyz[..150];
-            let mask: Vec<c_int> = (0..150).map(|i| c_int::from(i % 5 != 0)).collect();
-            let code = unsafe {
-                lc_row_grid_update(
-                    grid,
-                    fewer.as_ptr().cast(),
-                    fewer.len(),
-                    &c_cell,
-                    pbc.as_ptr(),
-                    4.0,
-                    mask.as_ptr(),
-                    2.0,
-                    0,
-                    1,
-                )
-            };
-            assert_eq!(code, 0, "{}", last_error());
-            assert_eq!(unsafe { lc_row_grid_len(grid) }, 150);
-            let keep: Vec<bool> = mask.iter().map(|&v| v != 0).collect();
-            let query = PbcQuery::new(periodic, 4.0)
-                .mask(Some(&keep))
-                .cell_hint(Some(2.0))
-                .exclude_self_images(true);
-            let want = visited(&RowGrid::build(fewer, &cell, &query).unwrap(), false);
-            let mut got = Seen::default();
-            let user = (&mut got as *mut Seen).cast();
-            assert_eq!(
-                unsafe { lc_row_grid_rows(grid, 0, 150, 0, Some(collect), user) },
-                0
-            );
-            assert_eq!(got.rows, want);
-            // A failed update empties the grid and keeps the handle.
-            let code = unsafe {
-                lc_row_grid_update(
-                    grid,
-                    fewer.as_ptr().cast(),
-                    fewer.len(),
-                    &c_cell,
-                    pbc.as_ptr(),
-                    -1.0,
-                    std::ptr::null(),
-                    0.0,
-                    0,
-                    0,
-                )
-            };
-            assert_ne!(code, 0);
-            assert_eq!(last_error(), "cutoff must be finite and strictly positive");
-            assert_eq!(unsafe { lc_row_grid_len(grid) }, 0);
-            unsafe { lc_row_grid_free(grid) };
         }
-        unsafe { lc_row_grid_free(std::ptr::null_mut()) };
-        assert_eq!(unsafe { lc_row_grid_len(std::ptr::null()) }, 0);
-        let mut grid = std::ptr::null_mut();
-        let code = unsafe {
-            lc_row_grid_build(
-                xyz.as_ptr().cast(),
-                0,
-                &c_cell,
-                std::ptr::null(),
-                3.5,
-                std::ptr::null(),
-                0.0,
-                0,
-                0,
-                &mut grid,
-            )
-        };
-        assert_ne!(code, 0);
-        assert!(grid.is_null());
-        assert_eq!(last_error(), "no points");
     }
 
-    /// The header constants a host compiles in, here as this test holds
-    /// them, are what the library reports, and the library accepts them.
     #[test]
-    fn abi_stamp_and_capabilities() {
-        let stamp = unsafe { lc_abi_stamp() };
-        assert_eq!(
-            stamp,
-            LcAbi {
-                major: linkcell::LC_ABI_MAJOR,
-                minor: linkcell::LC_ABI_MINOR,
-                layout_revision: linkcell::LC_ABI_LAYOUT_REVISION,
-            }
-        );
-        assert_eq!(unsafe { lc_abi_compatible(&stamp) }, 1);
-        assert_eq!(unsafe { lc_abi_compatible(std::ptr::null()) }, 0);
-        let newer_minor = LcAbi {
-            minor: stamp.minor + 1,
-            ..stamp
-        };
-        assert_eq!(unsafe { lc_abi_compatible(&newer_minor) }, 0);
-        // A host compiled against an earlier minor is served.
-        let older_minor = LcAbi { minor: 0, ..stamp };
-        assert!(stamp.minor >= 1);
-        assert_eq!(unsafe { lc_abi_compatible(&older_minor) }, 1);
-        let other_major = LcAbi {
-            major: stamp.major + 1,
-            ..stamp
-        };
-        assert_eq!(unsafe { lc_abi_compatible(&other_major) }, 0);
-        let other_layout = LcAbi {
-            layout_revision: stamp.layout_revision + 1,
-            ..stamp
-        };
-        assert_eq!(unsafe { lc_abi_compatible(&other_layout) }, 0);
-
-        let mut caps = LcCaps {
-            size: std::mem::size_of::<LcCaps>() as u32,
-            ..LcCaps::default()
-        };
-        assert_eq!(unsafe { lc_capabilities(&mut caps) }, 0);
-        assert_eq!(caps.size as usize, std::mem::size_of::<LcCaps>());
-        assert_eq!(
-            (
-                caps.row_grid,
-                caps.row_vector,
-                caps.row_stop,
-                caps.open_axes,
-                caps.row_fill,
-                caps.closed_periodic,
-                caps.row_bound,
-                caps.row_status
-            ),
-            (1, 1, 1, 1, 1, 1, 1, 1)
-        );
-        assert_eq!(caps.row_request, c_int::from(cfg!(feature = "request")));
-        assert_eq!(caps.threads, c_int::from(cfg!(feature = "parallel")));
-        // A host compiled with a shorter struct gets only what fits.
-        let mut short = LcCaps {
-            size: 8,
-            row_vector: -5,
-            ..LcCaps::default()
-        };
-        assert_eq!(unsafe { lc_capabilities(&mut short) }, 0);
-        assert_eq!((short.size, short.row_grid, short.row_vector), (8, 1, -5));
-        let mut tiny = LcCaps {
+    fn the_stamp_the_table_and_the_capabilities() {
+        // The stamp is written through a pointer, into the bytes the
+        // host declared and no further.
+        let mut stamp = [LcAbi {
+            size: 0,
+            major: 0xffff,
+            minor: 0xffff,
+            layout_revision: 0xffff,
+            reserved: 0xffff,
+        }; 2];
+        stamp[0].size = std::mem::size_of::<LcAbi>() as u32;
+        assert_eq!(unsafe { lc_abi_stamp(&mut stamp[0]) }, OK);
+        assert_eq!(stamp[0].size, 12);
+        assert_eq!(stamp[0].reserved, 0);
+        assert_eq!(stamp[1].major, 0xffff, "the next struct is not touched");
+        let lib = stamp[0];
+        assert_eq!((lib.major, lib.layout_revision), (1, 2));
+        assert_eq!(unsafe { lc_abi_stamp(std::ptr::null_mut()) }, NULL);
+        let mut short = LcAbi {
             size: 2,
-            ..LcCaps::default()
+            ..LcAbi::default()
         };
-        assert_ne!(unsafe { lc_capabilities(&mut tiny) }, 0);
-        assert_ne!(unsafe { lc_capabilities(std::ptr::null_mut()) }, 0);
-        assert_eq!(last_error(), "null pointer");
+        assert_eq!(unsafe { lc_abi_stamp(&mut short) }, BAD_SIZE);
+        // A host that knows only the major gets the major.
+        let mut prefix = LcAbi {
+            size: 6,
+            major: 0,
+            minor: 0xffff,
+            layout_revision: 0xffff,
+            reserved: 0xffff,
+        };
+        assert_eq!(unsafe { lc_abi_stamp(&mut prefix) }, OK);
+        assert_eq!((prefix.size, prefix.major), (6, lib.major));
+        assert_eq!(prefix.layout_revision, 0xffff);
 
-        // Bytes that are no message: a decode error with request support,
-        // and the sentence that names its absence without.
-        let xyz = [[0.0f64; 3]; 2];
-        let junk = [0xffu8; 24];
-        let mut grid = std::ptr::null_mut();
-        let code = unsafe {
-            lc_row_grid_build_request(
-                xyz.as_ptr().cast(),
-                2,
-                std::ptr::null(),
-                junk.as_ptr(),
-                junk.len(),
-                std::ptr::null_mut(),
-                &mut grid,
-            )
-        };
-        assert_ne!(code, 0);
-        assert!(grid.is_null());
-        if caps.row_request == 1 {
-            assert!(last_error().starts_with("NeighborRequest does not decode"));
-        } else {
-            assert_eq!(
-                last_error(),
-                "this library was built without NeighborRequest support"
-            );
+        // Major and layout revision decide; the minor does not.
+        let serves = |host: LcAbi| unsafe { lc_abi_compatible(&host) };
+        assert_eq!(serves(lib), 1);
+        assert_eq!(serves(LcAbi { minor: 0, ..lib }), 1);
+        assert_eq!(
+            serves(LcAbi {
+                minor: lib.minor + 9,
+                ..lib
+            }),
+            1
+        );
+        assert_eq!(
+            serves(LcAbi {
+                major: lib.major + 1,
+                ..lib
+            }),
+            0
+        );
+        assert_eq!(
+            serves(LcAbi {
+                layout_revision: lib.layout_revision + 1,
+                ..lib
+            }),
+            0
+        );
+        assert_eq!(serves(LcAbi { size: 8, ..lib }), 0);
+        assert_eq!(unsafe { lc_abi_compatible(std::ptr::null()) }, 0);
+
+        // The table: a host with a larger struct reads null for the
+        // members this library does not have, without clearing first.
+        #[repr(C)]
+        struct Wide {
+            known: LcRowOps,
+            later: [usize; 3],
         }
-    }
-
-    /// The operations table holds the entry points a host would resolve
-    /// by name, a shorter host struct gets the members that fit, and a
-    /// grid driven through the table alone reads the rows, by visit and
-    /// by buffer.
-    #[test]
-    fn the_operations_table_drives_a_grid() {
-        let mut ops = LcRowOps {
-            size: std::mem::size_of::<LcRowOps>() as u32,
+        let mut wide = Wide {
+            known: LcRowOps::default(),
+            later: [usize::MAX; 3],
+        };
+        wide.known.size = std::mem::size_of::<Wide>() as u32;
+        assert_eq!(unsafe { lc_row_ops_get(&mut wide.known) }, OK);
+        assert_eq!(wide.known.size as usize, std::mem::size_of::<LcRowOps>());
+        assert_eq!(wide.later, [0; 3]);
+        // A host with a smaller struct gets the members that fit.
+        let mut small = LcRowOps {
+            size: 16,
             ..LcRowOps::default()
         };
-        assert_eq!(unsafe { lc_row_ops_get(&mut ops) }, 0);
-        assert_eq!(ops.size as usize, std::mem::size_of::<LcRowOps>());
-        assert_eq!(
-            ops.build.map(|f| f as usize),
-            Some(lc_row_grid_build as *const () as usize)
-        );
-        assert_eq!(
-            ops.rows.map(|f| f as usize),
-            Some(lc_row_grid_rows as *const () as usize)
-        );
-        assert_eq!(
-            ops.fill.map(|f| f as usize),
-            Some(lc_row_grid_fill as *const () as usize)
-        );
-        assert_eq!(
-            ops.build_request.is_some(),
-            cfg!(feature = "request"),
-            "build_request is null exactly when the library cannot decode a request"
-        );
-        // A host that knows only the first two operations.
-        let known = std::mem::offset_of!(LcRowOps, update);
-        let mut short = LcRowOps {
-            size: known as u32,
-            ..LcRowOps::default()
-        };
-        assert_eq!(unsafe { lc_row_ops_get(&mut short) }, 0);
-        assert_eq!(short.size as usize, known);
-        assert!(short.build.is_some());
-        assert!(short.update.is_none() && short.fill.is_none());
+        assert_eq!(unsafe { lc_row_ops_get(&mut small) }, OK);
+        assert_eq!(small.size, 16);
+        assert!(small.build.is_some() && small.build_request.is_none());
+        assert_eq!(unsafe { lc_row_ops_get(std::ptr::null_mut()) }, NULL);
+        assert_eq!(last_error(), "null pointer");
         let mut tiny = LcRowOps {
             size: 3,
             ..LcRowOps::default()
         };
-        assert_ne!(unsafe { lc_row_ops_get(&mut tiny) }, 0);
-        assert_ne!(unsafe { lc_row_ops_get(std::ptr::null_mut()) }, 0);
+        assert_eq!(unsafe { lc_row_ops_get(&mut tiny) }, BAD_SIZE);
 
-        let h = tilted(14.0, [0.2, 0.1, -0.15]);
-        let cell = cell_of(h);
-        let c_cell = raw(h);
-        let xyz = points(h, 250, -0.4, 1.4, 5);
-        let n = xyz.len();
-        let pbc = [1, 1, 0];
-        let mut grid = std::ptr::null_mut();
-        let build = ops.build.unwrap();
-        let code = unsafe {
-            build(
-                xyz.as_ptr().cast(),
-                n,
-                &c_cell,
-                pbc.as_ptr(),
-                3.5,
-                std::ptr::null(),
-                0.0,
-                0,
-                0,
-                &mut grid,
-            )
+        let ops = ops();
+        assert_eq!(
+            ops.raw.build_request.is_some(),
+            cfg!(feature = "request"),
+            "build_request is null exactly when the library cannot decode a request"
+        );
+        let mut caps = [LcCaps {
+            size: 0,
+            open_axes: -1,
+            closed_periodic: -1,
+            row_stop: -1,
+            threads: -1,
+            request_fields: -1,
+        }; 2];
+        caps[0].size = std::mem::size_of::<LcCaps>() as u32;
+        assert_eq!(unsafe { (ops.capabilities)(&mut caps[0]) }, OK);
+        assert_eq!(caps[1].open_axes, -1);
+        let caps = caps[0];
+        assert_eq!(
+            (caps.open_axes, caps.closed_periodic, caps.row_stop),
+            (1, 1, 1)
+        );
+        assert_eq!(caps.threads, i32::from(cfg!(feature = "parallel")));
+        assert_eq!(
+            caps.request_fields,
+            if cfg!(feature = "request") { 16 } else { 0 }
+        );
+        assert_eq!(unsafe { (ops.capabilities)(std::ptr::null_mut()) }, NULL);
+    }
+
+    /// A build that fails says why in a code a host can act on, beside
+    /// the message: positive for a geometry, negative for a call that
+    /// breaks the contract.
+    #[test]
+    fn a_failed_build_returns_its_status_code() {
+        let ops = ops();
+        let near = [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0]];
+        let cube = raw(ortho(10.0, 10.0, 10.0));
+        let fails = |args: &LcRowBuild| {
+            let code = Grid::build(&ops, args).err().expect("the build fails");
+            (code, last_error())
         };
-        assert_eq!(code, 0);
-        assert_eq!(unsafe { ops.len.unwrap()(grid) }, n);
+        assert!(Grid::build(&ops, &args(&near, &cube, PPP, 3.0)).is_ok());
+        // A periodic cell a billion times longer than it is wide.
+        let needle = raw(ortho(1.0e10, 10.0, 10.0));
         assert_eq!(
-            unsafe { ops.bins.unwrap()(grid) },
-            RowGrid::build(&xyz, &cell, &PbcQuery::new([true, true, false], 3.5))
-                .unwrap()
-                .bins()
+            fails(&args(&near, &needle, PPP, 3.0)),
+            (TOO_MANY_CELLS, "linked-cell mesh is too fine".to_owned())
         );
+        // Two points too far apart for a bin index.
+        let far = [[0.0, 0.0, 0.0], [1.0e13, 0.0, 0.0]];
+        assert_eq!(
+            fails(&args(&far, &cube, [false; 3], 1.0)),
+            (OVERFLOW, "n * k overflows".to_owned())
+        );
+        // A cutoff that needs more images than the cap.
+        let speck = raw(ortho(1.0e-3, 1.0e-3, 1.0e-3));
+        assert_eq!(fails(&args(&near, &speck, PPP, 10.0)).0, TOO_MANY_IMAGES);
+        let bad = [[1.0, f64::NAN, 1.0], [2.0, 1.0, 1.0]];
+        assert_eq!(fails(&args(&bad, &cube, PPP, 3.0)).0, NON_FINITE);
+        let turned = raw([[-10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]);
+        assert_eq!(
+            fails(&args(&near, &turned, PPP, 3.0)),
+            (BAD_CELL, "singular or non-positive cell".to_owned())
+        );
+        let flat = raw([[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]]);
+        assert_eq!(fails(&args(&near, &flat, PPP, 3.0)).0, BAD_CELL);
+        assert_eq!(
+            fails(&args(&near[..0], &cube, PPP, 3.0)),
+            (EMPTY, "no points".to_owned())
+        );
+        assert_eq!(fails(&args(&near, &cube, PPP, -1.0)).0, BAD_CUTOFF);
+        assert_eq!(fails(&args(&near, &cube, PPP, f64::INFINITY)).0, BAD_CUTOFF);
+        let mut skinned = args(&near, &cube, PPP, 3.0);
+        skinned.skin = -0.1;
+        assert_eq!(fails(&skinned).0, BAD_CUTOFF);
+
+        // Misuse.
+        let mut odd = args(&near, &cube, PPP, 3.0);
+        odd.boundary = 2;
+        assert_eq!(fails(&odd).0, BAD_ARGUMENT);
+        let mut short = args(&near, &cube, PPP, 3.0);
+        short.size -= 1;
+        assert_eq!(fails(&short).0, BAD_SIZE);
+        let mut huge = args(&near, &cube, PPP, 3.0);
+        huge.n = i32::MAX as u64 + 1;
+        assert_eq!(fails(&huge).0, TOO_LARGE);
+        huge.n = u64::MAX;
+        assert_eq!(fails(&huge).0, TOO_LARGE);
+        let mut no_points = args(&near, &cube, PPP, 3.0);
+        no_points.xyz = std::ptr::null();
+        assert_eq!(fails(&no_points).0, NULL);
+        let mut no_cell = args(&near, &cube, PPP, 3.0);
+        no_cell.cell = std::ptr::null();
+        assert_eq!(fails(&no_cell).0, NULL);
+        // The cell is not read when every axis is open.
+        no_cell.periodic = [0; 3];
+        assert!(Grid::build(&ops, &no_cell).is_ok());
+        let mut ptr = std::ptr::null_mut();
+        assert_eq!(unsafe { (ops.build)(std::ptr::null(), &mut ptr) }, NULL);
+        let good = args(&near, &cube, PPP, 3.0);
+        assert_eq!(unsafe { (ops.build)(&good, std::ptr::null_mut()) }, NULL);
+        // A null grid is an error from every operation that can say so.
+        let mut info = LcRowInfo {
+            size: std::mem::size_of::<LcRowInfo>() as u32,
+            ..LcRowInfo::default()
+        };
+        assert_eq!(unsafe { (ops.info)(std::ptr::null(), &mut info) }, NULL);
         let mut bound = 0u64;
-        assert_eq!(unsafe { ops.bound.unwrap()(grid, &mut bound) }, 0);
+        assert_eq!(unsafe { (ops.bound)(std::ptr::null(), &mut bound) }, NULL);
+        assert_eq!(unsafe { (ops.update)(std::ptr::null_mut(), &good) }, NULL);
+        let mut cursor = LcRowCursor::default();
         assert_eq!(
-            Ok(bound),
-            RowGrid::build(&xyz, &cell, &PbcQuery::new([true, true, false], 3.5))
-                .unwrap()
-                .candidate_bound()
+            unsafe { (ops.cursor)(std::ptr::null(), 0, 0, &mut cursor) },
+            NULL
         );
-        assert_ne!(unsafe { ops.bound.unwrap()(grid, std::ptr::null_mut()) }, 0);
-        let rust = RowGrid::build(&xyz, &cell, &PbcQuery::new([true, true, false], 3.5)).unwrap();
-        for half in [false, true] {
-            let want = visited(&rust, half);
-            let mut got = Seen::default();
-            let user = (&mut got as *mut Seen).cast();
-            assert_eq!(
-                unsafe { ops.rows.unwrap()(grid, 0, n, c_int::from(half), Some(collect), user) },
-                0
-            );
-            assert_eq!(got.rows, want);
-            // The same rows through the buffer, 37 at a time.
-            let blank = LcRow {
-                i: -1,
-                j: -1,
-                shift: [0; 3],
-                vector: [0.0; 3],
-                dist2: 0.0,
-            };
-            let mut buffer = [blank; 37];
-            let mut cursor = LcRowCursor::default();
-            let mut filled = Vec::new();
-            let mut vectors = Vec::new();
-            while cursor.point < n {
-                let mut count = usize::MAX;
-                let code = unsafe {
-                    ops.fill.unwrap()(
-                        grid,
-                        &mut cursor,
-                        n,
-                        c_int::from(half),
-                        buffer.as_mut_ptr(),
-                        buffer.len(),
-                        &mut count,
-                    )
-                };
-                assert_eq!(code, 0);
-                assert!(count <= buffer.len());
-                assert!(count > 0 || cursor.point == n);
-                for row in &buffer[..count] {
-                    filled.push((
-                        row.i as usize,
-                        row.j as usize,
-                        row.shift,
-                        row.dist2.to_bits(),
-                    ));
-                    vectors.push(row.vector.map(f64::to_bits));
+        unsafe { (ops.free)(std::ptr::null_mut()) };
+    }
+
+    /// One member decides the boundary, and the skin only widens the
+    /// radius.
+    #[test]
+    fn the_boundary_and_the_skin() {
+        let ops = ops();
+        let cube = raw(ortho(10.0, 12.0, 14.0));
+        // 0 and 1 are exactly 2 apart; 0 and 2 are exactly 2 apart
+        // through the image.
+        let at = [[1.0, 1.0, 1.0], [3.0, 1.0, 1.0], [9.0, 1.0, 1.0]];
+        let count = |args: &LcRowBuild| {
+            let grid = Grid::build(&ops, args).unwrap();
+            let mut seen = Seen::default();
+            assert_eq!(grid.rows(0, 3, true, &mut seen), OK);
+            (seen.rows.len(), grid.info())
+        };
+        let strict = args(&at, &cube, PPP, 2.0);
+        assert_eq!(count(&strict).0, 0);
+        let mut closed = strict;
+        closed.boundary = CLOSED;
+        let (rows, info) = count(&closed);
+        assert_eq!((rows, info.boundary, info.radius), (2, CLOSED, 2.0));
+        // The same radius from a cutoff and a skin: the boundary is
+        // still the one the boundary member names.
+        let mut skinned = strict;
+        skinned.cutoff = 1.5;
+        skinned.skin = 0.5;
+        let (rows, info) = count(&skinned);
+        assert_eq!((rows, info.boundary, info.radius), (0, STRICT, 2.0));
+        skinned.boundary = CLOSED;
+        assert_eq!(count(&skinned).0, 2);
+        skinned.boundary = STRICT;
+        skinned.skin = 0.75;
+        assert_eq!(count(&skinned).0, 2);
+        // On an open cell only the direct pair is there.
+        let mut open = closed;
+        open.periodic = [0; 3];
+        assert_eq!(count(&open).0, 1);
+        // A masked point has no row and is in none.
+        let mask = [1i32, 0, 1];
+        let mut masked = closed;
+        masked.mask = mask.as_ptr();
+        assert_eq!(count(&masked).0, 1);
+        // An image of a point itself is a row unless it is excluded.
+        let thin = raw(ortho(3.0, 12.0, 14.0));
+        let alone = [[1.0, 1.0, 1.0]];
+        let mut images = args(&alone, &thin, PPP, 3.5);
+        let grid = Grid::build(&ops, &images).unwrap();
+        let mut seen = Seen::default();
+        assert_eq!(grid.rows(0, 1, false, &mut seen), OK);
+        assert_eq!(seen.rows.len(), 2);
+        assert!(seen.rows.iter().all(|row| row.0 == 0 && row.1 == 0));
+        images.exclude_self_images = 1;
+        let grid = Grid::build(&ops, &images).unwrap();
+        assert_eq!(grid.info().exclude_self_images, 1);
+        let mut seen = Seen::default();
+        assert_eq!(grid.rows(0, 1, false, &mut seen), OK);
+        assert!(seen.rows.is_empty());
+    }
+
+    /// What `reenter` needs to call `update` from inside a walk.
+    struct Reenter {
+        update: unsafe extern "C" fn(*mut LcRowGrid, *const LcRowBuild) -> i32,
+        grid: *mut LcRowGrid,
+        args: *const LcRowBuild,
+        status: i32,
+    }
+
+    unsafe extern "C" fn reenter(user: *mut c_void, _row: *const LcRow) -> i32 {
+        let state = unsafe { &mut *(user as *mut Reenter) };
+        state.status = unsafe { (state.update)(state.grid, state.args) };
+        1
+    }
+
+    #[test]
+    fn an_update_gives_a_new_epoch_or_changes_nothing() {
+        let ops = ops();
+        let h = ortho(15.0, 16.0, 14.0);
+        let cube = raw(h);
+        let xyz = points(h, 200, 0.0, 1.0, 5);
+        let n = xyz.len() as u64;
+        let good = args(&xyz, &cube, PPP, 3.5);
+        let grid = Grid::build(&ops, &good).unwrap();
+        let first = grid.info();
+        let mut want = Seen::default();
+        assert_eq!(grid.rows(0, n, false, &mut want), OK);
+        let mut held = grid.cursor(0, false);
+        let mut block = [LcRow::default(); 4];
+        let mut count = 0u64;
+        let mut fill = |cursor: &mut LcRowCursor, end: u64, cap: u64, count: &mut u64| unsafe {
+            (ops.fill)(grid.ptr, cursor, end, block.as_mut_ptr(), cap, count)
+        };
+        assert_eq!(fill(&mut held, n, 4, &mut count), OK);
+        assert_eq!(count, 4);
+
+        // A recoverable failure, and a misuse: the grid, its epoch, and
+        // its cursors are as they were.
+        let mut bad = good;
+        bad.cutoff = -1.0;
+        assert_eq!(unsafe { (ops.update)(grid.ptr, &bad) }, BAD_CUTOFF);
+        let needle = raw(ortho(1.0e10, 16.0, 14.0));
+        let mut fine = good;
+        fine.cell = &needle;
+        assert_eq!(unsafe { (ops.update)(grid.ptr, &fine) }, TOO_MANY_CELLS);
+        assert_eq!(last_error(), "linked-cell mesh is too fine");
+        assert_eq!(unsafe { (ops.update)(grid.ptr, std::ptr::null()) }, NULL);
+        assert_eq!(grid.info(), first);
+        let mut again = Seen::default();
+        assert_eq!(grid.rows(0, n, false, &mut again), OK);
+        assert_eq!(again.rows, want.rows);
+        assert_eq!(fill(&mut held, n, 4, &mut count), OK);
+        assert_eq!(count, 4);
+
+        // An update from inside a walk is refused.
+        let mut state = Reenter {
+            update: ops.update,
+            grid: grid.ptr,
+            args: &good,
+            status: 0,
+        };
+        let user = (&mut state as *mut Reenter).cast();
+        assert_eq!(
+            unsafe { (ops.rows)(grid.ptr, 0, n, 0, Some(reenter), user) },
+            STOPPED
+        );
+        assert_eq!(state.status, BUSY);
+        assert_eq!(grid.info(), first);
+
+        // A cursor is checked before it is used: its range, then a
+        // probe that moves nothing.
+        let at = held;
+        assert_eq!(fill(&mut held, n + 1, 4, &mut count), RANGE);
+        assert_eq!((held, count), (at, 0));
+        assert_eq!(
+            fill(&mut held, at.point.saturating_sub(1), 4, &mut count),
+            {
+                if at.point == 0 {
+                    OK
+                } else {
+                    RANGE
                 }
             }
-            assert_eq!(filled, want);
-            assert_eq!(vectors, got.vectors);
-        }
-        // Past the end, and a cursor past the range.
-        let mut count = 0usize;
-        let mut cursor = LcRowCursor::default();
-        let fill = ops.fill.unwrap();
-        assert_ne!(
-            unsafe {
-                fill(
-                    grid,
-                    &mut cursor,
-                    n + 1,
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut count,
-                )
-            },
-            0
         );
+        let probe =
+            unsafe { (ops.fill)(grid.ptr, &mut held, n, std::ptr::null_mut(), 0, &mut count) };
+        assert_eq!((probe, held, count), (OK, at, 0));
+        assert_eq!(
+            unsafe { (ops.fill)(grid.ptr, &mut held, n, std::ptr::null_mut(), 4, &mut count) },
+            NULL
+        );
+
+        // A range that begins past its end is an error; an empty one is
+        // not.
+        let mut none = Seen::default();
+        assert_eq!(grid.rows(9, 7, false, &mut none), RANGE);
+        assert_eq!(grid.rows(7, 7, false, &mut none), OK);
+        assert_eq!(grid.rows(0, n + 1, false, &mut none), RANGE);
         assert_eq!(last_error(), "point index is out of range");
+        assert!(none.rows.is_empty());
+        let mut cursor = LcRowCursor::default();
         assert_eq!(
-            unsafe { fill(grid, &mut cursor, n, 0, std::ptr::null_mut(), 0, &mut count) },
-            0
+            unsafe { (ops.cursor)(grid.ptr, n + 1, 0, &mut cursor) },
+            RANGE
         );
-        assert_eq!((count, cursor), (0, LcRowCursor::default()));
-        assert_ne!(
-            unsafe {
-                fill(
-                    grid,
-                    std::ptr::null_mut(),
-                    n,
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut count,
-                )
-            },
-            0
-        );
-        let message = unsafe { ops.last_error.unwrap()() };
+
+        // An update that succeeds: a new epoch, new rows, and the old
+        // cursor refused, by a read and by a probe.
+        let fewer = args(&xyz[..150], &cube, PPP, 3.0);
+        assert_eq!(unsafe { (ops.update)(grid.ptr, &fewer) }, OK);
+        assert!(no_error());
+        let second = grid.info();
+        assert_ne!(second.epoch, first.epoch);
+        assert_eq!((second.points, second.radius), (150, 3.0));
+        assert_eq!(fill(&mut held, 150, 4, &mut count), STALE);
+        assert_eq!((held, count), (at, 0));
+        assert_eq!(fill(&mut held, 150, 0, &mut count), STALE);
+        // A cursor of another grid is stale here.
+        let other = Grid::build(&ops, &fewer).unwrap();
+        assert_ne!(other.info().epoch, second.epoch);
+        let mut foreign = other.cursor(0, false);
+        assert_eq!(fill(&mut foreign, 150, 4, &mut count), STALE);
+        // The rows are those of a grid built from the same arguments,
+        // update after update.
+        let mut built = Seen::default();
+        assert_eq!(other.rows(0, 150, true, &mut built), OK);
+        for round in 0..3 {
+            let mut updated = Seen::default();
+            assert_eq!(grid.rows(0, 150, true, &mut updated), OK);
+            assert_eq!(updated.rows, built.rows, "round {round}");
+            assert_eq!(unsafe { (ops.update)(grid.ptr, &fewer) }, OK);
+        }
+    }
+
+    /// A point with no neighbour is passed over, so a read ends.
+    #[test]
+    fn a_fill_passes_points_with_no_entry() {
+        let ops = ops();
+        let cube = raw(ortho(100.0, 100.0, 100.0));
+        let xyz: Vec<[f64; 3]> = (0..40)
+            .map(|k| [2.0 + 20.0 * (k % 4) as f64, 5.0 + 9.0 * (k / 4) as f64, 3.0])
+            .chain([[90.0, 90.0, 90.0], [90.5, 90.0, 90.0]])
+            .collect();
+        let n = xyz.len() as u64;
+        let grid = Grid::build(&ops, &args(&xyz, &cube, PPP, 1.0)).unwrap();
+        for half in [false, true] {
+            let mut cursor = grid.cursor(0, half);
+            let rows = grid.drain(&mut cursor, n, 8);
+            assert_eq!(rows.len(), if half { 1 } else { 2 });
+            assert_eq!((cursor.point, cursor.entry), (n, 0));
+            // Up to the last pair there is nothing: one call ends the read.
+            let mut cursor = grid.cursor(0, half);
+            let mut block = [LcRow::default(); 8];
+            let mut count = 9u64;
+            let code =
+                unsafe { (ops.fill)(grid.ptr, &mut cursor, 40, block.as_mut_ptr(), 8, &mut count) };
+            assert_eq!((code, count, cursor.point), (OK, 0, 40));
+        }
+    }
+
+    /// Reads of one grid from several threads, on overlapping ranges,
+    /// each fill with its own cursor.
+    #[test]
+    fn several_threads_read_one_grid() {
+        let ops = ops();
+        let h = ortho(15.0, 16.0, 14.0);
+        let cube = raw(h);
+        let xyz = points(h, 300, 0.0, 1.0, 9);
+        let n = xyz.len() as u64;
+        let grid = Grid::build(&ops, &args(&xyz, &cube, PPP, 3.5)).unwrap();
+        let mut want = Seen::default();
+        assert_eq!(grid.rows(0, n, false, &mut want), OK);
+        struct Shared<'a>(&'a Grid<'a>);
+        // Safety: the operations called below only read the grid.
+        unsafe impl Sync for Shared<'_> {}
+        let shared = Shared(&grid);
+        std::thread::scope(|scope| {
+            for worker in 0..6usize {
+                let (shared, want) = (&shared, &want);
+                scope.spawn(move || {
+                    let grid = shared.0;
+                    if worker % 2 == 0 {
+                        let mut seen = Seen::default();
+                        assert_eq!(grid.rows(0, n, false, &mut seen), OK);
+                        assert_eq!(seen.rows, want.rows);
+                    } else {
+                        let mut cursor = grid.cursor(0, false);
+                        assert_eq!(grid.drain(&mut cursor, n, 5 + worker), want.rows);
+                    }
+                });
+            }
+        });
+    }
+
+    /// One `NeighborRequest` in the stream framing, written word by word
+    /// from the layout of the schema, as a host without Cap'n Proto
+    /// writes it.
+    #[cfg(feature = "request")]
+    #[allow(clippy::too_many_arguments)]
+    fn request_words(
+        cutoff: f64,
+        skin: f64,
+        cut: u8,
+        full: bool,
+        exclude_self: bool,
+        periodic: [bool; 3],
+        lattice: [f64; 9],
+        n: u32,
+    ) -> Vec<u8> {
+        let list = |offset: u64, size_code: u64, count: u64| {
+            (offset << 2) | 1 | (((count << 3) | size_code) << 32)
+        };
+        let mut w = [0u64; 24];
+        w[0] = 23 << 32;
+        let m = &mut w[1..];
+        m[0] = (6 << 32) | (3 << 48);
+        m[1] = cutoff.to_bits();
+        m[2] = skin.to_bits();
+        m[3] = (u64::from(cut) << 8) | (u64::from(exclude_self) << 19);
+        m[5] = u64::from(full);
+        m[7] = list(2, 1, 3);
+        m[8] = list(2, 7, 2);
+        m[10] = u64::from(periodic[0]) | u64::from(periodic[1]) << 1 | u64::from(periodic[2]) << 2;
+        m[11] = (1 << 2) | (1 << 32) | (1 << 48);
+        m[12] = u64::from(n);
+        m[13] = list(0, 5, 9);
+        for (k, v) in lattice.iter().enumerate() {
+            m[14 + k] = v.to_bits();
+        }
+        w.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    #[cfg(feature = "request")]
+    #[test]
+    fn a_request_builds_the_grid_it_declares() {
+        let ops = ops();
+        let build_request = ops.raw.build_request.unwrap();
+        let h = tilted(16.0, [0.25, -0.15, 0.2]);
+        let c_cell = raw(h);
+        let xyz = points(h, 300, -0.4, 1.4, 41);
+        let n = xyz.len() as u64;
+        let from = |bytes: &[u8], half: &mut i32| {
+            let args = LcRowRequest {
+                size: std::mem::size_of::<LcRowRequest>() as u32,
+                reserved: 0,
+                xyz: xyz.as_ptr().cast(),
+                n,
+                mask: std::ptr::null(),
+                request: bytes.as_ptr(),
+                request_len: bytes.len() as u64,
+            };
+            let mut ptr = std::ptr::NonNull::<LcRowGrid>::dangling().as_ptr();
+            let code = unsafe { build_request(&args, half, &mut ptr) };
+            assert_eq!(code == OK, !ptr.is_null());
+            (code, Grid { ops: &ops, ptr })
+        };
+        // (cutoff, skin, cut) and the build it must equal.
+        for (cutoff, skin, cut, radius, boundary) in [
+            (3.5, 0.0, 0u8, 3.5, STRICT),
+            (3.0, 0.5, 1, 3.5, STRICT),
+            (3.5, 0.0, 1, 3.5, CLOSED),
+        ] {
+            for (full, periodic, exclude) in [
+                (true, PPP, false),
+                (false, [true, false, true], true),
+                (true, [false; 3], false),
+            ] {
+                let bytes = request_words(
+                    cutoff, skin, cut, full, exclude, periodic, c_cell.h, n as u32,
+                );
+                let mut half = -1;
+                let (code, grid) = from(&bytes, &mut half);
+                assert_eq!(code, OK, "{}", last_error());
+                assert_eq!(half, i32::from(!full));
+                let info = grid.info();
+                assert_eq!((info.radius, info.boundary), (radius, boundary));
+                assert_eq!(info.exclude_self_images, i32::from(exclude));
+                let mut direct = args(&xyz, &c_cell, periodic, radius);
+                direct.boundary = boundary;
+                direct.exclude_self_images = i32::from(exclude);
+                let built = Grid::build(&ops, &direct).unwrap();
+                let (mut got, mut want) = (Seen::default(), Seen::default());
+                assert_eq!(grid.rows(0, n, !full, &mut got), OK);
+                assert_eq!(built.rows(0, n, !full, &mut want), OK);
+                assert!(!want.rows.is_empty());
+                assert_eq!(got.rows, want.rows);
+            }
+        }
+        // A strict cut takes no skin, the count must be the points, and
+        // bytes that are no message do not decode.
+        let mut half = -1;
+        let skinned = request_words(3.0, 0.5, 0, true, false, PPP, c_cell.h, n as u32);
+        assert_eq!(from(&skinned, &mut half).0, BAD_ARGUMENT);
+        assert_eq!(last_error(), "NeighborRequest.skin needs cut = 1 (loose)");
+        let miscounted = request_words(3.0, 0.0, 0, true, false, PPP, c_cell.h, 7);
+        assert_eq!(from(&miscounted, &mut half).0, BAD_ARGUMENT);
+        assert_eq!(from(&[0xff; 24], &mut half).0, BAD_ARGUMENT);
+        assert!(last_error().starts_with("NeighborRequest does not decode"));
+        assert_eq!(half, -1, "a failed build writes no shell");
+        // A geometry code comes through the request entry unchanged.
+        let needle = raw(ortho(1.0e10, 10.0, 10.0));
+        let fine = request_words(3.0, 0.0, 0, true, false, PPP, needle.h, n as u32);
+        assert_eq!(from(&fine, &mut half).0, TOO_MANY_CELLS);
+        let mut ptr = std::ptr::null_mut();
         assert_eq!(
-            unsafe { CStr::from_ptr(message) }.to_str().unwrap(),
-            "null pointer"
+            unsafe { build_request(std::ptr::null(), &mut half, &mut ptr) },
+            NULL
         );
-        unsafe { ops.free.unwrap()(grid) };
     }
 
     static EXIT_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1554,12 +1882,12 @@ mod c_abi {
     impl Drop for CallsAtExit {
         fn drop(&mut self) {
             // A failing call and a succeeding one: both touch the error slot.
-            assert_ne!(unsafe { lc_capabilities(std::ptr::null_mut()) }, 0);
-            let mut caps = LcCaps {
-                size: std::mem::size_of::<LcCaps>() as u32,
-                ..LcCaps::default()
+            assert_eq!(unsafe { lc_row_ops_get(std::ptr::null_mut()) }, NULL);
+            let mut table = LcRowOps {
+                size: std::mem::size_of::<LcRowOps>() as u32,
+                ..LcRowOps::default()
             };
-            assert_eq!(unsafe { lc_capabilities(&mut caps) }, 0);
+            assert_eq!(unsafe { lc_row_ops_get(&mut table) }, OK);
             let _ = unsafe { lc_last_error() };
             EXIT_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -1578,89 +1906,11 @@ mod c_abi {
             // This destructor is registered before the library's error
             // slot, and destructors run in reverse order of registration.
             AT_EXIT.with(|_| ());
-            assert_ne!(unsafe { lc_capabilities(std::ptr::null_mut()) }, 0);
+            assert_eq!(unsafe { lc_row_ops_get(std::ptr::null_mut()) }, NULL);
             assert_eq!(last_error(), "null pointer");
         })
         .join()
         .unwrap();
         assert_eq!(EXIT_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    /// A build that fails says why in a code a host can act on, beside
-    /// the message: the two refusals of a valid geometry, a cell outside
-    /// the contract, a coordinate that is not finite, no points, and the
-    /// general code for the rest.
-    #[test]
-    fn a_failed_build_returns_a_status_code() {
-        let build = |xyz: &[[f64; 3]], n: usize, h: [[f64; 3]; 3], pbc: [c_int; 3], cutoff: f64| {
-            let c_cell = raw(h);
-            let mut grid = std::ptr::null_mut();
-            let code = unsafe {
-                lc_row_grid_build(
-                    xyz.as_ptr().cast(),
-                    n,
-                    &c_cell,
-                    pbc.as_ptr(),
-                    cutoff,
-                    std::ptr::null(),
-                    0.0,
-                    0,
-                    0,
-                    &mut grid,
-                )
-            };
-            if code == 0 {
-                unsafe { lc_row_grid_free(grid) };
-            } else {
-                assert!(grid.is_null());
-            }
-            (
-                code,
-                if code == 0 {
-                    String::new()
-                } else {
-                    last_error()
-                },
-            )
-        };
-        let near = [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0]];
-        let cube = ortho(10.0, 10.0, 10.0);
-        assert_eq!(build(&near, 2, cube, [1, 1, 1], 3.0).0, 0);
-        // A periodic cell a billion times longer than it is wide.
-        assert_eq!(
-            build(&near, 2, ortho(1.0e10, 10.0, 10.0), [1, 1, 1], 3.0),
-            (2, "linked-cell mesh is too fine".to_owned())
-        );
-        // Two points too far apart for a bin index.
-        let far = [[0.0, 0.0, 0.0], [1.0e13, 0.0, 0.0]];
-        assert_eq!(
-            build(&far, 2, cube, [0, 0, 0], 1.0),
-            (3, "n * k overflows".to_owned())
-        );
-        // A cutoff that needs more images than the cap.
-        assert_eq!(
-            build(&near, 2, ortho(1.0e-3, 1.0e-3, 1.0e-3), [1, 1, 1], 10.0),
-            (4, "periodic image count exceeds 2^24".to_owned())
-        );
-        let bad = [[1.0, f64::NAN, 1.0], [2.0, 1.0, 1.0]];
-        assert_eq!(
-            build(&bad, 2, cube, [1, 1, 1], 3.0),
-            (5, "a coordinate is not finite".to_owned())
-        );
-        let turned = [[-10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        assert_eq!(
-            build(&near, 2, turned, [1, 1, 1], 3.0),
-            (6, "singular or non-positive cell".to_owned())
-        );
-        let flat = [[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]];
-        assert_eq!(build(&near, 2, flat, [1, 1, 1], 3.0).0, 6);
-        assert_eq!(
-            build(&near, 0, cube, [1, 1, 1], 3.0),
-            (7, "no points".to_owned())
-        );
-        assert_eq!(
-            build(&near, 2, cube, [1, 1, 1], -1.0),
-            (1, "cutoff must be finite and strictly positive".to_owned())
-        );
     }
 }

@@ -45,8 +45,9 @@ namespace linkcell {
 #define LINKCELL_EH_API
 #endif
 
-/// Failure from a neighbour search. `status()` is the C ABI return
-/// (0 success, nonzero failure).
+/// Failure from a neighbour search. `status()` is the C ABI return: for
+/// the row grid an `LC_STATUS_*` code, never `LC_STATUS_OK` or
+/// `LC_STATUS_STOPPED`; for the other calls the nonzero they returned.
 /// libc++ matches a `catch` by the typeinfo address. This class has one
 /// address because its destructor is the key function.
 #if defined(_MSC_VER)
@@ -541,60 +542,100 @@ struct AbiStamp {
   return AbiStamp{LC_ABI_MAJOR, LC_ABI_MINOR, LC_ABI_LAYOUT_REVISION};
 }
 
-/// The ABI of the library in this process; see `lc_abi_stamp`.
-[[nodiscard]] inline AbiStamp library_abi() noexcept {
-  const lc_abi raw = lc_abi_stamp();
+/// The ABI of the library in this process; see `lc_abi_stamp`. Throws
+/// `Error` when the library does not write one.
+[[nodiscard]] inline AbiStamp library_abi() {
+  lc_abi raw{};
+  raw.size = static_cast<std::uint32_t>(sizeof raw);
+  const std::int32_t status = lc_abi_stamp(&raw);
+  if (status != LC_STATUS_OK) {
+    throw Error(status, "linkcell: the library wrote no ABI stamp");
+  }
   return AbiStamp{raw.major, raw.minor, raw.layout_revision};
 }
 
-/// True when the library serves this header; see `lc_abi_compatible`.
+/// True when the library serves this header: the same major and the same
+/// layout revision; see `lc_abi_compatible`.
 [[nodiscard]] inline bool abi_compatible() noexcept {
-  const lc_abi host{LC_ABI_MAJOR, LC_ABI_MINOR, LC_ABI_LAYOUT_REVISION};
-  return lc_abi_compatible(&host) != 0;
+  lc_abi host{};
+  host.size = static_cast<std::uint32_t>(sizeof host);
+  host.major = LC_ABI_MAJOR;
+  host.minor = LC_ABI_MINOR;
+  host.layout_revision = LC_ABI_LAYOUT_REVISION;
+  return lc_abi_compatible(&host) == 1;
 }
 
-/// What the library can do; see `lc_caps`. A member the library does not
+/// What the library does; see `lc_caps`. A member the library does not
 /// know is false.
 struct Capabilities {
-  bool row_grid = false;
-  bool row_vector = false;
-  bool row_stop = false;
-  bool row_request = false;
   bool open_axes = false;
-  bool threads = false;
-  bool row_fill = false;
   bool closed_periodic = false;
-  bool row_bound = false;
-  bool row_status = false;
+  bool row_stop = false;
+  bool threads = false;
+  /// Fields of `NeighborRequest` the request entry knows; 0 without it.
+  int request_fields = 0;
 };
 
-/// `lc_capabilities` of the library in this process.
-[[nodiscard]] inline Capabilities capabilities() {
-  lc_caps raw{};
-  raw.size = static_cast<std::uint32_t>(sizeof(lc_caps));
-  const int status = lc_capabilities(&raw);
-  if (status != 0) {
-    const char *msg = lc_last_error();
-    throw Error(status, msg ? std::string(msg)
-                            : std::string("linkcell: capabilities failed"));
-  }
-  Capabilities caps;
-  caps.row_grid = raw.row_grid != 0;
-  caps.row_vector = raw.row_vector != 0;
-  caps.row_stop = raw.row_stop != 0;
-  caps.row_request = raw.row_request != 0;
-  caps.open_axes = raw.open_axes != 0;
-  caps.threads = raw.threads != 0;
-  caps.row_fill = raw.row_fill != 0;
-  caps.closed_periodic = raw.closed_periodic != 0;
-  caps.row_bound = raw.row_bound != 0;
-  caps.row_status = raw.row_status != 0;
-  return caps;
+namespace detail {
+
+/// The row-grid operations of the library in this process, and what it
+/// reports it can do.
+struct RowLibrary {
+  lc_row_ops ops{};
+  Capabilities caps{};
+};
+
+/// Checks the ABI stamp, takes the operations table, and reads the
+/// capabilities, once. Throws `Error` when the library does not serve
+/// this header or lacks an operation the wrapper cannot do without.
+inline const RowLibrary &row_library() {
+  static const RowLibrary library = [] {
+    if (!abi_compatible()) {
+      throw Error(LC_STATUS_UNSUPPORTED,
+                  "linkcell: the library does not serve the ABI of this "
+                  "header");
+    }
+    RowLibrary found;
+    found.ops.size = static_cast<std::uint32_t>(sizeof found.ops);
+    const std::int32_t got = lc_row_ops_get(&found.ops);
+    if (got != LC_STATUS_OK) {
+      throw Error(got, "linkcell: the library gave no row-grid operations");
+    }
+    const lc_row_ops &ops = found.ops;
+    if (ops.build == nullptr || ops.update == nullptr || ops.free == nullptr ||
+        ops.info == nullptr || ops.bound == nullptr || ops.rows == nullptr ||
+        ops.point == nullptr || ops.cursor == nullptr || ops.fill == nullptr ||
+        ops.last_error == nullptr || ops.capabilities == nullptr) {
+      throw Error(LC_STATUS_UNSUPPORTED,
+                  "linkcell: the library lacks a row-grid operation this "
+                  "header needs");
+    }
+    lc_caps raw{};
+    raw.size = static_cast<std::uint32_t>(sizeof raw);
+    const std::int32_t read = ops.capabilities(&raw);
+    if (read != LC_STATUS_OK) {
+      throw Error(read, "linkcell: the library reported no capabilities");
+    }
+    found.caps.open_axes = raw.open_axes != 0;
+    found.caps.closed_periodic = raw.closed_periodic != 0;
+    found.caps.row_stop = raw.row_stop != 0;
+    found.caps.threads = raw.threads != 0;
+    found.caps.request_fields = raw.request_fields;
+    return found;
+  }();
+  return library;
 }
 
-/// One entry of a row: an image of point `j` within the cutoff of point
-/// `i`. `vector` is `r_j - r_i` with `shift` applied, and `dist2` its
-/// squared length.
+} // namespace detail
+
+/// The capabilities of the library in this process.
+[[nodiscard]] inline Capabilities capabilities() {
+  return detail::row_library().caps;
+}
+
+/// One entry of a row: an image of point `j` within the radius of point
+/// `i`. `vector` is `r_j - r_i` with `shift` applied, and `dist2` the
+/// squared distance the radius test compared.
 struct Row {
   std::size_t i = 0;
   std::size_t j = 0;
@@ -603,193 +644,315 @@ struct Row {
   double dist2 = 0.0;
 };
 
-/// Where a buffered read of rows stands: the next entry is entry `entry`
-/// of the row of point `point`.
+/// Where a buffered read of rows stands; made by `RowGrid::cursor`. It
+/// belongs to the bins it was made for: after `RowGrid::update` it is
+/// stale, and `fill_rows` throws.
 struct RowCursor {
   std::size_t point = 0;
   std::size_t entry = 0;
+  std::uint64_t epoch = 0;
+  bool half = false;
 };
 
-/// What a row grid is built for; the arguments of `lc_row_grid_build`.
+/// What a row grid is built for; see `lc_row_build`.
 struct RowQuery {
   double cutoff = 0.0;
+  /// Added to the cutoff: the rows are tested against `cutoff + skin`.
+  double skin = 0.0;
   std::array<bool, 3> periodic{true, true, true};
-  /// Bin edge. Zero or less selects the default.
+  /// Bin edge. Zero or less leaves it to the library.
   double cell_hint = 0.0;
-  /// Keep `dist2 == cutoff * cutoff`.
+  /// Keep a pair exactly at the radius.
   bool closed = false;
   /// Drop the periodic images of a point itself.
   bool exclude_self_images = false;
 };
 
+/// What a grid was bound to; see `lc_row_info`.
+struct RowInfo {
+  std::size_t points = 0;
+  std::size_t bins = 0;
+  std::uint64_t epoch = 0;
+  double radius = 0.0;
+  std::array<bool, 3> periodic{};
+  bool closed = false;
+  bool exclude_self_images = false;
+};
+
 /// The bins of one cutoff search, kept so its rows can be read without a
-/// stored pair list; see `lc_row_grid_build`.
+/// stored pair list; see `lc_row_ops`.
+///
+/// Every call goes through the operations table of the library, after
+/// its ABI stamp and capabilities were checked. A query the library
+/// reports it cannot serve throws `Error` with `LC_STATUS_UNSUPPORTED`;
+/// it never gives a different list.
 ///
 /// The grid owns its handle and releases it when destroyed. It moves and
-/// does not copy. `for_rows` and `for_point` are const and write nothing
-/// in the grid, so several threads may call them on one grid at once.
-/// `update` needs the grid to itself.
+/// does not copy, and every member of a moved-from grid but the
+/// destructor and assignment throws. The grid keeps no pointer of the
+/// caller: positions, cell, and mask may go away once a constructor or
+/// `update` returns.
+///
+/// The const members read the grid and write nothing in it, so several
+/// threads may call them on one grid at once, each `fill_rows` with its
+/// own cursor. `update`, move, and destruction need the grid to
+/// themselves: no other thread may be in any member, and a visitor must
+/// not call them on the grid it is visiting.
 class RowGrid {
 public:
   /// Bin `n` points, `xyz` being `n` packed `x y z` triples. `mask` is
-  /// nullptr or `n` ints, nonzero to keep the point. Throws `Error` with
-  /// the `lc_last_error` text; its `status()` is the `LC_STATUS_*` code,
+  /// nullptr or `n` flags, nonzero to keep the point. Throws `Error`
+  /// with the library's message; `status()` is the `LC_STATUS_*` code,
   /// which tells a geometry the library cannot bin
   /// (`LC_STATUS_TOO_MANY_CELLS`, `LC_STATUS_OVERFLOW`) from a bad one.
   RowGrid(const double *xyz, std::size_t n, const Cell &cell,
-          const RowQuery &query, const int *mask = nullptr) {
+          const RowQuery &query, const std::int32_t *mask = nullptr)
+      : lib_(&detail::row_library()) {
     const lc_cell raw = cell.raw();
-    const int pbc[3] = {query.periodic[0] ? 1 : 0, query.periodic[1] ? 1 : 0,
-                        query.periodic[2] ? 1 : 0};
-    check(lc_row_grid_build(xyz, n, &raw, pbc, query.cutoff, mask,
-                            query.cell_hint, query.closed ? 1 : 0,
-                            query.exclude_self_images ? 1 : 0, &grid_),
-          "row grid build failed");
+    const lc_row_build args = build_args(xyz, n, raw, query, mask);
+    lc_row_grid *built = nullptr;
+    const std::int32_t status = lib_->ops.build(&args, &built);
+    if (status != LC_STATUS_OK) {
+      // A library keeps its word and leaves this null; a handle that
+      // came back anyway is released.
+      lib_->ops.free(built);
+      fail(status, "row grid build failed");
+    }
+    grid_ = built;
   }
 
   /// The same for points held as triples.
   RowGrid(const std::vector<std::array<double, 3>> &xyz, const Cell &cell,
-          const RowQuery &query, const int *mask = nullptr)
+          const RowQuery &query, const std::int32_t *mask = nullptr)
       : RowGrid(xyz.empty() ? nullptr : xyz.front().data(), xyz.size(), cell,
                 query, mask) {}
 
   /// Bin `n` points for a serialized `NeighborRequest`; see
-  /// `lc_row_grid_build_request`. `mask` is nullptr or `n` ints. `half`,
-  /// if not nullptr, receives the shell the request declares, for the
-  /// caller to pass to each visit. Throws `Error` when the library was
-  /// built without that support (`capabilities().row_request`).
+  /// `build_request` of `lc_row_ops`. `mask` is nullptr or `n` flags.
+  /// `half`, if not nullptr, receives the shell the request declares,
+  /// for the caller to pass to each read. Throws `Error` with
+  /// `LC_STATUS_UNSUPPORTED` when the library has no request support.
   [[nodiscard]] static RowGrid from_request(const double *xyz, std::size_t n,
                                             const std::uint8_t *request,
                                             std::size_t request_len,
-                                            const int *mask = nullptr,
+                                            const std::int32_t *mask = nullptr,
                                             bool *half = nullptr) {
     RowGrid grid;
-    int declared_half = 0;
-    check(lc_row_grid_build_request(xyz, n, mask, request, request_len,
-                                    &declared_half, &grid.grid_),
-          "row grid build from a request failed");
+    grid.lib_ = &detail::row_library();
+    if (grid.lib_->ops.build_request == nullptr) {
+      throw Error(LC_STATUS_UNSUPPORTED,
+                  "linkcell: the library was built without NeighborRequest "
+                  "support");
+    }
+    lc_row_request args{};
+    args.size = static_cast<std::uint32_t>(sizeof args);
+    args.xyz = xyz;
+    args.n = n;
+    args.mask = mask;
+    args.request = request;
+    args.request_len = request_len;
+    std::int32_t declared_half = 0;
+    const std::int32_t status =
+        grid.lib_->ops.build_request(&args, &declared_half, &grid.grid_);
+    if (status != LC_STATUS_OK) {
+      grid.fail(status, "row grid build from a request failed");
+    }
     if (half != nullptr) {
       *half = declared_half != 0;
     }
     return grid;
   }
 
-  ~RowGrid() { lc_row_grid_free(grid_); }
+  ~RowGrid() { release(); }
 
   RowGrid(const RowGrid &) = delete;
   RowGrid &operator=(const RowGrid &) = delete;
 
   RowGrid(RowGrid &&other) noexcept
-      : grid_(std::exchange(other.grid_, nullptr)) {}
+      : lib_(other.lib_), grid_(std::exchange(other.grid_, nullptr)) {}
 
   RowGrid &operator=(RowGrid &&other) noexcept {
     if (this != &other) {
-      lc_row_grid_free(grid_);
+      release();
+      lib_ = other.lib_;
       grid_ = std::exchange(other.grid_, nullptr);
     }
     return *this;
   }
 
-  /// Bin new points, a new cell, or a new query in place, reusing the
-  /// buffers. After a throw the grid holds no point.
+  /// Bin new points, a new cell, or a new query, and make every cursor
+  /// of this grid stale. After a throw the grid is unchanged: it holds
+  /// the bins it held before, and its cursors still read them.
   void update(const double *xyz, std::size_t n, const Cell &cell,
-              const RowQuery &query, const int *mask = nullptr) {
+              const RowQuery &query, const std::int32_t *mask = nullptr) {
+    lc_row_grid *grid = handle();
     const lc_cell raw = cell.raw();
-    const int pbc[3] = {query.periodic[0] ? 1 : 0, query.periodic[1] ? 1 : 0,
-                        query.periodic[2] ? 1 : 0};
-    check(lc_row_grid_update(grid_, xyz, n, &raw, pbc, query.cutoff, mask,
-                             query.cell_hint, query.closed ? 1 : 0,
-                             query.exclude_self_images ? 1 : 0),
-          "row grid update failed");
+    const lc_row_build args = build_args(xyz, n, raw, query, mask);
+    check(lib_->ops.update(grid, &args), "row grid update failed");
   }
 
   /// The same for points held as triples.
   void update(const std::vector<std::array<double, 3>> &xyz, const Cell &cell,
-              const RowQuery &query, const int *mask = nullptr) {
+              const RowQuery &query, const std::int32_t *mask = nullptr) {
     update(xyz.empty() ? nullptr : xyz.front().data(), xyz.size(), cell, query,
            mask);
   }
 
-  /// Number of points, masked ones included. Rows are `0 .. size()`.
-  [[nodiscard]] std::size_t size() const noexcept {
-    return lc_row_grid_len(grid_);
+  /// What the grid is bound to.
+  [[nodiscard]] RowInfo info() const {
+    lc_row_info raw{};
+    raw.size = static_cast<std::uint32_t>(sizeof raw);
+    check(lib_->ops.info(handle(), &raw), "row grid info failed");
+    RowInfo out;
+    out.points = static_cast<std::size_t>(raw.points);
+    out.bins = static_cast<std::size_t>(raw.bins);
+    out.epoch = raw.epoch;
+    out.radius = raw.radius;
+    out.periodic = {raw.periodic[0] != 0, raw.periodic[1] != 0,
+                    raw.periodic[2] != 0};
+    out.closed = raw.boundary == LC_BOUNDARY_CLOSED;
+    out.exclude_self_images = raw.exclude_self_images != 0;
+    return out;
   }
+
+  /// Number of points, masked ones included. Rows are `0 .. size()`.
+  [[nodiscard]] std::size_t size() const { return info().points; }
 
   /// Number of bins the grid holds.
-  [[nodiscard]] std::size_t bins() const noexcept {
-    return lc_row_grid_bins(grid_);
-  }
+  [[nodiscard]] std::size_t bins() const { return info().bins; }
 
   /// An upper bound on the entries of every full row together, from the
-  /// bin occupancy alone; see `lc_row_grid_bound`. A caller that must
-  /// decide whether a stored list fits in memory reads this.
+  /// bin occupancy alone; see `bound` of `lc_row_ops`. A caller that
+  /// must decide whether a stored list fits in memory reads this.
   [[nodiscard]] std::uint64_t candidate_bound() const {
     std::uint64_t bound = 0;
-    check(lc_row_grid_bound(grid_, &bound), "row grid bound failed");
+    check(lib_->ops.bound(handle(), &bound), "row grid bound failed");
     return bound;
   }
 
   /// Visit the rows of points `begin .. end` in ascending point order.
   ///
-  /// `visit` takes a `const Row &`. It may return void, or a bool that is
-  /// false to stop the walk. Entries of one row come in bin order, not
-  /// sorted by `j`; that order does not depend on how a range is split.
-  /// `half` keeps the entries the half list has under `i`. Returns true
-  /// when every entry was visited and false when `visit` stopped the
-  /// walk. An exception thrown by `visit` stops the walk and is rethrown
-  /// here. Throws `Error` for a range past `size()`.
+  /// `visit` takes a `const Row &` and returns void, or a bool that is
+  /// false to stop the walk; any other return type does not compile.
+  /// The `Row` lives for that one call, so a visitor copies what it
+  /// keeps. Entries of one row come in bin order, not sorted by `j`;
+  /// that order does not depend on how a range is split. `half` keeps
+  /// the entries the half list has under `i`. Returns true when every
+  /// entry was visited and false when `visit` stopped the walk. An
+  /// exception thrown by `visit` stops the walk and is rethrown here.
+  /// Throws `Error` for `begin > end` and for a range past `size()`.
   template <typename F>
   bool for_rows(std::size_t begin, std::size_t end, bool half,
                 F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
     Visit<F> state{visit, nullptr};
-    return finish(lc_row_grid_rows(grid_, begin, end, half ? 1 : 0,
-                                   &RowGrid::trampoline<F>, &state),
+    return finish(lib_->ops.rows(grid, begin, end, half ? 1 : 0,
+                                 &RowGrid::trampoline<F>, &state),
                   state.thrown);
   }
 
   /// Visit the row of point `i`, as `for_rows(i, i + 1, half, visit)`.
   template <typename F>
   bool for_point(std::size_t i, bool half, F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
     Visit<F> state{visit, nullptr};
-    return finish(lc_row_grid_point(grid_, i, half ? 1 : 0,
-                                    &RowGrid::trampoline<F>, &state),
+    return finish(lib_->ops.point(grid, i, half ? 1 : 0,
+                                  &RowGrid::trampoline<F>, &state),
                   state.thrown);
+  }
+
+  /// A cursor at the first entry of the row of point `begin`, for the
+  /// half list when `half` is set.
+  [[nodiscard]] RowCursor cursor(std::size_t begin, bool half) const {
+    lc_row_cursor raw{};
+    check(lib_->ops.cursor(handle(), begin, half ? 1 : 0, &raw),
+          "row grid cursor failed");
+    return from_c(raw);
   }
 
   /// Append row entries to `out`, from `cursor` up to the row of point
   /// `end`, at most `most` of them, and move `cursor` past them. Returns
   /// how many were appended. The entries and their order are those of
-  /// `for_rows`. The read is done when `cursor.point == end`. A caller
-  /// that handles many rows reads a buffer at a time this way, with one
-  /// call into the library per block of rows and none per entry.
-  std::size_t fill_rows(RowCursor &cursor, std::size_t end, bool half,
+  /// `for_rows` for the cursor's list. The read is done when
+  /// `cursor.point == end`. A caller that handles many rows reads a
+  /// buffer at a time this way, with one call into the library per
+  /// block of rows and none per entry.
+  ///
+  /// `out` and `cursor` change together: after a throw, from the library
+  /// or from `out` growing, both are as they were before the call.
+  /// Throws `Error` with `LC_STATUS_STALE` for a cursor made before the
+  /// last `update`, or by another grid.
+  std::size_t fill_rows(RowCursor &cursor, std::size_t end,
                         std::vector<Row> &out, std::size_t most) const {
+    lc_row_grid *grid = handle();
+    const std::size_t base = out.size();
     lc_row block[64];
-    lc_row_cursor at{cursor.point, cursor.entry};
+    lc_row_cursor at = to_c(cursor);
     std::size_t appended = 0;
-    while (appended < most && at.point < end) {
-      const std::size_t want = std::min<std::size_t>(64, most - appended);
-      std::size_t got = 0;
-      check(lc_row_grid_fill(grid_, &at, end, half ? 1 : 0, block, want, &got),
-            "row grid fill failed");
-      for (std::size_t k = 0; k < got; ++k) {
-        out.push_back(to_row(block[k]));
+    try {
+      while (appended < most && at.point < end) {
+        const std::size_t want = std::min<std::size_t>(64, most - appended);
+        std::uint64_t got = 0;
+        check(lib_->ops.fill(grid, &at, end, block, want, &got),
+              "row grid fill failed");
+        for (std::uint64_t k = 0; k < got; ++k) {
+          out.push_back(to_row(block[k]));
+        }
+        appended += static_cast<std::size_t>(got);
       }
-      appended += got;
-      cursor.point = at.point;
-      cursor.entry = at.entry;
+      if (appended == 0) {
+        // Nothing was read: the cursor and the range are still checked.
+        std::uint64_t got = 0;
+        check(lib_->ops.fill(grid, &at, end, nullptr, 0, &got),
+              "row grid fill failed");
+      }
+    } catch (...) {
+      out.resize(base);
+      throw;
     }
-    if (appended == 0) {
-      // Nothing was read: the range is still checked.
-      std::size_t got = 0;
-      check(lc_row_grid_fill(grid_, &at, end, half ? 1 : 0, nullptr, 0, &got),
-            "row grid fill failed");
-    }
+    cursor = from_c(at);
     return appended;
   }
 
 private:
   RowGrid() = default;
+
+  void release() noexcept {
+    if (grid_ != nullptr) {
+      lib_->ops.free(grid_);
+      grid_ = nullptr;
+    }
+  }
+
+  // The handle, or a throw for a grid that was moved from.
+  lc_row_grid *handle() const {
+    if (grid_ == nullptr) {
+      throw Error(LC_STATUS_NULL, "linkcell: the row grid was moved from");
+    }
+    return grid_;
+  }
+
+  static lc_row_build build_args(const double *xyz, std::size_t n,
+                                 const lc_cell &cell, const RowQuery &query,
+                                 const std::int32_t *mask) noexcept {
+    lc_row_build args{};
+    args.size = static_cast<std::uint32_t>(sizeof args);
+    args.boundary = query.closed ? LC_BOUNDARY_CLOSED : LC_BOUNDARY_STRICT;
+    args.xyz = xyz;
+    args.n = n;
+    args.cell = &cell;
+    args.mask = mask;
+    args.cutoff = query.cutoff;
+    args.skin = query.skin;
+    args.bin_edge = query.cell_hint;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      args.periodic[axis] = query.periodic[axis] ? 1 : 0;
+    }
+    args.exclude_self_images = query.exclude_self_images ? 1 : 0;
+    return args;
+  }
 
   static Row to_row(const lc_row &raw) noexcept {
     Row row;
@@ -801,57 +964,94 @@ private:
     return row;
   }
 
-  // What the trampoline returns to stop a walk. A failure of the call
-  // itself returns 1 with `lc_last_error` set.
-  static constexpr int kStopped = 2;
+  static lc_row_cursor to_c(const RowCursor &cursor) noexcept {
+    lc_row_cursor raw{};
+    raw.point = cursor.point;
+    raw.entry = cursor.entry;
+    raw.epoch = cursor.epoch;
+    raw.half = cursor.half ? 1u : 0u;
+    return raw;
+  }
+
+  static RowCursor from_c(const lc_row_cursor &raw) noexcept {
+    RowCursor cursor;
+    cursor.point = static_cast<std::size_t>(raw.point);
+    cursor.entry = static_cast<std::size_t>(raw.entry);
+    cursor.epoch = raw.epoch;
+    cursor.half = raw.half != 0;
+    return cursor;
+  }
 
   template <typename F> struct Visit {
     F &visit;
     std::exception_ptr thrown;
   };
 
+  // A visitor returns void or bool. An int would read as a C status,
+  // where nonzero stops, and as a bool, where nonzero goes on.
+  template <typename F> void need_stop() const {
+    using Result = std::invoke_result_t<F &, const Row &>;
+    static_assert(std::is_void_v<Result> || std::is_same_v<Result, bool>,
+                  "a row visitor returns void, or bool with false to stop");
+    if (!std::is_void_v<Result> && !lib_->caps.row_stop) {
+      throw Error(LC_STATUS_UNSUPPORTED,
+                  "linkcell: the library cannot stop a walk");
+    }
+  }
+
   // The C callback of a walk. The closure is called through `user`, so
   // the compiler sees its body here. An exception must not cross the C
-  // frames of the walk, so it is kept and rethrown by `finish`.
+  // frames of the walk, so it is kept and rethrown by `finish`; once one
+  // is kept the visitor is not called again, whether or not the library
+  // honours the stop.
   template <typename F>
-  static int trampoline(void *user, const lc_row *raw) noexcept {
+  static std::int32_t trampoline(void *user, const lc_row *raw) noexcept {
     auto *state = static_cast<Visit<F> *>(user);
+    if (state->thrown) {
+      return 1;
+    }
     try {
       const Row row = to_row(*raw);
       if constexpr (std::is_void_v<std::invoke_result_t<F &, const Row &>>) {
         state->visit(row);
         return 0;
       } else {
-        return state->visit(row) ? 0 : kStopped;
+        return state->visit(row) ? 0 : 1;
       }
     } catch (...) {
       state->thrown = std::current_exception();
-      return kStopped;
+      return 1;
     }
   }
 
-  static bool finish(int status, const std::exception_ptr &thrown) {
+  bool finish(std::int32_t status, const std::exception_ptr &thrown) const {
     if (thrown) {
       std::rethrow_exception(thrown);
     }
-    if (status == 0) {
+    if (status == LC_STATUS_OK) {
       return true;
     }
-    const char *msg = lc_last_error();
-    if (msg == nullptr) {
+    if (status == LC_STATUS_STOPPED) {
       return false;
     }
-    throw Error(status, std::string(msg));
+    fail(status, "row grid walk failed");
   }
 
-  static void check(int status, const char *what) {
-    if (status != 0) {
-      const char *msg = lc_last_error();
-      throw Error(status, msg ? std::string(msg)
-                              : std::string("linkcell: ") + what);
+  // Throws the failure `status`, with the library's message copied
+  // before any other call can replace it.
+  [[noreturn]] void fail(std::int32_t status, const char *what) const {
+    const char *msg = lib_->ops.last_error();
+    throw Error(status, msg != nullptr ? std::string(msg)
+                                       : std::string("linkcell: ") + what);
+  }
+
+  void check(std::int32_t status, const char *what) const {
+    if (status != LC_STATUS_OK) {
+      fail(status, what);
     }
   }
 
+  const detail::RowLibrary *lib_ = nullptr;
   lc_row_grid *grid_ = nullptr;
 };
 
