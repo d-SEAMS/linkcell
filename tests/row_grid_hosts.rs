@@ -64,8 +64,10 @@ fn compiler(cpp: bool) -> cc::Tool {
     build.get_compiler()
 }
 
-/// The directory cargo wrote the shared library to: the parent of the
-/// `deps` directory this test runs from.
+/// The directory cargo writes the shared library to: the parent of the
+/// `deps` directory this test runs from. `cargo test` links the tests to
+/// the rlib and does not write the shared library, so it is built here,
+/// once, with the features and the profile of this test.
 fn library_dir() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable path");
     let dir = exe
@@ -73,6 +75,33 @@ fn library_dir() -> PathBuf {
         .and_then(Path::parent)
         .expect("target profile directory")
         .to_path_buf();
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    BUILD.call_once(|| {
+        let mut features = vec!["capi"];
+        if cfg!(feature = "parallel") {
+            features.push("parallel");
+        }
+        if cfg!(feature = "request") {
+            features.push("request");
+        }
+        let mut cmd = Command::new(env!("CARGO"));
+        cmd.args([
+            "build",
+            "--lib",
+            "--locked",
+            "--no-default-features",
+            "--features",
+        ])
+        .arg(features.join(","))
+        .arg("--manifest-path")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(dir.parent().expect("target directory"));
+        if dir.file_name().is_some_and(|name| name == "release") {
+            cmd.arg("--release");
+        }
+        run(&mut cmd);
+    });
     assert!(
         dir.join("liblinkcell.so").is_file(),
         "no liblinkcell.so in {}",
