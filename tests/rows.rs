@@ -684,6 +684,115 @@ fn a_visit_can_stop_the_walk() {
     }
 }
 
+/// A diagonal cell with a negative periodic edge names the same lattice
+/// as the cell with that edge positive, but the search takes an edge as
+/// its width. It is refused, where it once returned a part of the pairs,
+/// and the cell with the lengths gives the pairs of a brute-force scan.
+#[test]
+fn a_negative_edge_on_a_diagonal_cell_is_refused() {
+    let turned = Cell::from_vectors(
+        [-15.0, 0.0, 0.0],
+        [0.0, -15.0, 0.0],
+        [0.0, 0.0, 15.0],
+        [0.0; 3],
+    )
+    .unwrap();
+    let lengths = Cell::ortho(15.0, 15.0, 15.0).unwrap();
+    let xyz = points(ortho(15.0, 15.0, 15.0), 300, -1.0, 1.0, 0x77);
+    let cutoff = 3.0;
+    assert_eq!(
+        pairs_within(&xyz, &turned, cutoff, None, None, true).err(),
+        Some(Error::BadBox)
+    );
+    assert_eq!(
+        RowGrid::build(&xyz, &turned, &PbcQuery::periodic(cutoff)).err(),
+        Some(Error::BadBox)
+    );
+    // With an open axis the cell is rebuilt around the periodic rows. It
+    // is then either still diagonal, and refused, or general, and searched
+    // in a basis that reads the sign: the pairs are those of the lengths.
+    for periodic in [
+        [true, false, true],
+        [false, true, false],
+        [true, true, false],
+    ] {
+        let query = PbcQuery::new(periodic, cutoff).half(true);
+        let listed = |cell: &Cell| {
+            pairs_within_pbc(&xyz, cell, &query).map(|rows| {
+                let mut keys: Vec<(usize, usize)> = rows.iter().map(|p| (p.i, p.j)).collect();
+                keys.sort_unstable();
+                keys
+            })
+        };
+        let want = listed(&lengths).unwrap();
+        assert!(!want.is_empty());
+        match listed(&turned) {
+            Err(err) => {
+                assert_eq!(err, Error::BadBox, "{periodic:?}");
+                assert_eq!(
+                    RowGrid::build(&xyz, &turned, &query).err(),
+                    Some(Error::BadBox),
+                    "{periodic:?}"
+                );
+            }
+            Ok(got) => {
+                assert_eq!(got, want, "{periodic:?}");
+                let grid = RowGrid::build(&xyz, &turned, &query).unwrap();
+                let mut rows: Vec<(usize, usize)> = visited(&grid, true)
+                    .iter()
+                    .map(|row| (row.0, row.1))
+                    .collect();
+                rows.sort_unstable();
+                assert_eq!(rows, want, "{periodic:?}: row grid");
+            }
+        }
+    }
+    // An open axis has no edge to fold by, so its sign is not read.
+    let open_z = Cell::from_vectors(
+        [15.0, 0.0, 0.0],
+        [0.0, 15.0, 0.0],
+        [0.0, 0.0, -15.0],
+        [0.0; 3],
+    )
+    .unwrap();
+    let slab = PbcQuery::new([true, true, false], cutoff);
+    assert_eq!(
+        pairs_within_pbc(&xyz, &open_z, &slab.half(true))
+            .unwrap()
+            .len(),
+        pairs_within_pbc(
+            &xyz,
+            &lengths,
+            &PbcQuery::new([true, true, false], cutoff).half(true)
+        )
+        .unwrap()
+        .len()
+    );
+    // The lengths: every pair of a scan over the images.
+    let found = pairs_within(&xyz, &lengths, cutoff, None, None, true).unwrap();
+    let mut brute = 0usize;
+    for i in 0..xyz.len() {
+        for j in i + 1..xyz.len() {
+            for a in -2i32..=2 {
+                for b in -2i32..=2 {
+                    for c in -2i32..=2 {
+                        let d = [
+                            xyz[j][0] + 15.0 * f64::from(a) - xyz[i][0],
+                            xyz[j][1] + 15.0 * f64::from(b) - xyz[i][1],
+                            xyz[j][2] + 15.0 * f64::from(c) - xyz[i][2],
+                        ];
+                        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < cutoff * cutoff {
+                            brute += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(brute > 100);
+    assert_eq!(found.len(), brute);
+}
+
 #[test]
 fn bad_arguments_are_errors() {
     let cell = Cell::ortho(10.0, 10.0, 10.0).unwrap();

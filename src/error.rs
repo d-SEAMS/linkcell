@@ -8,6 +8,12 @@ pub enum Error {
     /// `k == 0`.
     ZeroK,
     /// A box length is not strictly positive, or H is singular.
+    ///
+    /// A cell needs a finite determinant of magnitude at least `1e-18`,
+    /// in the cube of its length unit, and every face width positive. A
+    /// diagonal cell needs each periodic edge positive: a negative edge
+    /// names the same lattice and is refused, and the caller passes its
+    /// length.
     BadBox,
     /// `n == 0` or the point list is empty. Not a buffer-size mismatch.
     Empty,

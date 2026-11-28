@@ -12,7 +12,7 @@
 //! wrap on an already shifted delta changes which rows survive.
 
 use crate::bins::{self, axis_gap};
-use crate::cell::{periodic_face_collapsed, Cell};
+use crate::cell::{periodic_edge_negative, periodic_face_collapsed, Cell};
 use crate::simd::Path;
 use crate::Error;
 
@@ -805,6 +805,9 @@ fn preflight(
     }
     if periodic_face_collapsed(simbox, [true, true, true]) {
         return Err(Error::Degenerate);
+    }
+    if periodic_edge_negative(simbox, [true, true, true]) {
+        return Err(Error::BadBox);
     }
     Ok(())
 }

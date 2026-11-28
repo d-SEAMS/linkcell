@@ -41,6 +41,20 @@ pub use minimage::{
 /// `ceil(cutoff / width)` depends on the cutoff, and the mesh edge
 /// clamps to the shortest width, so a much shorter face can still
 /// exceed the bin cap. No selected axis is not collapsed.
+/// `true` when a selected periodic edge of a diagonal cell is negative.
+///
+/// A diagonal cell is searched with the edge lengths as its widths: the
+/// fold and the image shifts take each edge as positive. A negative edge
+/// names the same lattice, but those two then disagree with `H`, and a
+/// search would return wrong pairs. The caller passes the length.
+pub(crate) fn periodic_edge_negative(cell: &Cell, periodic: [bool; 3]) -> bool {
+    if !cell.is_ortho() {
+        return false;
+    }
+    let h = cell.h();
+    (0..3).any(|axis| periodic[axis] && h[axis][axis] < 0.0)
+}
+
 pub(crate) fn periodic_face_collapsed(cell: &Cell, periodic: [bool; 3]) -> bool {
     let widths = cell.widths();
     for axis in 0..3 {
