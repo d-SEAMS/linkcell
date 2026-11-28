@@ -509,6 +509,23 @@ fn a_c_host_loads_the_library_and_reads_the_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Launch a host that links the cdylib.
+///
+/// The cdylib directory is put in front of the `LD_LIBRARY_PATH` this
+/// process inherited. Cargo's test binary resolves the OpenMP runtime
+/// through that path. A host that replaces the variable with the cdylib
+/// directory alone cannot load the runtime, and exits before main.
+fn run_linked(exe: &Path, lib: &HostLib) -> String {
+    let mut cmd = Command::new(exe);
+    let mut path = std::ffi::OsString::from(&lib.dir);
+    if let Some(old) = std::env::var_os("LD_LIBRARY_PATH").filter(|old| !old.is_empty()) {
+        path.push(":");
+        path.push(old);
+    }
+    cmd.env("LD_LIBRARY_PATH", &path);
+    run(&mut cmd)
+}
+
 #[test]
 fn a_cpp_host_reads_the_rows_through_the_wrapper() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -529,7 +546,7 @@ fn a_cpp_host_reads_the_rows_through_the_wrapper() {
         .arg(format!("-Wl,-rpath,{}", lib.dir.display()))
         .arg("-pthread");
     run(&mut cmd);
-    let out = run(Command::new(&exe).env("LD_LIBRARY_PATH", &lib.dir));
+    let out = run_linked(&exe, &lib);
     assert!(out.contains("row_grid_cpp: ok"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
