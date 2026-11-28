@@ -316,8 +316,11 @@ thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
 }
 
+// A host may call from a destructor that runs while its thread is torn
+// down, after this slot has been destroyed. The call still returns its
+// status then; only the message is lost.
 fn set_error(msg: &str) {
-    LAST_ERROR.with(|slot| {
+    let _ = LAST_ERROR.try_with(|slot| {
         let cstr = CString::new(msg).unwrap_or_else(|_| {
             CString::new("error message contained NUL").expect("fallback has no NUL")
         });
@@ -326,7 +329,7 @@ fn set_error(msg: &str) {
 }
 
 fn clear_error() {
-    LAST_ERROR.with(|slot| {
+    let _ = LAST_ERROR.try_with(|slot| {
         *slot.borrow_mut() = None;
     });
 }
@@ -349,14 +352,19 @@ fn fail_msg(msg: &str) -> c_int {
 /// yet. [`lc_version`] does not read or write the slot.
 /// Distinct threads have independent slots. The pointer is valid until
 /// the next such `lc_*` call on this thread. Do not free it.
+///
+/// A call made while its thread is being torn down, after the slot is
+/// gone, still returns its status, and this function then returns `NULL`.
 #[no_mangle]
 pub extern "C" fn lc_last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|s| s.as_ptr())
-            .unwrap_or(ptr::null())
-    })
+    LAST_ERROR
+        .try_with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|s| s.as_ptr())
+                .unwrap_or(ptr::null())
+        })
+        .unwrap_or(ptr::null())
 }
 
 /// Library version string. Process-static, NUL-terminated. Do not free.

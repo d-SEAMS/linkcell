@@ -1,0 +1,1 @@
+A status-returning `lc_*` call made while its thread is being torn down, from a host destructor that runs after the thread-local last-error slot is destroyed, no longer aborts the process. The call returns its status and `lc_last_error` returns `NULL`.

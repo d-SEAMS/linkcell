@@ -1429,4 +1429,45 @@ mod c_abi {
         );
         unsafe { ops.free.unwrap()(grid) };
     }
+
+    static EXIT_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Calls the library when it is dropped, as a host object kept in
+    /// thread-local storage does when its thread ends.
+    struct CallsAtExit;
+
+    impl Drop for CallsAtExit {
+        fn drop(&mut self) {
+            // A failing call and a succeeding one: both touch the error slot.
+            assert_ne!(unsafe { lc_capabilities(std::ptr::null_mut()) }, 0);
+            let mut caps = LcCaps {
+                size: std::mem::size_of::<LcCaps>() as u32,
+                ..LcCaps::default()
+            };
+            assert_eq!(unsafe { lc_capabilities(&mut caps) }, 0);
+            let _ = unsafe { lc_last_error() };
+            EXIT_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    thread_local! {
+        static AT_EXIT: CallsAtExit = const { CallsAtExit };
+    }
+
+    /// A call made from a thread-local destructor, after the thread's
+    /// error slot may already be destroyed, returns its status and does
+    /// not abort the process.
+    #[test]
+    fn a_call_during_thread_teardown_returns_its_status() {
+        std::thread::spawn(|| {
+            // This destructor is registered before the library's error
+            // slot, and destructors run in reverse order of registration.
+            AT_EXIT.with(|_| ());
+            assert_ne!(unsafe { lc_capabilities(std::ptr::null_mut()) }, 0);
+            assert_eq!(last_error(), "null pointer");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(EXIT_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 }
