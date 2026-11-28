@@ -288,249 +288,289 @@ No hit is buffered and no step sorts the whole list.
 A cell with an open axis is searched on the calling thread, and its rows are then built on the pool.
 `pairs_within_csr` is the Rust entry and fills a `PairCsr`.
 
-## ABI stamp and capabilities
+## ABI stamp, operations table, and capabilities
 
 ```c
 #define LC_ABI_MAJOR 1
-#define LC_ABI_MINOR 1
-#define LC_ABI_LAYOUT_REVISION 1
+#define LC_ABI_MINOR 2
+#define LC_ABI_LAYOUT_REVISION 2
 
 typedef struct lc_abi {
+  uint32_t size;
   uint16_t major;
   uint16_t minor;
   uint16_t layout_revision;
+  uint16_t reserved;
 } lc_abi;
 
-lc_abi lc_abi_stamp(void);
-int lc_abi_compatible(const lc_abi *host);
-
-typedef struct lc_caps {
-  uint32_t size;
-  int row_grid;
-  int row_vector;
-  int row_stop;
-  int row_request;
-  int open_axes;
-  int threads;
-  int row_fill;
-  int closed_periodic;
-  int row_bound;
-  int row_status;
-} lc_caps;
-
-int lc_capabilities(lc_caps *out);
+int32_t lc_abi_stamp(lc_abi *out);
+int32_t lc_abi_compatible(const lc_abi *host);
+int32_t lc_row_ops_get(lc_row_ops *out);
 ```
+
+These three symbols are the whole row-grid surface a host resolves by name.
+Every row-grid operation is a member of `lc_row_ops`, and the library exports no other row-grid symbol, so a host that links the library and one that loads it at run time call the same way.
 
 The `LC_ABI_*` constants are the ABI of the header a host compiled against.
-`lc_abi_stamp` returns the ABI of the library in the process.
-`lc_abi_compatible` returns 1 when that library serves a host compiled against `*host`: the same major, the same layout revision, and a host minor no higher than the library's.
-It returns 0 otherwise and for a null `host`.
-The minor grows when an entry point or a capability is added.
-Minor 1 added the `LC_STATUS_*` codes of the row-grid builds.
-The layout revision changes when `lc_row`, `lc_caps`, or `lc_abi` changes layout.
-A host that loads the library at run time resolves these two symbols first and resolves nothing else from a library that does not serve it.
-Neither call touches `lc_last_error`.
+`lc_abi_stamp` writes the ABI of the library in the process through `out`, whose `size` the host sets to `sizeof(lc_abi)` first.
+`lc_abi_compatible` returns 1 when that library serves a host compiled against `*host`: the same major and the same layout revision.
+It returns 0 otherwise, for a null `host`, and for a `size` that does not reach `layout_revision`.
+The minor is informational and is not compared.
+It grows when an operation or a capability is added, and a host finds out what a library has from the null members of the table and from `lc_caps`.
+The layout revision covers the frozen layouts: `lc_row`, `lc_row_cursor`, `lc_cell`, and `lc_abi`.
+`linkcell.h` asserts their sizes and offsets at compile time, so a translation unit that packs them another way does not compile.
+Every other struct of this section starts with its own `size` and can grow at the end without a new revision.
 
-`lc_capabilities` says what the library can do, so a host can ask before it calls.
-The host sets `out->size` to `sizeof(lc_caps)` as it compiled it and zeroes the rest.
-The library writes the members that fit in that size and sets `size` to the bytes it wrote.
-A member the host knows and an older library does not stays zero.
-
-| Member | 1 when |
-| --- | --- |
-| `row_grid` | The row grid calls below exist |
-| `row_vector` | `lc_row.vector` is filled |
-| `row_stop` | A nonzero return of the visitor stops the walk |
-| `row_request` | `lc_row_grid_build_request` decodes a `NeighborRequest` (Cargo feature `request`) |
-| `open_axes` | Open and mixed-periodic cells are accepted |
-| `threads` | Binning may run on the pool `lc_set_threads` sets |
-| `row_fill` | `lc_row_grid_fill` reads rows into a buffer |
-| `closed_periodic` | `closed` keeps `dist2 == cutoff²` on a fully periodic cell too |
-| `row_bound` | `lc_row_grid_bound` and `lc_row_grid_bins` exist |
-| `row_status` | The row-grid builds return the `LC_STATUS_*` codes |
-
-## Row grid
-
-```c
-typedef struct lc_row_grid {
-  uint8_t _private;
-} lc_row_grid;
-
-typedef struct lc_row {
-  int i;
-  int j;
-  int shift[3];
-  double vector[3];
-  double dist2;
-} lc_row;
-
-typedef int (*lc_row_visit)(void *user, const lc_row *row);
-
-int lc_row_grid_build(const double *xyz, size_t n, const lc_cell *simbox,
-                      const int *pbc, double cutoff, const int *mask,
-                      double cell_hint, int closed, int exclude_self_images,
-                      lc_row_grid **out);
-int lc_row_grid_build_request(const double *xyz, size_t n, const int *mask,
-                              const uint8_t *request, size_t request_len,
-                              int *out_half, lc_row_grid **out);
-int lc_row_grid_update(lc_row_grid *grid, const double *xyz, size_t n,
-                       const lc_cell *simbox, const int *pbc, double cutoff,
-                       const int *mask, double cell_hint, int closed,
-                       int exclude_self_images);
-size_t lc_row_grid_len(const lc_row_grid *grid);
-size_t lc_row_grid_bins(const lc_row_grid *grid);
-int lc_row_grid_bound(const lc_row_grid *grid, uint64_t *out);
-void lc_row_grid_free(lc_row_grid *grid);
-
-int lc_row_grid_rows(const lc_row_grid *grid, size_t begin, size_t end,
-                     int half, lc_row_visit visit, void *user);
-int lc_row_grid_point(const lc_row_grid *grid, size_t i, int half,
-                      lc_row_visit visit, void *user);
-
-typedef struct lc_row_cursor {
-  size_t point;
-  size_t entry;
-} lc_row_cursor;
-
-int lc_row_grid_fill(const lc_row_grid *grid, lc_row_cursor *cursor,
-                     size_t end, int half, lc_row *out, size_t cap,
-                     size_t *count);
-```
-
-`lc_row_grid_build` bins the points of one cutoff search and keeps the bins.
-It stores no pair.
-`xyz`, `simbox`, `pbc`, `cutoff`, `mask`, `cell_hint`, `closed`, and `exclude_self_images` are those of `lc_pairs_within_pbc`.
-`simbox` may be null when every axis is open.
-`closed` nonzero keeps `dist2 <= cutoff²`, on a fully periodic cell as on an open or mixed one.
-The grid copies the positions it needs, so `xyz` may be released after the call.
-`lc_row_grid_free` releases the grid and accepts null.
-
-`lc_row_grid_bins` is the number of bins held.
-`lc_row_grid_bound` writes an upper bound on the entries of every full row together: for each point, the points in the bins its row reads, less itself.
-It reads the bin occupancy and computes no distance.
-A host that must decide whether a stored list fits in memory reads it and does not count the pairs; a half list holds at most half of it, rounded up.
-
-`lc_row_grid_rows` visits the rows of points `begin .. end` in ascending point order.
-`visit(user, row)` runs on the calling thread once for every image of `row->j` within the cutoff of `row->i`.
-`row->shift` and `row->dist2` are the shift and squared distance `lc_pairs_within_pbc` writes for that row, with the same bits.
-`row->vector` is `r_j - r_i` with that shift applied, and `dist2` is its squared length.
-On a fully periodic cell the vector is taken from the positions folded into the cell, so it equals `r_j + S H - r_i` of the positions as given up to the rounding of that fold.
-With an open axis it is that expression itself.
-`row` is valid until the callback returns.
-`half` nonzero keeps the entries the half list has under `i`: `j > i`, and the self images whose first non-zero shift is negative.
-On a full list the two entries of a pair hold opposite shifts, opposite vectors, and the same `dist2`.
-Over `0 .. lc_row_grid_len(grid)` the entries are the rows of `lc_pairs_within_pbc` for the same arguments.
-
-Entries of one row come in bin order: the bins around the point, then the points inside each bin.
-A row is not sorted by `j`.
-That order depends on the grid alone, so a split into ranges changes neither a row nor the order inside it.
-A masked-out point has an empty row.
-`lc_row_grid_point` visits the row of one point, with the entries and order `lc_row_grid_rows` gives it.
-
-The visitor returns 0 to go on.
-Any other value stops the walk: no further entry is visited, and the call returns that value with `lc_last_error` cleared.
-A failure of the call itself returns 1 with `lc_last_error` set.
-A visitor that stops with 1 is told apart from a failure by a null `lc_last_error`.
-
-`lc_row_grid_fill` copies the same entries into a caller buffer.
-The cursor starts at `{begin, 0}`.
-Each call writes at most `cap` entries from the cursor up to the row of point `end`, sets `*count`, and moves the cursor past them; the read is done when `cursor->point == end`.
-The entries and their order are those of `lc_row_grid_rows`, whatever the buffer length.
-A host that handles many rows pays one call per buffer this way, and none per entry.
-A read that resumes inside a row walks that row again to its place.
-
-A visit or a fill reads the grid and writes nothing in it.
-Several threads may visit one grid at once, and disjoint ranges cover each row once.
-`lc_row_grid_update` and `lc_row_grid_free` need the grid to themselves.
-No panic crosses these calls: one that is caught becomes a nonzero return with `lc_last_error` set.
-
-`lc_row_grid_build`, `lc_row_grid_build_request`, and `lc_row_grid_update` return a status code.
-A host acts on the code and shows the `lc_last_error` text to a person.
-
-| Code | Value | Meaning |
-| --- | --- | --- |
-| `LC_STATUS_OK` | 0 | The grid is built |
-| `LC_STATUS_ERROR` | 1 | A failure with no code of its own: a null pointer, a bad cutoff, a mask of the wrong length, a request that does not decode |
-| `LC_STATUS_TOO_MANY_CELLS` | 2 | `linked-cell mesh is too fine`: a periodic cell far longer than its shortest width. The geometry is valid, and a host can still take every pair as a candidate |
-| `LC_STATUS_OVERFLOW` | 3 | `n * k overflows`: points too far apart for a bin index, or too many of them. A host can still take every pair as a candidate |
-| `LC_STATUS_TOO_MANY_IMAGES` | 4 | `periodic image count exceeds 2^24`: the cutoff needs more images or a larger stencil than the caps allow |
-| `LC_STATUS_NON_FINITE` | 5 | `a coordinate is not finite` |
-| `LC_STATUS_BAD_CELL` | 6 | The cell is outside the contract of the Cell section, or a periodic face width is zero or not finite |
-| `LC_STATUS_EMPTY` | 7 | `no points` |
-
-The other `lc_*` entries return 1 for every failure.
-
-| Call | Result |
-| --- | --- |
-| `lc_row_grid_build` with `n == 0` | Returns `LC_STATUS_EMPTY` with `no points`; `*out` is null |
-| `lc_row_grid_build` with a bad cutoff, cell, mask, or coordinate | Returns its code with the message `lc_pairs_within_pbc` sets; `*out` is null |
-| `lc_row_grid_update` that fails | Returns nonzero; the grid holds no point and stays valid for another update or the free |
-| `lc_row_grid_rows` with `begin >= end` | Visits nothing, returns 0 |
-| `lc_row_grid_rows` with `end` past the length, or `lc_row_grid_point` with `i` at or past it | Returns 1 with `point index is out of range` before any visit |
-| Null `grid` or null `visit` | Returns 1 with `null pointer` |
-| The visitor returns `v != 0` | The walk stops; returns `v`; `lc_last_error` is null |
-| `lc_row_grid_len(NULL)` | 0 |
-
-`lc_row_grid_update` bins new points, a new cell, or new arguments into the same handle.
-It releases the previous bins first, so the new ones reuse their buffers.
-The callback must not unwind and must not update or free the grid it is reading.
-
-`lc_row_grid_build_request` takes the declaration as a Cap'n Proto `NeighborRequest`, the struct of the shared potential schema, in the standard stream framing (segment table, then segments, not packed).
-`schema/neighbor.capnp` holds that struct and `NeighborSystem`, copied field for field.
-
-| Field | Read as |
-| --- | --- |
-| `cutoff`, `skin`, `cut` | `neighborCutStrict` (0): rows have `dist2 < cutoff²`, and `skin` must be 0. `neighborCutLoose` (1): rows have `dist2 < (cutoff + skin)²`; with no skin, `dist2 <= cutoff²`, the closed cutoff |
-| `periodic` | Empty for a fully periodic cell, or three flags |
-| `systems` | Exactly one, with `count == n` and `box` the nine lattice entries, rows a, b, c. An empty `box` is accepted when every axis is open |
-| `format` | Must be `neighborFormatPairs` (0) |
-| `mode` | Reserved; must not be 0 |
-| `shell` | Written to `*out_half` when that is not null: 1 for `half`, 0 for `full`. The grid serves both, and the caller passes the value to each visit |
-| `binEdge` | The bin edge; 0 or less selects the default |
-| `origin` | Empty for a cell at the origin, or three coordinates |
-| `excludeSelfImages` | Drops `i == j` |
-| `shifts`, `vectors`, `distances`, `cursor`, `limit` | Not read: they describe a stored reply, and a visit always passes all three and takes its range from the call |
-
-`mask` is null or `n` ints, nonzero to keep the point.
-It is a buffer beside the positions and not a field of the request.
-A message that does not decode, and a request outside the table, returns nonzero with a sentence that names the field.
-The Cargo feature `request` is on by default.
-A library built without it returns nonzero with `this library was built without NeighborRequest support`, reports `row_request == 0`, and has a null `build_request` in its operations table.
-
-## Operations table
+A size-prefixed struct the library writes (`lc_abi`, `lc_row_ops`, `lc_caps`, `lc_row_info`) works one way.
+The host sets `size` to the `sizeof` it compiled.
+The library zeroes that many bytes, writes the members that fit, and sets `size` to the bytes they take.
+A member the host knows and the library does not is therefore zero, whether or not the host cleared the struct.
+A size-prefixed struct the library reads (`lc_row_build`, `lc_row_request`) is zeroed by the host before it fills it, and a member past the host's size reads as zero.
 
 ```c
 typedef struct lc_row_ops {
   uint32_t size;
-  int (*build)(const double *, size_t, const lc_cell *, const int *, double,
-               const int *, double, int, int, lc_row_grid **);
-  int (*build_request)(const double *, size_t, const int *, const uint8_t *,
-                       size_t, int *, lc_row_grid **);
-  int (*update)(lc_row_grid *, const double *, size_t, const lc_cell *,
-                const int *, double, const int *, double, int, int);
-  size_t (*len)(const lc_row_grid *);
-  void (*free)(lc_row_grid *);
-  int (*rows)(const lc_row_grid *, size_t, size_t, int, lc_row_visit, void *);
-  int (*point)(const lc_row_grid *, size_t, int, lc_row_visit, void *);
-  int (*fill)(const lc_row_grid *, lc_row_cursor *, size_t, int, lc_row *,
-              size_t, size_t *);
+  uint32_t reserved;
+  int32_t (*build)(const lc_row_build *args, lc_row_grid **out);
+  int32_t (*build_request)(const lc_row_request *args, int32_t *out_half,
+                           lc_row_grid **out);
+  int32_t (*update)(lc_row_grid *grid, const lc_row_build *args);
+  void (*free)(lc_row_grid *grid);
+  int32_t (*info)(const lc_row_grid *grid, lc_row_info *out);
+  int32_t (*bound)(const lc_row_grid *grid, uint64_t *out);
+  int32_t (*rows)(const lc_row_grid *grid, uint64_t begin, uint64_t end,
+                  int32_t half, lc_row_visit visit, void *user);
+  int32_t (*point)(const lc_row_grid *grid, uint64_t i, int32_t half,
+                   lc_row_visit visit, void *user);
+  int32_t (*cursor)(const lc_row_grid *grid, uint64_t begin, int32_t half,
+                    lc_row_cursor *out);
+  int32_t (*fill)(const lc_row_grid *grid, lc_row_cursor *cursor,
+                  uint64_t end, lc_row *out, uint64_t cap, uint64_t *count);
   const char *(*last_error)(void);
-  int (*capabilities)(lc_caps *);
-  size_t (*bins)(const lc_row_grid *);
-  int (*bound)(const lc_row_grid *, uint64_t *);
+  int32_t (*capabilities)(lc_caps *out);
 } lc_row_ops;
 
-int lc_row_ops_get(lc_row_ops *out);
+typedef struct lc_caps {
+  uint32_t size;
+  int32_t open_axes;
+  int32_t closed_periodic;
+  int32_t row_stop;
+  int32_t threads;
+  int32_t request_fields;
+} lc_caps;
 ```
 
-`lc_row_ops_get` hands a host the row-grid entry points as function pointers.
-A host that loads the library at run time resolves three symbols by name, `lc_abi_stamp`, `lc_abi_compatible`, and `lc_row_ops_get`, and takes everything else from the table.
-The host sets `out->size` to `sizeof(lc_row_ops)` as it compiled it and zeroes the rest.
-The library writes the members that fit and sets `size` to the bytes it wrote.
-A null member is an operation this library does not have: one a newer header knows and an older library lacks, or `build_request` without request support.
-The host checks the members it needs when it is set up and reports a missing one then.
-Each member is the entry point of the same name with the `lc_row_grid_` prefix; `last_error` is `lc_last_error` and `capabilities` is `lc_capabilities`.
-A member is only ever added at the end, which raises `LC_ABI_MINOR`.
+A null member of the table is an operation this library does not have: one a newer header knows and an older library lacks, or `build_request` in a library built without the `request` feature.
+A host checks the members it needs when it is set up and reports a missing one then.
+A member is appended and never changes its signature.
+
+`lc_caps` holds the behaviours a null member cannot express.
+A call that needs a capability the library reports as 0 returns `LC_STATUS_UNSUPPORTED`.
+It never returns a different list.
+
+| Member | Meaning |
+| --- | --- |
+| `open_axes` | 1 when a build accepts a cell with an open axis |
+| `closed_periodic` | 1 when a build accepts `LC_BOUNDARY_CLOSED` on a fully periodic cell |
+| `row_stop` | 1 when a nonzero return of the visitor stops a walk |
+| `threads` | 1 when binning may run on the pool `lc_set_threads` sets |
+| `request_fields` | How many fields of `NeighborRequest` the request entry knows, counted from ordinal 0; 0 without request support. A field past that count is ignored |
+
+### Status
+
+Every operation but `free` and `last_error` returns an `int32_t`.
+A host decides on the code.
+`last_error` is a sentence for a person, and its wording is not part of the ABI.
+
+| Code | Value | Meaning |
+| --- | --- | --- |
+| `LC_STATUS_OK` | 0 | Success |
+| `LC_STATUS_STOPPED` | 1 | The visitor returned nonzero and the walk stopped. Only `rows` and `point` return it, and nothing else returns 1 |
+| `LC_STATUS_TOO_MANY_CELLS` | 2 | A periodic cell far longer than its shortest width. The geometry is valid, and a host can still take every pair as a candidate |
+| `LC_STATUS_OVERFLOW` | 3 | Points too far apart for a bin index. A host can still take every pair as a candidate |
+| `LC_STATUS_TOO_MANY_IMAGES` | 4 | The radius needs more images or a larger stencil than the caps allow |
+| `LC_STATUS_NON_FINITE` | 5 | A coordinate is not finite |
+| `LC_STATUS_BAD_CELL` | 6 | The cell is outside the contract of the Cell section, or a periodic face width is zero or not finite |
+| `LC_STATUS_EMPTY` | 7 | No points |
+| `LC_STATUS_BAD_CUTOFF` | 8 | The cutoff is not finite and positive, or the skin not finite and non-negative |
+| `LC_STATUS_NULL` | -1 | A required pointer is null |
+| `LC_STATUS_BAD_SIZE` | -2 | A size-prefixed struct is smaller than the members the call reads |
+| `LC_STATUS_TOO_LARGE` | -3 | The point count is above `INT32_MAX`, or a byte count does not fit `size_t` |
+| `LC_STATUS_RANGE` | -4 | A point index past the grid, a range whose begin is past its end, or a cursor past the end of its read |
+| `LC_STATUS_STALE` | -5 | The cursor was made before the grid was last built or updated, or for another grid |
+| `LC_STATUS_BUSY` | -6 | An update during a walk or a fill of the same grid |
+| `LC_STATUS_UNSUPPORTED` | -7 | The call needs a capability the library reports as 0 |
+| `LC_STATUS_BAD_ARGUMENT` | -8 | An unknown boundary, or a request that does not decode or contradicts the call |
+| `LC_STATUS_INTERNAL` | -9 | A defect in the library, a panic included. No panic crosses into C |
+
+A positive code above 1 is a geometry the call cannot serve.
+A negative code is a call that breaks this contract.
+Either way no grid changes: a failed `build` writes null to `*out`, and a failed `update` leaves the grid with the bins, the epoch, and the cursors it had.
+The other `lc_*` entries of `linkcell.h` return 1 for every failure.
+
+An operation that returns `LC_STATUS_OK` or `LC_STATUS_STOPPED` clears the message of the calling thread, and any other return sets it.
+`free` and `last_error` leave it alone.
+
+### Ownership and threads
+
+The host owns every buffer it passes and may release or change it as soon as the operation returns.
+A grid copies what it needs from the positions, the cell, the periodic flags, and the mask before `build`, `build_request`, or `update` returns, and keeps no pointer of the host.
+The library owns the grid, and `free` is the only way to release it.
+`free` accepts null and returns nothing, because it cannot fail: a pointer that is not null must be a live handle, which the library cannot check.
+
+`rows`, `point`, `fill`, `cursor`, `info`, and `bound` read a grid and write nothing in it.
+Any number of threads may run them on one grid at once, on disjoint or overlapping ranges, each `fill` with its own cursor.
+`update` and `free` need the grid to themselves.
+Operations on different grids share no state, `build` included; binning may run on the pool `lc_set_threads` sets, which is one per process.
+The message is one per thread.
+
+## Row grid
+
+```c
+typedef struct lc_row_grid lc_row_grid;
+
+typedef struct lc_row_build {
+  uint32_t size;
+  uint32_t boundary;
+  const double *xyz;
+  uint64_t n;
+  const lc_cell *cell;
+  const int32_t *mask;
+  double cutoff;
+  double skin;
+  double bin_edge;
+  int32_t periodic[3];
+  int32_t exclude_self_images;
+} lc_row_build;
+
+typedef struct lc_row_info {
+  uint32_t size;
+  uint32_t boundary;
+  uint64_t points;
+  uint64_t bins;
+  uint64_t epoch;
+  double radius;
+  int32_t periodic[3];
+  int32_t exclude_self_images;
+} lc_row_info;
+
+typedef struct lc_row {
+  int32_t i;
+  int32_t j;
+  int32_t shift[3];
+  int32_t reserved;
+  double vector[3];
+  double dist2;
+} lc_row;
+
+typedef int32_t (*lc_row_visit)(void *user, const lc_row *row);
+
+typedef struct lc_row_cursor {
+  uint64_t point;
+  uint64_t entry;
+  uint64_t epoch;
+  uint32_t half;
+  uint32_t reserved;
+} lc_row_cursor;
+```
+
+`lc_row_grid` is an incomplete type: a host holds the pointer `build` wrote and nothing else.
+
+`build` bins the points of one cutoff search and keeps the bins.
+It stores no pair.
+Its one argument names every input, so no two of them can be exchanged by position.
+
+| Member | Meaning |
+| --- | --- |
+| `boundary` | `LC_BOUNDARY_STRICT` (0) keeps `dist2 < radius²`, `LC_BOUNDARY_CLOSED` (1) keeps `dist2 <= radius²`. This member alone decides whether a pair exactly at the radius is a row |
+| `xyz`, `n` | `n` packed `x y z` triples, with `n` at most `INT32_MAX` |
+| `cell` | The lattice; not read, and may be null, when every axis is open |
+| `mask` | Null, or `n` flags, nonzero to keep the point. A masked point has an empty row and is in no row |
+| `cutoff`, `skin` | The radius is `cutoff + skin`, in the length unit of `xyz` and `cell`. The skin widens the search and changes nothing else |
+| `bin_edge` | Edge of the bins; 0 or less leaves it to the library, which then uses the radius |
+| `periodic` | Nonzero for an axis that takes periodic images, for a, b, c |
+| `exclude_self_images` | Nonzero drops every row with `i == j`, the images of a point itself. The pair of a point with itself at zero shift is never a row |
+
+`info` writes what a grid was bound to: the point and bin counts, the epoch, the radius, the boundary, the periodic axes, and the self-image flag.
+`bound` writes an upper bound on the entries of every full row together: for each point, the points in the bins its row reads, less itself.
+It reads the bin occupancy and computes no distance.
+The half list holds at most `bound / 2 + bound % 2` entries.
+
+`update` bins new points, a new cell, or a new query into an existing grid.
+On success the grid has a new epoch.
+On any nonzero return it is unchanged.
+The first update of a grid allocates a second set of bins, because the new bins are made beside the old ones; a later update reuses the buffers of the set before last and allocates only when the points or the bins grow.
+An update while a walk or a fill of the grid is running, on this thread from a visitor or on another thread, returns `LC_STATUS_BUSY`.
+
+The epoch is a value no other build or update in the process has, of this grid or of another.
+A cursor carries the epoch of the bins it was made for, so a read that resumes after an update, or on another grid, returns `LC_STATUS_STALE` and never a list that mixes two geometries.
+
+### Walks
+
+`rows` visits the rows of points `begin .. end` in ascending point order.
+`visit(user, row)` runs on the calling thread once for every image of `row->j` within the radius of `row->i`.
+`row->shift` and `row->dist2` are the shift and squared distance `lc_pairs_within_pbc` writes for that row, with the same bits.
+`row->vector` is `r_j - r_i` with that shift applied and is always written; `dist2` is the value the radius test compared, and equals the squared length of `vector` up to rounding.
+On a fully periodic cell the vector is taken from the positions folded into the cell, so it equals `r_j + S H - r_i` of the positions as given up to the rounding of that fold.
+`row` points at storage of that one invocation and is valid until the callback returns.
+`half` nonzero keeps the entries the half list has under `i`: `j > i`, and the self images whose first nonzero shift is negative.
+On a full list the two entries of a pair hold opposite shifts, opposite vectors, and the same `dist2`.
+
+Entries of one row come in bin order: the bins around the point, then the points inside each bin.
+A row is not sorted by `j`.
+That order depends on the grid alone, so a split into ranges changes neither a row nor the order inside it.
+`point` is `rows` on `i .. i + 1`.
+
+The visitor returns 0 to go on.
+Any other value stops the walk, and the operation returns `LC_STATUS_STOPPED`, whatever the value was; a host that needs more than that keeps it behind `user`.
+The visitor must not unwind and must not call `update` or `free` on the grid it is visiting.
+It may read that grid or any other and build other grids.
+
+`begin == end` visits nothing and returns `LC_STATUS_OK`.
+`begin > end`, and an `end` past the points, return `LC_STATUS_RANGE` before any visit.
+
+### Buffered reads
+
+`cursor` writes a cursor at the first entry of the row of point `begin`, for the half list when `half` is nonzero, with the epoch of the grid.
+`fill` copies entries into `out`, from the cursor up to the row of point `end`, at most `cap` of them, sets `*count`, and moves the cursor past them.
+The entries and their order are those of `rows`, whatever the buffer length.
+A point with no entry is passed over, so a call with `cap > 0` either writes an entry or leaves `cursor->point == end`, which ends the read.
+A read that resumes inside a row walks that row again to its place.
+
+`cap == 0` is a probe: `out` may be null, nothing is written, `*count` is 0, the cursor does not move, and the cursor and the range are still checked.
+
+### From a request
+
+```c
+typedef struct lc_row_request {
+  uint32_t size;
+  uint32_t reserved;
+  const double *xyz;
+  uint64_t n;
+  const int32_t *mask;
+  const uint8_t *request;
+  uint64_t request_len;
+} lc_row_request;
+```
+
+`build_request` takes the declaration as a Cap'n Proto `NeighborRequest`, the struct of the shared potential schema, in the standard stream framing (segment table, then segments, not packed).
+`schema/neighbor.capnp` holds that struct and `NeighborSystem`, copied field for field.
+The positions and the mask travel beside it as buffers.
+
+| Field | Read as |
+| --- | --- |
+| `cutoff`, `skin`, `cut` | As the schema defines `cut`. `neighborCutStrict` (0): rows have `dist2 < cutoff²`, and `skin` must be 0. `neighborCutLoose` (1): rows have `dist2 < (cutoff + skin)²`; with no skin, `dist2 <= cutoff²`, which is `LC_BOUNDARY_CLOSED` |
+| `periodic` | Empty for a fully periodic cell, or three flags |
+| `systems` | Exactly one, with `count == n` and `box` the nine lattice entries, rows a, b, c. An empty `box` is accepted when every axis is open |
+| `format` | Must be `neighborFormatPairs` (0) |
+| `mode` | Reserved; must not be 0 |
+| `shell` | Written to `*out_half` when that is not null: 1 for `half`, 0 for `full`. The grid serves both, and the host passes the value to each read |
+| `binEdge`, `origin`, `excludeSelfImages` | `bin_edge`, the cell origin, and `exclude_self_images` |
+| `shifts`, `vectors`, `distances`, `cursor`, `limit` | Not read: they describe a stored reply |
+
+A message that does not decode, and a request outside the table, return `LC_STATUS_BAD_ARGUMENT` with a sentence that names the field.
+A field with an ordinal at or past `lc_caps.request_fields` is ignored, as Cap'n Proto ignores a field a reader does not know.
+The Cargo feature `request` is on by default; a library built without it has a null `build_request` and reports `request_fields == 0`.
 
 `RowGrid` is the Rust entry: `RowGrid::build`, `update`, `clear`, `for_rows`, and `for_point` take a closure over `&Row`, `try_for_rows` and `try_for_point` take one that returns `ControlFlow` to stop, and `fill_rows` reads into a slice from a `RowCursor`.
 
@@ -572,9 +612,9 @@ const char *lc_version(void);
 
 Both return pointers the caller leaves alone.
 `lc_last_error` is the one thread-local error slot shared by the
-status-returning `lc_*` calls in `linkcell.h`. It is `NULL` after a
+status-returning `lc_*` calls in `linkcell.h` and the operations of `lc_row_ops`. It is `NULL` after a
 successful call on that thread, or if none has failed yet.
-Its pointer is valid until the next such `lc_*` call on that thread.
+Its pointer is valid until the next `lc_*` call on that thread, an operation of the table included.
 `lc_version` returns the process-static version string and does not read or write the error slot.
 Distinct searches may run concurrently; each thread reads its own error slot.
 
@@ -644,12 +684,12 @@ The row grid, the ABI stamp, and the capabilities have the same shape in C++:
 namespace linkcell {
 struct AbiStamp { std::uint16_t major, minor, layout_revision; };
 constexpr AbiStamp header_abi() noexcept; /* LC_ABI_* of the header */
-AbiStamp library_abi() noexcept;          /* lc_abi_stamp() */
+AbiStamp library_abi();                   /* lc_abi_stamp */
 bool abi_compatible() noexcept;           /* lc_abi_compatible */
 
 struct Capabilities {
-  bool row_grid, row_vector, row_stop, row_request, open_axes, threads,
-      row_fill, closed_periodic, row_bound, row_status;
+  bool open_axes, closed_periodic, row_stop, threads;
+  int request_fields;
 };
 Capabilities capabilities();
 
@@ -662,45 +702,76 @@ struct Row {
 
 struct RowQuery {
   double cutoff = 0.0;
+  double skin = 0.0;
   std::array<bool, 3> periodic{true, true, true};
   double cell_hint = 0.0;
   bool closed = false;
   bool exclude_self_images = false;
 };
 
+struct RowInfo {
+  std::size_t points, bins;
+  std::uint64_t epoch;
+  double radius;
+  std::array<bool, 3> periodic;
+  bool closed, exclude_self_images;
+};
+
+struct RowCursor {
+  std::size_t point, entry;
+  std::uint64_t epoch;
+  bool half;
+};
+
 class RowGrid { /* owns the handle; moves, does not copy */
 public:
   RowGrid(const double *xyz, std::size_t n, const Cell &cell,
-          const RowQuery &query, const int *mask = nullptr);
+          const RowQuery &query, const std::int32_t *mask = nullptr);
   RowGrid(const std::vector<std::array<double, 3>> &xyz, const Cell &cell,
-          const RowQuery &query, const int *mask = nullptr);
+          const RowQuery &query, const std::int32_t *mask = nullptr);
   static RowGrid from_request(const double *xyz, std::size_t n,
                               const std::uint8_t *request,
                               std::size_t request_len,
-                              const int *mask = nullptr, bool *half = nullptr);
+                              const std::int32_t *mask = nullptr,
+                              bool *half = nullptr);
   void update(const double *xyz, std::size_t n, const Cell &cell,
-              const RowQuery &query, const int *mask = nullptr);
-  std::size_t size() const noexcept;
-  std::size_t bins() const noexcept;
+              const RowQuery &query, const std::int32_t *mask = nullptr);
+  RowInfo info() const;
+  std::size_t size() const;
+  std::size_t bins() const;
   std::uint64_t candidate_bound() const;
   template <typename F>
   bool for_rows(std::size_t begin, std::size_t end, bool half, F &&visit) const;
   template <typename F>
   bool for_point(std::size_t i, bool half, F &&visit) const;
-  std::size_t fill_rows(RowCursor &cursor, std::size_t end, bool half,
+  RowCursor cursor(std::size_t begin, bool half) const;
+  std::size_t fill_rows(RowCursor &cursor, std::size_t end,
                         std::vector<Row> &out, std::size_t most) const;
 };
 }
 ```
 
+The class calls nothing but `lc_abi_stamp`, `lc_abi_compatible`, `lc_row_ops_get`, and the members of the table.
+Before the first build it checks that the library serves the header, takes the table, and reads the capabilities, once per process.
+A query the library reports it cannot serve throws with `LC_STATUS_UNSUPPORTED`.
+
 `visit` takes a `const Row &`.
-It returns void, or a bool that is false to stop the walk.
+It returns void, or a bool that is false to stop the walk; any other return type does not compile, because an `int` would read as a C status, where nonzero stops, and as a bool, where nonzero goes on.
+The `Row` lives for that one call, so a visitor copies what it keeps.
 `for_rows` and `for_point` return true after a whole walk and false after a stop.
 The closure is called through a static trampoline, so its body is compiled into the callback the C walk calls.
 An exception thrown by `visit` stops the walk, does not cross the C frames, and is rethrown from `for_rows`.
-A failure of the C call throws `linkcell::Error` with the `lc_last_error` text.
-`fill_rows` appends at most `most` entries to `out` from a `RowCursor{point, entry}` and moves the cursor; the read is done when `cursor.point == end`.
-The const members write nothing in the grid, so threads may call them on one grid at once.
+A failure of the C call throws `linkcell::Error`, whose `status()` is the `LC_STATUS_*` code and whose text is the library's message.
+A constructor that throws holds no handle.
+`update` that throws leaves the grid as it was.
+`fill_rows` appends at most `most` entries to `out` from a cursor made by `cursor(begin, half)` and moves the cursor; the read is done when `cursor.point == end`.
+The output and the cursor change together: after a throw both are as they were before the call.
+A cursor made before the last `update`, or by another grid, throws with `LC_STATUS_STALE`.
+Every member of a moved-from grid but the destructor and assignment throws with `LC_STATUS_NULL`.
+
+The const members read the grid and write nothing in it, so threads may call them on one grid at once, each `fill_rows` with its own cursor.
+`update`, move, and destruction need the grid to themselves, and a visitor must not call them on the grid it is visiting.
+The grid keeps no pointer of the caller.
 
 `knearest` returns an owning packed `Neighbours` (`n * k` ints).
 `knearest_into` writes a caller buffer and requires `out_len == n * k`.

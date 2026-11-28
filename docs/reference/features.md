@@ -28,9 +28,9 @@ A static consumer that links minimage itself leaves the feature off, so the two 
 `ptscotch` compiles `src/ptscotch_part.c` and exports `lc_ptscotch_part`.
 Without the feature, `Method::Scotch` and `Method::PtScotch` return `ScotchDisabled`.
 
-`request` compiles `lc_row_grid_build_request`, which reads the neighbour declaration as a Cap'n Proto `NeighborRequest`, and adds the `capnp` crate.
+`request` compiles the `build_request` operation of `lc_row_ops`, which reads the neighbour declaration as a Cap'n Proto `NeighborRequest`, and adds the `capnp` crate.
 It is on by default.
-Without it that entry returns an error, `lc_capabilities` reports `row_request == 0`, and the operations table has a null `build_request`.
+Without it the operations table has a null `build_request` and `lc_caps` reports `request_fields == 0`.
 `src/neighbor_capnp.rs` is generated from `schema/neighbor.capnp` by `scripts/regen-neighbor-capnp.sh` and shipped, so a build needs no Cap'n Proto compiler.
 
 The crate `rust-version` is 1.81.

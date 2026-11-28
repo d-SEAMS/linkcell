@@ -161,8 +161,8 @@ Buffers a caller passes in are left alone.
 The bindings write their own layout from the same hits: Python and `pairs_within_columns` get the `ijS` columns without a `Pair` vector, `lc_pairs_within` writes the caller's columns, and a count query keeps its search for the matching fill on the same thread.
 `lc_pairs_within_rows` writes `lc_pair` rows, which the C++ `ShiftedPair` vector uses directly.
 
-`RowGrid` / `lc_row_grid_build` keeps the bins of that search and stores no pair.
-`for_rows` / `lc_row_grid_rows` then hands the rows of a range of points to a callback, and `for_point` / `lc_row_grid_point` the row of one point.
+`RowGrid` / the `build` operation of `lc_row_ops` keeps the bins of that search and stores no pair.
+`for_rows` / `rows` then hands the rows of a range of points to a callback, and `for_point` / `point` the row of one point.
 A row holds the entries the pair list has for that source: every image of every target, with its shift and the same bits in its distance.
 Each entry also carries the difference that distance was squared from, `r_j - r_i` with the shift applied, at no further cost.
 A callback can stop the walk.
