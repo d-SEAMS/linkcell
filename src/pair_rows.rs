@@ -506,8 +506,11 @@ impl PeriodicRows {
         bin_of.resize(n, 0);
         let grid = &binned.grid;
         for c in 0..grid.offsets.len() - 1 {
-            for s in grid.offsets[c]..grid.offsets[c + 1] {
-                let i = grid.coords.id[s] as usize;
+            let start = grid.offsets[c];
+            let end = grid.offsets[c + 1];
+            for (offset, id) in grid.coords.id[start..end].iter().enumerate() {
+                let s = start + offset;
+                let i = *id as usize;
                 slot_of[i] = s as u32;
                 bin_of[i] = c as u32;
             }
