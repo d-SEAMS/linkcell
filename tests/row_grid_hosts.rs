@@ -178,3 +178,67 @@ fn a_cpp_host_reads_the_rows_through_the_wrapper() {
     assert!(out.contains("row_grid_cpp: ok"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Compiles `body` inside a function that holds a `linkcell::RowGrid`
+/// and returns the compiler's exit status and diagnostics. Nothing is
+/// linked.
+fn compile_visitor(tag: &str, body: &str) -> (bool, String) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = scratch(tag);
+    let source = dir.join("visitor.cpp");
+    std::fs::write(
+        &source,
+        format!(
+            "#include \"linkcell.hpp\"\n\
+             void walk(const linkcell::RowGrid &grid) {{\n{body}\n}}\n"
+        ),
+    )
+    .expect("write the visitor source");
+    let mut cmd = compiler(true).to_command();
+    cmd.arg("-fsyntax-only")
+        .arg("-I")
+        .arg(root.join("include"))
+        .arg(&source);
+    let output = cmd.output().expect("start the C++ compiler");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_visitor_returns_void_or_bool_and_nothing_else() {
+    for (tag, body) in [
+        (
+            "void",
+            "grid.for_rows(0, 1, false, [](const linkcell::Row &) {});",
+        ),
+        (
+            "bool",
+            "grid.for_point(0, true, [](const linkcell::Row &) { return true; });",
+        ),
+    ] {
+        let (ok, stderr) = compile_visitor(tag, body);
+        assert!(ok, "a {tag} visitor must compile:\n{stderr}");
+    }
+    // An int reads as a C status, where nonzero stops, and as a bool,
+    // where nonzero goes on: the wrapper refuses it.
+    for (tag, body) in [
+        (
+            "int",
+            "grid.for_rows(0, 1, false, [](const linkcell::Row &) { return 1; });",
+        ),
+        (
+            "int32",
+            "grid.for_point(0, false, [](const linkcell::Row &) -> std::int32_t { return 0; });",
+        ),
+    ] {
+        let (ok, stderr) = compile_visitor(tag, body);
+        assert!(!ok, "a visitor returning {tag} must not compile");
+        assert!(
+            stderr.contains("a row visitor returns void, or bool with false to stop"),
+            "the refusal names the rule:\n{stderr}"
+        );
+    }
+}
