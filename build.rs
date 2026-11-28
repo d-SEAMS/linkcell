@@ -2,6 +2,10 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/knn_region.c");
     println!("cargo:rerun-if-env-changed=LINKCELL_OPENMP");
+    // Cargo sets PROFILE to `debug` or `release` for this compilation.
+    // The row-grid host test reads that value back from the binary.
+    let profile = std::env::var("PROFILE").expect("cargo did not set PROFILE");
+    println!("cargo:rustc-env=LINKCELL_PROFILE={profile}");
     #[cfg(feature = "scotch")]
     build_scotch();
     #[cfg(feature = "ptscotch")]
