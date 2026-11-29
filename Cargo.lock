@@ -148,7 +148,8 @@ dependencies = [
 [[package]]
 name = "minimage"
 version = "0.3.0"
-source = "git+https://github.com/lode-org/minimage?rev=c9085f0#c9085f0c403c5b5f38ef8d6a15aa0f66f9d15460"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4d9056ef929dbf8524218387b6d1216f3669e347260e345e5319e87d24ab2bc"
 
 [[package]]
 name = "ndarray"
