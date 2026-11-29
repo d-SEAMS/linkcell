@@ -9,6 +9,113 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 #skip_lint_start
 
 <!-- towncrier release notes start -->
+
+## [0.7.0] - 2026-11-29
+
+### Added
+
+- Added an N-dimensional neighbour index API with mixed periodic/open
+  axes: Rust `VpTreeIndex` over row-major `f64` buffers, radius and k-nearest
+  queries, all-pairs-within-radius, and deterministic DBSCAN labels/core flags.
+- Added a C ABI for the N-dimensional index lifecycle and queries
+  (`lc_nd_build`, `lc_nd_free`, `lc_nd_knn`, `lc_nd_within`,
+  `lc_nd_pairs_within`, `lc_nd_dbscan`).
+- Added the N-dimensional metric shim module (`src/nd/metric.rs`) that centralizes
+  distance and lower-bound logic behind one trait for future replacement by
+  upstream minimage N-dimensional metrics.
+- Notable API surface change: public `linkcell::Error` gained
+  `BadDimensions`, `BadPeriod`, `IndexOutOfRange`, `BadNdRadius`,
+  `BadNdEps`, `BadNdMinPts`, and `DistanceOverflow` for N-dimensional
+  validation, a zero `min_pts`, and a distance that overflows binary64.
+  `BadNdMinPts` is `min_pts must be at least 1`. `DistanceOverflow` is
+  `distance overflowed`, which is not `Overflow` (`n * k overflows`).
+  `BadCutoff` now reads `cutoff must be finite and strictly positive`
+  (previously `cutoff must be finite and positive`).
+  This is recorded as a semver-significant API expansion because `Error`
+  is not marked `#[non_exhaustive]` in this release line.
+- N-dimensional `dist2` is the binary64 nearest to the exact sum of the
+  squares of the per-axis distances, ties to even. When that sum is a
+  binary64 number, the result is that number. Periodic distance folds the
+  difference of the IEEE remainders; it does not reflect a coordinate
+  before subtracting. Queries are checked against a full scan under this
+  `dist2`. Pruning adds a square-underflow floor and a periodic term
+  `8 * sqrt(p) * max(4 * ulp(L_i))`, where `p` is the periodic-axis count,
+  which stays positive when `4 * ulp(L)` squares to zero, plus a Higham
+  relative factor.
+- Add `RowGrid`: the bins of one cutoff search, kept so its rows can be read without a stored pair list.
+  `RowGrid::build` bins the points for a `PbcQuery` on an orthorhombic, triclinic, open, or mixed cell, and `update` rebins in place, reusing the buffers.
+  `for_rows(begin..end, half, visit)` calls `visit(&Row)` for every row entry of those points, and `for_point(i, half, visit)` for one point; `try_for_rows` and `try_for_point` take a visit that returns `ControlFlow` to stop the walk.
+  A `Row` holds `i`, `j`, the shift, the vector `r_j - r_i` with the shift applied, and the squared distance.
+  The entries are the rows of `pairs_within_pbc` for the same query, with the same shifts and the same bits in every distance, in bin order, and the memory of the grid grows with the points and bins, not the pairs.
+  A visit takes `&self` and writes nothing in the grid, so several threads can visit disjoint ranges at once; the order inside a row does not depend on the split.
+  `RowGrid::candidate_bound` is an upper bound on the full-row entries from the bin occupancy alone, for a caller that must decide whether a stored list fits in memory, and `bins` is the bin count.
+  The C ABI reaches the grid through the operations of `lc_row_ops`: `build` and `update` take one size-prefixed `lc_row_build`, in which `boundary` alone decides whether a pair at the radius is a row and `skin` only widens the radius; `info` reads back what a grid was bound to; `rows` and `point` visit through an `lc_row_visit`, and `cursor` with `fill` copy the same entries into a caller buffer; `bound` and `free` complete the set.
+  Every operation returns an `int32_t` status: 0, `LC_STATUS_STOPPED` when the visitor stopped a walk, a larger positive code for a geometry the call cannot serve (`LC_STATUS_TOO_MANY_CELLS` and `LC_STATUS_OVERFLOW` are a valid geometry the library cannot bin), or a negative code for misuse; `lc_last_error` holds a sentence for a person.
+  An update that fails leaves the grid as it was, and one that succeeds gives it a new epoch; a cursor carries the epoch, so a read that resumes after an update, or on another grid, returns `LC_STATUS_STALE`.
+  `build_request` takes the declaration as a Cap'n Proto `NeighborRequest` (cutoff, skin, cut, periodicity, box, shell, bin edge, origin, self-image exclusion) with the positions and the mask in buffers beside it; it is the Cargo feature `request`, on by default, which adds the `capnp` crate and raises the minimum Rust version to 1.81.
+  The C++ header adds `linkcell::RowGrid`, `Row`, `RowQuery`, `RowInfo`, and `RowCursor`; the class goes through the operations table after checking the ABI stamp, `for_rows` and `for_point` take a closure that returns void or bool, and `fill_rows` reads into a vector from a cursor.
+- Add an ABI stamp, an operations table, and a capability query to the C ABI, for a host that loads the library at run time.
+  `linkcell.h` defines `LC_ABI_MAJOR`, `LC_ABI_MINOR`, and `LC_ABI_LAYOUT_REVISION`; `lc_abi_stamp` writes the library's through a pointer, and `lc_abi_compatible` says whether the library serves a host compiled against a given stamp, by major and layout revision.
+  `lc_row_ops_get` fills a size-prefixed `lc_row_ops` with the row-grid operations as function pointers, a null member being an operation the library lacks, so a host resolves three symbols by name and takes the rest from the table; the library exports no other row-grid symbol.
+  The `capabilities` operation fills a size-prefixed `lc_caps` with the behaviours a null member cannot express, and a call that needs one the library lacks returns `LC_STATUS_UNSUPPORTED`.
+  The frozen layouts (`lc_row`, `lc_row_cursor`, `lc_cell`, `lc_abi`) are asserted in the header at compile time.
+  The C++ header adds `header_abi`, `library_abi`, `abi_compatible`, and `capabilities`.
+  Meson provides `linkcell-headers`, the include directory with nothing to link, and `packaging/linkcell-headers/` is the overlay for a wrap that needs no Rust toolchain; an installed CMake package provides `linkcell::headers`.
+- The Meson `sanitize` option (`none` or `thread`) selects the same rebuild as `LINKCELL_SANITIZE=thread`, so a parent project can ask for it in the `default_options` of a wrap subproject.
+- The ThreadSanitizer rebuild uses the active toolchain when rustup has no nightly and that toolchain's sysroot has `rust-src`, such as conda-forge's `rust` with `rust-src`, and exits with a message when neither is available.
+
+### Changed
+
+- N-dimensional build and queries sort with `sort_unstable`. Their keys are unique, so results are unchanged, and no stable-sort scratch buffer sits on the stack. The build and every query run on a 32 KiB thread stack in debug and release builds, for a 20 000-point duplicate set and for sets that mix duplicates with huge coordinates.
+- The CSR row gather bins its points without the corners, relative coordinates, and run boxes that only the pair walk reads.
+- The CSR row gather has an AVX2 kernel.
+- `PbcQuery::closed` now keeps `dist2 == cutoff²` on a fully periodic cell too, in `pairs_within_pbc`, `lc_pairs_within_pbc`, and the row grid. It was read only with an open axis and ignored on a periodic cell.
+  The search runs at the next double above the cutoff and its rows are held to `dist2 <= cutoff²`, so a strict query is unchanged.
+  `pairs_within_csr` still reads `closed` only with an open axis.
+- `lc_pairs_within_csr` computes no distances when `out_d2` is null. Rows kept from a short buffer with a null `out_d2` hold no distances, so a next call that asks for them searches again.
+- `pairs_within_csr` and `lc_pairs_within_csr` gather each row of a periodic cell from the bins around its point, with an AVX-512 kernel, in place of counting, placing, and sorting the pair walk's hits. The rows are the same bits.
+
+### Fixed
+
+- An N-dimensional query returns `DistanceOverflow` exactly when a full scan of the distances it reads would, whatever the build order. `knn` with `k > 0` and `within` read the distance from the query to every point, and `pairs_within` and `dbscan` read every pair. The tree never prunes a subtree that may hold a point `2^510` or farther from the query. The build stores a distance that overflows as infinite instead of failing, so `VpTreeIndex::new` and `lc_nd_build` succeed or fail the same way for every order of the same points. `knn` with `k = 0` reads no distance.
+- Fixed N-dimensional periodic search so radius, k-nearest, pair, and DBSCAN results match brute force under the same `dist2`, including coordinates many periods from the origin and subnormal radii on periodic duplicates.
+- Tied vantage-point distances stay balanced, and build and query walk a heap stack, so a duplicate cloud cannot overflow the calling thread.
+- Fixed N-dimensional pruning so a squared distance that underflows, or a periodic slack whose square would underflow, still returns the same neighbours as brute force under `dist2`.
+- Periodic pruning keeps a positive slack when `4 * ulp(L)` squares to zero.
+- `axis_min_dist2` and `aabb_min_dist2` are lower bounds on the squared distance. They are zero when the interval may cover half a period or more.
+- N-dimensional radius queries accept a point when `dist2 <= fl(r * r)`. When `fl(r * r)` is 0, only points that coincide with the query are accepted, not points whose square underflowed to 0. With points `i * 1e-163`, radius `27e-163` from the origin returns the 28 points `i <= 27`.
+- `knn` and `within` order hits by exact squared distance, then index, so two `dist2` values that tie keep the order of their unrounded squares: `knn(0, 1)` on `[1e-170, 0]` returns index 1. `Metric::dist2_exact` returns that square as an `ExactDist2`.
+- Periodic `dist2` folds the difference of the IEEE remainders into `[-L/2, L/2]`. A coordinate is not reflected before that subtraction, and a signed `rem_euclid` is not used. With period `2^53`, `dist2(-0.5, 0)` is `0.25` and `dist2(2^52 - 1, 2^52)` is `1`. With period `1e16`, `dist2(-5e15, 4999999999999999)` is `1` and `dist2(-1, 0)` is `1`. With period `1e300`, `dist2(-1, 0)` is `1`. With period `0.1 * 2^60`, `dist2(-0.125, 0)` is `0.015625`. With period 10, `dist2(1.7e308, -1.7e308)` is `16`, and `dist2(2^62, 4)` is `0`. A half-period gap at `1e300` or `1e308` whose square is not finite returns `DistanceOverflow`, not `Ok(0)`.
+- `knn` of `[-1e-20, 0]` at query `0` and period 10 returns index 1. `within` of `0.999` from query `0.001` at period 1 and radius `2.000000000000001e-3` includes that point.
+- `axis_min_dist2` and `aabb_min_dist2` stay at or below the squared circular distance of the real values of their binary64 inputs. A degenerate interval on period `1e16` keeps `axis_min_dist2(-1, 0, 0)` in `(0, 1]`.
+- DBSCAN `min_pts == 0` returns `BadNdMinPts` (`min_pts must be at least 1`), not `BadNdEps`. A distance that overflows binary64 returns `DistanceOverflow` (`distance overflowed`), not `Overflow` (`n * k overflows`).
+- The N-dimensional `linkcell::Error` variants are `BadDimensions`, `BadPeriod`, `IndexOutOfRange`, `BadNdRadius`, `BadNdEps`, `BadNdMinPts`, `DistanceOverflow`, and `NdProduct`.
+- The N-dimensional prune slack rounds its products upward from the exact significand product instead of `f64::mul_add`, so the release library links no fused multiply-add routine outside `simd::select()`.
+- `VpTreeIndex::new` returns `NdProduct` (`n * d overflows`) when `n * d` does not fit in `usize`, before it reads a point. `lc_nd_build` reports that same string. `Error::Overflow` still displays `n * k overflows`. `NdProduct` is a `linkcell::Error` variant; `Error` is not `#[non_exhaustive]`.
+- `lc_nd_build` names the period-table limit. A dimensionality whose optional-period table would not fit in `isize::MAX` bytes fails with `the period table does not fit in isize::MAX bytes` before any allocation. A dimensionality that passes that check fails with `the period table could not be allocated` when the allocator refuses the table. `n * d` that does not fit in `usize` fails with `n * d overflows` before the coordinates are read. `VpTreeIndex::new` returns `NdProduct` (`n * d overflows`) for that product before it reads a point. `Error::Overflow` still displays `n * k overflows`.
+- A Meson build with `sanitize=thread` links consumers against the shared library, even as a subproject, so its rebuilt std no longer collides with the std of another Rust static library in the same link (`rust_eh_personality`, `__rdl_alloc_error_handler`).
+- A Meson subproject build of linkcell compiles the crate with Cargo's release profile on every Meson version. Meson 1.3 handed the subproject its parent's `debug` buildtype, so a wrap consumer's debug build got an unoptimized crate there and an optimized one on newer Meson. The new `cargo_profile` option (`auto`, `debug`, `release`) overrides the choice.
+- A `sanitize=thread` build links every consumer of `linkcell_dep` and `linkcell_gpu_dep`, and the pkg-config `Libs`, with `-fsanitize=thread`. The sanitized library leaves the `__tsan_*` symbols to the final link, so the examples and any executable or library that did not pass `-fsanitize=thread` itself failed to link or to load. Configure stops when the C compiler cannot link with the flag.
+- A diagonal cell with a negative periodic edge is searched as the cell with that edge positive, which spans the same lattice: `diag(-15, -15, 15)` gives the rows of `diag(15, 15, 15)`, with the same shifts and distances, from `pairs_within`, `pairs_within_pbc`, `pairs_within_csr`, and the row grid in Rust and C. This supersedes the refusal with `BadBox` added earlier in this release. minimage now stores such a cell with positive diagonal entries, so the widths and the fold agree, and linkcell takes both from the stored cell; this needs minimage 0.3.
+- A fused k-nearest query no longer runs on a standing team wider than the scratch that caller prepared. Concurrent queries that ask for different OpenMP widths were publishing onto whichever team was already up, and the extra slots wrote off the end of the shorter scratch. Joining a team that has to change width is done by one caller; a second caller waits until that join finishes.
+- A k-nearest search whose box is at least 10^7 bin edges across returns `TooManyCells` instead of an uncertified neighbour list. The fully periodic near-flat copper cell is that case: the tilt-reduced mesh stays inside the bin cap, and the shell does not.
+- A status-returning `lc_*` call made while its thread is being torn down, from a host destructor that runs after the thread-local last-error slot is destroyed, no longer aborts the process. The call returns its status and `lc_last_error` returns `NULL`.
+- Cargo-built Linkcell binaries and libraries can load libomp from its build prefix on macOS when the library uses an `@rpath` install name.
+- Debug builds no longer abort a periodic `pairs_within_csr` that asks for distances, finds no pair, and has twice the cutoff past a box width.
+- Find the macOS OpenMP headers and runtime in the active conda environment when Cargo builds the k-nearest region.
+- K-nearest tests that check the OpenMP team ask for the width they need, hold dynamic adjustment off, and then restore the process value. The expected team is that width capped by `OMP_THREAD_LIMIT`. A team of one is the calling thread and has no named worker, so a check that starts with `OMP_NUM_THREADS=1` still passes.
+- Meson `cargo test` compiles with the unoptimized test profile, so the N-dimensional neighbour checks miss that test's budget on macOS. The Meson run now sets the test profile's opt-level to 3, which keeps debug assertions and does not enable the release profile's link-time optimization. Those checks rank each query once and still query the index at every listed `k`.
+- Meson finds the Linkcell libraries and depfile when Cargo writes them under a target triple or a custom target name.
+- Run Cargo in the Linkcell workspace so Meson finds vendored dependencies offline, and use the target library suffix to select linker flags during cross-compilation.
+- The Python extension compiles `src/error.cpp` into the wheel with `LINKCELL_EH_STATIC`. The GPU sources throw `linkcell::Error`, and the extension is one final image, so the key function lives in `_lib` and the wheel does not need `liblinkcell_eh`.
+- The ThreadSanitizer rebuild no longer lets `rustup which` install a nightly toolchain without `rust-src` and then fail in `-Zbuild-std`. It asks rustup only for an installed nightly, uses it only when its sysroot has `rust-src`, and otherwise falls back to the active toolchain.
+- The Windows one-thread ND probe counts threads this executable created with `CreateThread` and that Toolhelp still lists. Loader and thread-pool threads, which `ntdll` starts without that import, no longer fail `lc_set_threads(1)`. `lc_nd_pairs_within` under one thread still runs on the caller and starts no worker.
+- `cell_for_pbc` and `pairs_within_pbc` bin every open axis from the periodic sublattice. The open row is replaced by a unit normal to the span of the periodic rows, whatever length the caller stored. A near-flat open row no longer collapses the periodic face widths, so a slab of lengths 13, 13, 23.3 Å with angles 86.892, 16.892, 70 degrees and `pbc` TTF returns the minimum-image pairs instead of `TooManyCells`. The same frame with TFT, FTT, and TFF follows the periodic axes that remain. `Error::Degenerate` (`periodic cell is degenerate: a face width is zero or non-finite`) is only a periodic face width that is zero or non-finite. A positive finite width is not rejected by its ratio to the longest edge. The image count (`2 * ceil(cutoff / width) + 1`, product at most 2^24) depends on the cutoff. The mesh edge is clamped to the shortest width, so a face much shorter than the other edges can exceed the bin cap at every cutoff; that refusal is `TooManyCells`, not `Degenerate`. When both caps hold, including a short face no shorter than the cutoff, the search returns the pairs. Those caps, and a checked product of the estimated row count with the row size, run before any buffer is reserved. A reservation that does not fit, or that the allocator refuses, is `TooManyImages` and does not abort. The partner stencil is capped at 2^31 slots, enough for a reach of two bins on every axis of a mesh at the bin cap, and is not stored past that. A gather whose step buffer the allocator refuses is `TooManyImages` and does not abort. A cell of widths 10, 10 and 1.1e-5 at cutoff 10 stays under the image cap and returns `TooManyCells` from the bin cap before any row buffer is reserved. The C and Python pair entries use the same lattice.
+- `knearest`, `knearest_into`, `knearest_into_d2`, `knearest_into_many`, `knearest_csr` and `knearest_brute` return `Error::NonFinite` for a NaN or infinite coordinate (masked or not) or cell origin, as `pairs_within_csr` does, instead of searching with clamped bins and returning wrong neighbours. The check is one pass over the coordinates before any search; a batch is checked whole before its first frame, and the output rows are cleared to `-1` and `NaN`. `lc_knearest`, `lc_knearest_d2`, `lc_knearest_many` and `lc_knearest_csr` return nonzero with `a coordinate is not finite` in `lc_last_error()`, the C++ wrappers throw `linkcell::Error`, and Python `knearest` raises `RuntimeError` for host tensors. A NaN or infinite lattice entry stays `Error::BadBox` (Python `ValueError`).
+- `linkcell::Error` has one typeinfo. Its destructor is the key function, defined in `src/error.cpp` and linked as the shared library `linkcell_eh` (Meson `linkcell_dep`, CMake `linkcell::cpp` / `linkcell::eh`, pkg-config `-llinkcell_eh`). The library stays shared when linkcell is a Meson subproject or `default_library` is static, so a hidden-visibility consumer catches the exception by type. On Windows the class is `dllexport` in that library and `dllimport` in consumers. `eh_shared=false` and `LINKCELL_EH_STATIC=ON` link the object into each final image instead; that copy is unique only inside one final link.
+- `scripts/prove-published-install.sh` pins `RECIPE_COMMIT` to the `0.6.0` staged-recipes commit (`922ae148`).
+
+
 #skip_lint_end
 
 ## [0.6.0] - 2026-11-24
