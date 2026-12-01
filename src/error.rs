@@ -57,19 +57,27 @@ pub enum Error {
     Degenerate,
     /// An axis is not periodic and `libvesin.so` is not loaded.
     Partial,
-    /// The device is not the CPU and `libvesin.so` is not loaded.
+    /// The device is not the CPU and `libvesin.so` is not loaded, or
+    /// every axis is periodic and the kind is other than 0, 1, or 2
+    /// even when `libvesin` is loaded.
     Device,
     /// A point has more neighbours than the requested pad.
     Padded,
     /// A coordinate is not finite.
     NonFinite,
-    /// The part count is zero, or the balance bound is below one.
+    /// The part count is zero, or the balance bound is not usable
+    /// (not finite, below one, or does not scale into `u64`).
     BadPartition,
     /// The cell graph is not a square CSR of that grid.
     BadGraph,
-    /// A device curve split was requested and no device is loaded.
+    /// A device curve split was requested and no device is loaded, the
+    /// device call failed, or the method is not a curve.
+    /// [`crate::partition_graph`] returns this whenever a device is
+    /// requested, including when a device is loaded and the method is a
+    /// curve.
     NoDevice,
-    /// The device curve split disagreed with the host weights.
+    /// The device curve split disagreed with the host weights, or a
+    /// domain id is greater than or equal to the part count.
     DeviceMismatch,
     /// Scotch support was not compiled in.
     ScotchDisabled,

@@ -164,6 +164,8 @@ impl NeighborCalc {
     ///
     /// `periodic` is three axis flags. A false flag returns
     /// [`Error::Partial`] from this function; the C entry tries vesin.
+    /// A finite negative `skin` selects `0.1 * cutoff` before the list
+    /// is built. `skin == 0` uses [`crate::pairs_within_columns`].
     pub fn compute(
         &mut self,
         xyz: &[[f64; 3]],
@@ -476,11 +478,27 @@ fn load_foreign_vesin() -> Option<VesinFn> {
 /// that links both this crate and vesin keeps vesin's symbol. A drop-in
 /// object that calls this function is `include/vesin_alias.c`.
 ///
+/// Returns 0 on success (`*error_message` is set to null). If
+/// `error_message` is null, returns 1 immediately without writing it.
+/// A null `points`, `box_`, `periodic`, or `neighbors` writes
+/// `error_message` and returns 1.
+///
+/// Kind `0` is taken as the CPU (`VESIN_CPU` is 1). `VESIN_CUDA` is 2.
+/// A CUDA kind, or any open axis, is forwarded to `libvesin` when that
+/// library is loaded. With no `libvesin`, CUDA returns [`Error::Device`]
+/// even when an axis is open, and a non-CUDA kind with an open axis
+/// returns [`Error::Partial`]. When every axis is periodic, a kind other
+/// than 0, 1, or 2 returns [`Error::Device`] even when `libvesin` is
+/// loaded. Kinds 0 and 1 then run here. A singular box or a length that
+/// is not strictly positive is [`Error::BadBox`], and
+/// [`NeighborCalc::compute`] returns its own error. A forwarded call
+/// returns the status from `libvesin`.
+///
 /// # Safety
 ///
 /// `points` is `n_points` coordinate triples. `box_` is three lattice
 /// rows. `periodic` is three booleans. `neighbors` is a zero-initialised
-/// or previously returned list. `error_message` is writable.
+/// or previously returned list. `error_message`, if non-null, is writable.
 #[no_mangle]
 pub unsafe extern "C" fn lc_vesin_neighbors(
     points: *const [f64; 3],

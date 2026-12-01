@@ -120,6 +120,16 @@ impl<'a> PbcQuery<'a> {
 /// other bins. A reach past 16 bins can widen it when a frame spans more
 /// bins on y or z than it covers.
 ///
+/// Returns [`Error::BadCutoff`] when `cutoff` is not finite and strictly
+/// positive, [`Error::Empty`] when `xyz` is empty, [`Error::NonFinite`]
+/// when a coordinate is not finite, and [`Error::Overflow`] when the
+/// floor of a coordinate divided by the bin edge does not fit in `i32`.
+/// A NaN quotient is [`Error::NonFinite`]. Any other non-finite quotient
+/// is [`Error::Overflow`]. The call returns [`Error::TooManyCells`] when
+/// an occupied axis span is not a positive `i32` or the mesh holds more
+/// than 2^24 cells, and [`Error::TooManyImages`] when the stencil reach
+/// `ceil(cutoff / edge)` is not finite or is above `i32::MAX - 2`.
+///
 /// ```
 /// use linkcell::pairs_open;
 ///
@@ -149,6 +159,21 @@ pub fn pairs_open(
 /// is open. A fully periodic cell whose face width is zero or
 /// non-finite returns [`Error::Degenerate`]. A positive finite width
 /// uses the cutoff-aware image and bin caps.
+///
+/// Returns [`Error::BadCutoff`] when `cutoff` is not finite and strictly
+/// positive, [`Error::Empty`] when `xyz` is empty, [`Error::MaskLen`]
+/// when `mask` has the wrong length, and [`Error::NonFinite`] when a
+/// coordinate or a located position is not finite. A fully periodic cell
+/// returns the errors of [`crate::pairs_within`]. An open or mixed cell
+/// returns [`Error::Overflow`] when the floor of an unwrapped fractional
+/// coordinate, or of a Cartesian coordinate divided by the bin edge, does
+/// not fit in `i32`. A NaN in that floor is [`Error::NonFinite`]; any
+/// other non-finite value is [`Error::Overflow`]. The same
+/// [`Error::Overflow`] is returned when `shift + image_i - image_j`
+/// (or its negation on a full list) does not fit in `i32`.
+/// [`Error::TooManyImages`] is also
+/// a stencil reach `ceil(cutoff / edge)` that is not finite or above
+/// `i32::MAX - 2`.
 pub fn pairs_within_pbc(
     xyz: &[[f64; 3]],
     cell: &Cell,
@@ -421,8 +446,11 @@ fn bin_edge(hint: Option<f64>, cutoff: f64) -> f64 {
 }
 
 fn floor_i32(value: f64) -> Result<i32, Error> {
-    if !value.is_finite() {
+    if value.is_nan() {
         return Err(Error::NonFinite);
+    }
+    if !value.is_finite() {
+        return Err(Error::Overflow);
     }
     let floored = value.floor();
     if floored < i32::MIN as f64 || floored > i32::MAX as f64 {

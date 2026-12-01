@@ -2513,8 +2513,10 @@ pub unsafe extern "C" fn lc_pairs_open(
 ///
 /// `xyz` is readable for `n * 3` doubles. `simbox`, if any axis is
 /// periodic, points at one `lc_cell`. `pbc`, if non-null, is three
-/// ints. `mask`, if non-null, is `n` ints. `out_count` is writable.
-/// On a fill, `out` is writable for `cap` rows.
+/// ints. `mask`, if non-null, is readable for `n` ints (caller
+/// precondition: C passes no mask length, and passing a shorter buffer
+/// is undefined behaviour). `out_count` is writable. On a fill, `out`
+/// is writable for `cap` rows.
 #[no_mangle]
 pub unsafe extern "C" fn lc_pairs_within_pbc(
     xyz: *const f64,
@@ -3334,11 +3336,16 @@ pub unsafe extern "C" fn lc_cell_graph(
 ///
 /// `method` is 0 Morton, 1 Hilbert, 2 recursive coordinate bisection,
 /// 3 Hilbert plus Fiduccia-Mattheyses, 4 bisection plus that pass,
-/// 5 Scotch, 6 multilevel, 7 PT-Scotch. `balance <= 0` selects
-/// `1 + parts * w_max / total`, where `w_max` is the heaviest cell
-/// weight and `total` is the sum of the cell weights. `device` nonzero runs the
-/// curve split on the CUDA device and returns nonzero when that device
-/// is absent. A null `out_domain` queries `*out_ncell`.
+/// 5 Scotch, 6 multilevel, 7 PT-Scotch. `balance <= 0` (including
+/// `-INFINITY`) selects `1 + parts * w_max / total`, where `w_max` is
+/// the heaviest cell weight and `total` is the sum of the cell weights.
+/// `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past
+/// `UINT64_MAX` fails. `device` nonzero runs the
+/// curve split on the CUDA device and returns nonzero when no device is
+/// loaded, the device call failed, the method is not a curve, the split
+/// disagrees with the host weights, or a domain id is greater than or
+/// equal to `parts`. A null `out_domain` queries
+/// `*out_ncell`.
 ///
 /// # Safety
 ///
@@ -3406,6 +3413,11 @@ pub unsafe extern "C" fn lc_partition(
 }
 
 /// Bin radii for `cutoff * depth`. `out_width` receives three counts.
+///
+/// Nonzero when `bin_width` or `out_width` is null, `cutoff` is not
+/// finite or is negative, `cutoff * depth` is not finite, or a
+/// positive length divided by a positive width is not finite or its
+/// ceiling does not fit in `uint32_t`.
 ///
 /// # Safety
 ///

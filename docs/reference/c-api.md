@@ -594,7 +594,9 @@ void lc_vesin_free(struct lc_vesin_list *neighbors);
 ```
 
 The caller zero-initializes the output list before its first call and
-may pass it back to reuse its buffers. A zero return is success. On
+may pass it back to reuse its buffers. A zero return is success (and
+sets `*error_message` to `NULL`). If `error_message` itself is `NULL`,
+the call returns `1` immediately without writing it. Otherwise, on
 failure, `error_message` receives a borrowed string. The output pointers
 remain owned by the list and are valid until its next call or
 `lc_vesin_free`. `lc_vesin_free` accepts a null pointer, releases a list
@@ -777,7 +779,8 @@ The grid keeps no pointer of the caller.
 `knearest` returns an owning packed `Neighbours` (`n * k` ints).
 `knearest_into` writes a caller buffer and requires `out_len == n * k`.
 Neither returns `std::vector<std::vector<int>>`.
-Failure throws `linkcell::Error`.
+Failure throws `linkcell::Error`, and `Neighbours::neighbour` and
+`Neighbours::dist2` throw `std::out_of_range` when `i >= n()` or `j >= k()`.
 Requires C++17.
 
 `ShiftedPair` has the layout of `lc_pair`.
@@ -792,8 +795,9 @@ When that is short it resizes `out` and copies the kept rows, so a reused `PairC
 Edge weights are pair counts from `lc_pairs_within` with `half` set.
 `lc_partition` writes one domain id per cell.
 `method` is 0 Morton, 1 Hilbert, 2 recursive coordinate bisection (RCB), 3 Hilbert plus Fiduccia-Mattheyses, 4 bisection plus that pass, 5 Scotch, 6 multilevel, 7 parallel Scotch.
-`balance <= 0` selects `1 + parts * w_max / total`, where `w_max` is the heaviest cell weight and `total` is the sum of the cell weights.
+`balance <= 0` (including `-INFINITY`) selects `1 + parts * w_max / total`, where `w_max` is the heaviest cell weight and `total` is the sum of the cell weights; `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past `UINT64_MAX` fails.
 That is the tightest bound a cell-aligned cut can promise, and it is the ratio the d-SEAMS domain driver derives per frame.
+`device` nonzero runs the curve split on the CUDA device and returns nonzero when no device is loaded, the device call failed, the method is not a curve, the split disagrees with the host weights, or a domain id is greater than or equal to the part count.
 `lc_halo_width` writes three bin radii for `cutoff * depth`.
 `lc_halo` writes the ghost cell ids.
 
@@ -899,17 +903,17 @@ A null function removes the hook, and the device partition then reports that no 
 | `Overflow` | A size, index, graph weight, open-cell coordinate, or periodic image offset does not fit its representation (`n * k overflows`) |
 | `NdProduct` | `n * d` does not fit in `usize` (`n * d overflows`) |
 | `DistanceOverflow` | An N-dimensional distance overflowed binary64 (`distance overflowed`) |
-| `BadPartition` | The part count is zero, or the balance bound is below 1 |
+| `BadPartition` | The part count is zero, or the balance bound is not usable |
 | `BadGraph` | The cell graph must be a square compressed sparse row (CSR) of that grid |
-| `NoDevice` | A device curve split was requested and no device is loaded |
+| `NoDevice` | A device curve split was requested and no device is loaded, the device call failed, or the method is not a curve. `partition_graph` returns this whenever a device is requested, including when a device is loaded and the method is a curve |
 | `ScotchDisabled` | Scotch support was not compiled in |
 | `TooManyImages` | The periodic image count exceeds 2^24 |
 | `Degenerate` | A periodic face width is zero or non-finite (`periodic cell is degenerate: a face width is zero or non-finite`). A positive finite width is cutoff-aware and uses the image and bin caps. An open axis is replaced before this test |
 | `Partial` | An axis is not periodic and `libvesin.so` is not loaded |
-| `Device` | The device is not the CPU and `libvesin.so` is not loaded |
+| `Device` | The device is not the CPU and `libvesin.so` is not loaded. A kind other than 0, 1, or 2 with every axis periodic is this error even when `libvesin` is loaded |
 | `Padded` | A point has more neighbours than the requested pad |
 | `NonFinite` | A coordinate is not finite. `knearest`, `knearest_into`, `knearest_into_d2`, `knearest_into_many`, `knearest_csr`, `knearest_brute` (and through them `lc_knearest`, `lc_knearest_d2`, `lc_knearest_many`, `lc_knearest_csr`), `pairs_within_pbc`, `pairs_within_csr`, `pairs_open`, and the partition entry points return this variant. The k-nearest entries also return it for a non-finite cell origin |
-| `DeviceMismatch` | The device curve split disagreed with the host weights |
+| `DeviceMismatch` | The device curve split disagreed with the host weights, or a domain id is greater than or equal to the part count |
 | `ScotchFailed` | The Scotch library rejected the graph |
 | `BadDimensions` | N-dimensional row-major shape is inconsistent |
 | `BadPeriod` | N-dimensional period value is not finite and strictly positive |
@@ -928,6 +932,16 @@ A non-finite lattice vector is `BadBox` from the `Cell` constructor, before any 
 `TooManyImages`, `TooManyCells`, and `Degenerate`. Its `Overflow` cases include a
 point count above `u32::MAX` and a relative periodic image offset that
 does not fit the stored shift.
+`pairs_within_pbc` and `pairs_open` also return `NonFinite` for a non-finite coordinate.
+On an open or mixed cell their `Overflow` is a bin floor, a relative image, or
+`shift + image_i - image_j` (and its negation on a full list) that does not fit in `i32`.
+`TooManyImages` on an open or mixed cell is also a stencil reach `ceil(cutoff / edge)`
+that is not finite or above `i32::MAX - 2`.
+`TooManyCells` on an open or mixed cell, including `pairs_open`, is an occupied
+axis span that is not a positive `i32`, or a mesh of more than 2^24 cells.
+`halo_width` returns `BadCutoff` when `cutoff` is not finite or is negative, or when
+`cutoff * depth` is not finite, and `Overflow` when a positive length over a positive
+width is not finite or its ceiling does not fit in `u32`.
 Positions and cell vectors share one length unit.
 `dist2` is that unit squared.
 `cutoff` and `cell_hint` are lengths in that unit.

@@ -205,27 +205,26 @@ impl CellGrid {
 /// Cell count and arc count both equal the base counts times `copies`.
 /// Each copy keeps the base neighbourhood, so the work per copy stays
 /// the base cell count and the base arc count.
+///
+/// Returns [`Error::BadGraph`] when `copies == 0`, a grid axis is not
+/// strictly positive, `nx * ny * nz` does not equal the weight length or
+/// overflows, `offsets` is not `ncell + 1` long, `offsets[0]` is nonzero,
+/// `offsets` is not monotonic, `neighbor` or `edge_weight` length does
+/// not equal `offsets[ncell]`, a neighbour index is outside the base
+/// cells, `copies` does not fit in `i32`, `nx * copies` or
+/// `ncell * copies` overflows, or the copied arc count does not fit in
+/// `u32`.
 pub fn replicate_graph(graph: &CellGraph, copies: usize) -> Result<CellGraph, Error> {
     if copies == 0 {
         return Err(Error::BadGraph);
     }
+    let n = check_graph(graph)?;
     if copies == 1 {
         return Ok(graph.clone());
     }
     let nx = graph.grid.nx;
     let ny = graph.grid.ny;
     let nz = graph.grid.nz;
-    if nx <= 0 || ny <= 0 || nz <= 0 {
-        return Err(Error::BadGraph);
-    }
-    let n = graph.grid.ncell();
-    let expect = (nx as usize)
-        .checked_mul(ny as usize)
-        .and_then(|v| v.checked_mul(nz as usize))
-        .ok_or(Error::BadGraph)?;
-    if expect != n || graph.offsets.len() != n + 1 {
-        return Err(Error::BadGraph);
-    }
     let copies_i = i32::try_from(copies).map_err(|_| Error::BadGraph)?;
     let big_nx = nx.checked_mul(copies_i).ok_or(Error::BadGraph)?;
     let big_n = n.checked_mul(copies).ok_or(Error::BadGraph)?;
@@ -322,6 +321,11 @@ pub struct PartScore {
 /// Axis `i` gets the smallest integer `r` with `r * bin_width[i]` at
 /// least that length. `depth` is the number of cutoff shells the
 /// caller must cover. Zero cutoff or zero depth is a zero radius.
+///
+/// Returns [`Error::BadCutoff`] when `cutoff` is not finite or is
+/// negative, or when `cutoff * depth` is not finite, and
+/// [`Error::Overflow`] when a positive length divided by a positive
+/// width is not finite or its ceiling does not fit in `u32`.
 pub fn halo_width(cutoff: f64, depth: u32, bin_width: [f64; 3]) -> Result<[u32; 3], Error> {
     if !cutoff.is_finite() || cutoff < 0.0 {
         return Err(Error::BadCutoff);
@@ -535,8 +539,10 @@ pub fn partition_graph(graph: &CellGraph, request: PartRequest) -> Result<Vec<u3
 /// Curve split on the device, including the copies both ways.
 ///
 /// The result is the prefix assignment, with no refinement pass.
-/// [`Error::NoDevice`] means the driver is absent. A mismatch with the
-/// host histogram is [`Error::DeviceMismatch`].
+/// [`Error::NoDevice`] means the driver is absent or the device call
+/// failed, and is also returned when `method` is not Morton or Hilbert
+/// (with or without refinement). A host-weight mismatch, or a domain id
+/// greater than or equal to `parts`, is [`Error::DeviceMismatch`].
 pub fn curve_split_device(
     xyz: &[[f64; 3]],
     sim: &Cell,
@@ -3162,6 +3168,19 @@ fn halo_fraction(
     Ok(best)
 }
 
+fn scaled_balance(scaled: f64, den: u64) -> Result<(u64, u64), Error> {
+    // 2^64 does not fit in `u64`. `u64::MAX as f64` is 2^64, and
+    // `as u64` saturates at 2^64 and above, so the bound is `>= 2^64`.
+    if !scaled.is_finite() || scaled >= (1u64 << 63) as f64 * 2.0 {
+        return Err(Error::BadPartition);
+    }
+    let num = scaled.round() as u64;
+    if num < den {
+        return Err(Error::BadPartition);
+    }
+    Ok((num, den))
+}
+
 fn balance_ratio(balance: Option<f64>, weight: &[u64], parts: u32) -> Result<(u64, u64), Error> {
     match balance {
         None => Ok(derived_balance(weight, parts)),
@@ -3172,14 +3191,7 @@ fn balance_ratio(balance: Option<f64>, weight: &[u64], parts: u32) -> Result<(u6
             // Decimal resolution of a caller-supplied bound.
             let den = 1_000_000u64;
             let scaled = value * den as f64;
-            if !scaled.is_finite() || scaled > u64::MAX as f64 {
-                return Err(Error::BadPartition);
-            }
-            let num = scaled.round() as u64;
-            if num < den {
-                return Err(Error::BadPartition);
-            }
-            Ok((num, den))
+            scaled_balance(scaled, den)
         }
     }
 }
@@ -3204,15 +3216,14 @@ fn bins_needed(length: f64, width: f64) -> Result<u32, Error> {
         return Err(Error::Overflow);
     }
     let ceil = q.ceil();
-    if !ceil.is_finite() || ceil > u32::MAX as f64 {
+    // 2^32 does not fit in `u32`. `u32::MAX as f64` is 2^32 - 1, and
+    // `as u32` saturates at 2^32 and above, so the bound is `>= 2^32`.
+    if !ceil.is_finite() || ceil >= (1u64 << 32) as f64 {
         return Err(Error::Overflow);
     }
     let mut n = ceil as u32;
     while (n as f64) * width < length {
-        n = n.saturating_add(1);
-        if n == u32::MAX {
-            break;
-        }
+        n = n.checked_add(1).ok_or(Error::Overflow)?;
     }
     Ok(n)
 }
@@ -3604,6 +3615,33 @@ mod tests {
         assert_eq!(tiled.neighbor.len(), graph.neighbor.len() * copies);
         assert_eq!(tiled.grid.ncell() / copies, graph.grid.ncell());
         assert_eq!(tiled.neighbor.len() / copies, graph.neighbor.len());
+    }
+
+    #[test]
+    fn balance_scale_boundary_is_two_to_the_64() {
+        let two64 = (1u64 << 63) as f64 * 2.0;
+        assert_eq!(u64::MAX as f64, two64);
+        let below = f64::from_bits(two64.to_bits() - 1);
+        assert_eq!(below.to_bits() + 1, two64.to_bits());
+        assert!(below < two64);
+        let den = 1_000_000u64;
+        let (num, got_den) = scaled_balance(below, den).unwrap();
+        assert_eq!(got_den, den);
+        assert_eq!(num, below.round() as u64);
+        assert_eq!(num as f64, below);
+        assert_eq!(scaled_balance(two64, den), Err(Error::BadPartition));
+
+        let at = two64 / den as f64;
+        assert_eq!(at * den as f64, two64);
+        assert_eq!(balance_ratio(Some(at), &[1], 2), Err(Error::BadPartition));
+        let under = f64::from_bits(at.to_bits() - 1);
+        let scaled = under * den as f64;
+        assert!(scaled < two64);
+        assert!(scaled.is_finite());
+        let (num, got_den) = balance_ratio(Some(under), &[1], 2).unwrap();
+        assert_eq!(got_den, den);
+        assert_eq!(num, scaled.round() as u64);
+        assert_eq!(num as f64, scaled);
     }
 
     #[test]

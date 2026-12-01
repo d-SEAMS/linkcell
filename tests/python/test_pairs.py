@@ -375,3 +375,31 @@ def test_wide_partner_stencils_match_brute_force():
     # both hold, and the reach box is about 7e7 slots.
     xyz = np.array([[0.002, 0.003, 1.0], [0.005, 0.007, 1.05]], dtype=np.float64)
     _assert_pairs(xyz, np.array([0.01, 0.01, 10.0]), 0.2)
+
+
+def test_pairs_error_paths():
+    pts = np.ascontiguousarray([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    eye = np.eye(3, dtype=np.float64)
+    singular = np.ascontiguousarray(
+        [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64
+    )
+    span_pts = np.ascontiguousarray(
+        [[0.0, 0.0, 0.0], [float(2**31 - 1), 0.0, 0.0]], dtype=np.float64
+    )
+
+    nl = linkcell.NeighborList(0.5, True)
+    with pytest.raises(RuntimeError):
+        nl.compute(span_pts, eye)
+
+    with pytest.raises(RuntimeError):
+        linkcell.pairs_open(pts, float("nan"))
+
+    with pytest.raises(ValueError):
+        linkcell.pairs_within_pbc(pts, singular, True, 0.5)
+
+    with pytest.raises(RuntimeError):
+        linkcell.pairs_within_pbc(pts, eye, [True, False, False], 1e12, cell_hint=1.0)
+
+    with pytest.raises(RuntimeError):
+        linkcell.pairs_within_pbc(pts, eye, False, 1e12, cell_hint=1.0)
+

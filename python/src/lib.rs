@@ -581,7 +581,8 @@ fn cell_grid_py<'py>(
     ))
 }
 
-/// Periodic adjacency. Edge weights are pair counts from `pairs_within`.
+/// Periodic adjacency. Edge weights are pair counts from Rust's
+/// `linkcell::pairs_within` (not the `int32` column entry point).
 ///
 /// Returns `(nxyz, bin_width, weight, offsets, neighbor, edge_weight)`.
 #[pyfunction]
@@ -632,8 +633,17 @@ fn cell_graph_py<'py>(
 /// `rcb-fm`, `multi`, or `scotch`. `balance` of `None` selects
 /// `1 + parts * w_max / total`, where `w_max` is the heaviest cell
 /// weight and `total` is the sum of the cell weights.
-/// `device` runs the curve split on CUDA and raises when that device
-/// is absent.
+/// `lc_partition` selects that ratio when `balance <= 0`, including
+/// `-INFINITY`.
+/// `device` runs the curve split on CUDA and raises `RuntimeError` when
+/// no device is loaded, the device call failed, or the method is not a
+/// curve. `partition_graph` returns `NoDevice` whenever a device is
+/// requested, including when a device is loaded and the method is a
+/// curve. The device split also raises `RuntimeError` when it disagrees
+/// with the host weights or returns a domain id greater than or equal
+/// to the part count. A singular cell raises `ValueError`.
+/// `parts == 0`, and a `balance` that is not finite, is below 1, does
+/// not scale into a `u64`, or rounds below 1, raise `RuntimeError`.
 #[pyfunction]
 #[pyo3(
     name = "partition",
@@ -675,6 +685,10 @@ fn partition_py<'py>(
 }
 
 /// Three bin radii for `cutoff * depth`.
+/// `bin_width` must have length 3 (`ValueError` otherwise). A cutoff
+/// that is not finite or is negative, a non-finite `cutoff * depth`,
+/// and a positive length over a positive width whose ratio is not
+/// finite or whose ceiling does not fit in `uint32` raise `RuntimeError`.
 #[pyfunction]
 #[pyo3(name = "halo_width")]
 fn halo_width_py(cutoff: f64, depth: u32, bin_width: Vec<f64>) -> PyResult<(u32, u32, u32)> {
