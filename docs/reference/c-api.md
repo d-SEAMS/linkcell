@@ -909,8 +909,8 @@ A null function removes the hook, and the device partition then reports that no 
 | `ScotchDisabled` | Scotch support was not compiled in |
 | `TooManyImages` | The periodic image count exceeds 2^24 |
 | `Degenerate` | A periodic face width is zero or non-finite (`periodic cell is degenerate: a face width is zero or non-finite`). A positive finite width is cutoff-aware and uses the image and bin caps. An open axis is replaced before this test |
-| `Partial` | An axis is not periodic and `libvesin.so` is not loaded |
-| `Device` | The device is not the CPU and `libvesin.so` is not loaded. A kind other than 0, 1, or 2 with every axis periodic is this error even when `libvesin` is loaded |
+| `Partial` | A non-CUDA kind with an open axis and no `libvesin` loaded. Kind 2 is CUDA. With no `libvesin`, `lc_vesin_neighbors` returns this for any other kind when an axis is open, and returns `Device` for CUDA even then. `NeighborCalc::compute` returns this whenever an axis is open |
+| `Device` | CUDA (kind 2) with no `libvesin` loaded, even when an axis is open. When every axis is periodic, a kind other than 0, 1, or 2 returns this even when `libvesin` is loaded |
 | `Padded` | A point has more neighbours than the requested pad |
 | `NonFinite` | A coordinate is not finite. `knearest`, `knearest_into`, `knearest_into_d2`, `knearest_into_many`, `knearest_csr`, `knearest_brute` (and through them `lc_knearest`, `lc_knearest_d2`, `lc_knearest_many`, `lc_knearest_csr`), `pairs_within_pbc`, `pairs_within_csr`, `pairs_open`, and the partition entry points return this variant. The k-nearest entries also return it for a non-finite cell origin |
 | `DeviceMismatch` | The device curve split disagreed with the host weights, or a domain id is greater than or equal to the part count |
@@ -942,6 +942,7 @@ axis span that is not a positive `i32`, or a mesh of more than 2^24 cells.
 `halo_width` returns `BadCutoff` when `cutoff` is not finite or is negative, or when
 `cutoff * depth` is not finite, and `Overflow` when a positive length over a positive
 width is not finite or its ceiling does not fit in `u32`.
+`replicate_graph` returns `Overflow` when a replicated neighbour index does not fit in `u32`.
 Positions and cell vectors share one length unit.
 `dist2` is that unit squared.
 `cutoff` and `cell_hint` are lengths in that unit.

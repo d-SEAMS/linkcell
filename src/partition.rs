@@ -200,6 +200,16 @@ impl CellGrid {
     }
 }
 
+/// Image of base cell `nbr` in copy `copy` of a grid tiled along x.
+fn replicated_cell(nbr: usize, copy: usize, nx: usize, ny: usize, big_nx: usize) -> usize {
+    let plane = nx * ny;
+    let niz = nbr / plane;
+    let nrem = nbr % plane;
+    let niy = nrem / nx;
+    let nix = nrem % nx;
+    ((niz * ny) + niy) * big_nx + copy * nx + nix
+}
+
 /// Place `copies` disjoint copies of `graph` side by side along x.
 ///
 /// Cell count and arc count both equal the base counts times `copies`.
@@ -213,7 +223,8 @@ impl CellGrid {
 /// not equal `offsets[ncell]`, a neighbour index is outside the base
 /// cells, `copies` does not fit in `i32`, `nx * copies` or
 /// `ncell * copies` overflows, or the copied arc count does not fit in
-/// `u32`.
+/// `u32`. Returns [`Error::Overflow`] when a replicated neighbour index
+/// does not fit in `u32`.
 pub fn replicate_graph(graph: &CellGraph, copies: usize) -> Result<CellGraph, Error> {
     if copies == 0 {
         return Err(Error::BadGraph);
@@ -231,6 +242,14 @@ pub fn replicate_graph(graph: &CellGraph, copies: usize) -> Result<CellGraph, Er
     let nx_u = nx as usize;
     let ny_u = ny as usize;
     let big_nx_u = big_nx as usize;
+    // The tiled index grows with the copy, so the last copy holds the
+    // largest image of every base neighbour. Reject one that does not
+    // fit in `u32` before the tiled buffers are allocated.
+    let last = copies - 1;
+    for &nbr in &graph.neighbor {
+        let mapped = replicated_cell(nbr as usize, last, nx_u, ny_u, big_nx_u);
+        u32::try_from(mapped).map_err(|_| Error::Overflow)?;
+    }
     let mut weight = vec![0u64; big_n];
     for copy in 0..copies {
         for iz in 0..nz as usize {
@@ -262,13 +281,8 @@ pub fn replicate_graph(graph: &CellGraph, copies: usize) -> Result<CellGraph, Er
             if nbr >= n {
                 return Err(Error::BadGraph);
             }
-            let nplane = nx_u * ny_u;
-            let niz = nbr / nplane;
-            let nrem = nbr % nplane;
-            let niy = nrem / nx_u;
-            let nix = nrem % nx_u;
-            let mapped = ((niz * ny_u) + niy) * big_nx_u + copy * nx_u + nix;
-            neighbor.push(mapped as u32);
+            let mapped = replicated_cell(nbr, copy, nx_u, ny_u, big_nx_u);
+            neighbor.push(u32::try_from(mapped).map_err(|_| Error::Overflow)?);
             edge_weight.push(graph.edge_weight[edge]);
         }
         offsets[dst + 1] = u32::try_from(neighbor.len()).map_err(|_| Error::BadGraph)?;
