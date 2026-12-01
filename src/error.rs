@@ -63,12 +63,18 @@ pub enum Error {
     /// [`crate::NeighborCalc::compute`] returns this whenever an axis
     /// is open.
     Partial,
-    /// CUDA with no `libvesin`, or an all-periodic kind outside 0, 1, and 2.
+    /// CUDA with no `libvesin` loaded.
     ///
-    /// With no `libvesin`, kind `2` returns this even when an axis is
-    /// open. When every axis is periodic, a kind other than 0, 1, or 2
-    /// returns this even when `libvesin` is loaded.
+    /// Kind `2` is CUDA. With no `libvesin`, `lc_vesin_neighbors`
+    /// returns this for kind `2` even when an axis is open.
     Device,
+    /// An all-periodic device kind other than 0, 1, or 2.
+    ///
+    /// When every axis is periodic, `lc_vesin_neighbors` returns this
+    /// for that kind whether or not `libvesin` is loaded. Kinds 0 and 1
+    /// run on the CPU. Kind 2 is forwarded when `libvesin` is loaded,
+    /// and is [`Error::Device`] when it is not.
+    UnknownDevice,
     /// A point has more neighbours than the requested pad.
     Padded,
     /// A coordinate is not finite.
@@ -128,6 +134,7 @@ impl fmt::Display for Error {
                 "partial periodicity needs libvesin.so on the loader path"
             ),
             Error::Device => write!(f, "this device needs libvesin.so on the loader path"),
+            Error::UnknownDevice => write!(f, "unknown or unsupported all-periodic device kind"),
             Error::Padded => write!(f, "a point has more neighbours than padded_to"),
             Error::NonFinite => write!(f, "a coordinate is not finite"),
             Error::BadPartition => {
@@ -163,5 +170,22 @@ impl From<minimage::Error> for Error {
                 Error::TooManyImages
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn device_display_names_each_cause() {
+        assert_eq!(
+            Error::Device.to_string(),
+            "this device needs libvesin.so on the loader path"
+        );
+        assert_eq!(
+            Error::UnknownDevice.to_string(),
+            "unknown or unsupported all-periodic device kind"
+        );
     }
 }
