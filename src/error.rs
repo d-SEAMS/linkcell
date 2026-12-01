@@ -55,11 +55,19 @@ pub enum Error {
     /// [`crate::cell_for_pbc`] replaces that row with a normal of the
     /// periodic rows and does not trip this error.
     Degenerate,
-    /// An axis is not periodic and `libvesin.so` is not loaded.
+    /// A non-CUDA kind with an open axis and no `libvesin` loaded.
+    ///
+    /// Kind `2` is CUDA. With no `libvesin`, `lc_vesin_neighbors`
+    /// returns this for any other kind when an axis is open, and
+    /// returns [`Error::Device`] for CUDA even then.
+    /// [`crate::NeighborCalc::compute`] returns this whenever an axis
+    /// is open.
     Partial,
-    /// The device is not the CPU and `libvesin.so` is not loaded, or
-    /// every axis is periodic and the kind is other than 0, 1, or 2
-    /// even when `libvesin` is loaded.
+    /// CUDA with no `libvesin`, or an all-periodic kind outside 0, 1, and 2.
+    ///
+    /// With no `libvesin`, kind `2` returns this even when an axis is
+    /// open. When every axis is periodic, a kind other than 0, 1, or 2
+    /// returns this even when `libvesin` is loaded.
     Device,
     /// A point has more neighbours than the requested pad.
     Padded,
