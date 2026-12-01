@@ -2093,6 +2093,57 @@ unsafe extern "C" fn row_point(
     unsafe { row_rows(grid, i, i + 1, half, visit, user) }
 }
 
+/// Visit point `i` as [`lc_row_ops`].`point` does, at a finite positive
+/// radius up to the grid's cutoff. This reuses the grid, including its
+/// boundary convention and lattice shifts. An invalid radius returns
+/// `LC_STATUS_BAD_CUTOFF`.
+///
+/// # Safety
+/// `grid` is null or a live row grid. The callback and its `user`
+/// pointer are valid for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn lc_row_point_within(
+    grid: *const lc_row_grid,
+    i: u64,
+    radius: f64,
+    half: i32,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
+    let handle = match unsafe { row_ref(grid) } {
+        Ok(handle) => handle,
+        Err(code) => return code,
+    };
+    if i >= handle.grid.points() as u64 {
+        return row_fail(Error::IndexOutOfRange);
+    }
+    let Some(visit) = visit else {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    };
+    no_unwind(|| {
+        let _reading = Reading::new(handle);
+        match handle
+            .grid
+            .try_for_point_within(i as usize, radius, half != 0, |row| {
+                if unsafe { visit(user, &row_entry(row)) } == 0 {
+                    std::ops::ControlFlow::Continue(())
+                } else {
+                    std::ops::ControlFlow::Break(())
+                }
+            }) {
+            Ok(stop) => {
+                clear_error();
+                if stop.is_break() {
+                    LC_STATUS_STOPPED
+                } else {
+                    LC_STATUS_OK
+                }
+            }
+            Err(err) => row_fail(err),
+        }
+    })
+}
+
 /// `cursor` of [`lc_row_ops`].
 unsafe extern "C" fn row_cursor(
     grid: *const lc_row_grid,

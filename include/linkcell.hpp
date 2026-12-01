@@ -870,6 +870,19 @@ public:
                   state.thrown);
   }
 
+  /// Visit point `i` at a radius up to this grid's cutoff. The boundary
+  /// convention, image shifts, and stop semantics are those of `for_point`.
+  template <typename F>
+  bool for_point_within(std::size_t i, double radius, bool half,
+                        F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
+    Visit<F> state{visit, nullptr};
+    return finish(lc_row_point_within(grid, i, radius, half ? 1 : 0,
+                                         &RowGrid::trampoline<F>, &state),
+                  state.thrown);
+  }
+
   /// A cursor at the first entry of the row of point `begin`, for the
   /// half list when `half` is set.
   [[nodiscard]] RowCursor cursor(std::size_t begin, bool half) const {

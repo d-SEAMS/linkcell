@@ -1934,3 +1934,38 @@ mod c_abi {
         assert_eq!(EXIT_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
+
+#[test]
+fn row_grid_reads_a_smaller_cutoff_without_rebinning() {
+    for h in [ortho(5.0, 6.0, 7.0), tilted(5.0, [0.35, -0.28, 0.19])] {
+        let cell = cell_of(h);
+        let xyz = points(h, 37, -2.0, 2.5, 198721);
+        for closed in [false, true] {
+            let query = query_of([true; 3], 9.0, None, Some(1.25), closed, false);
+            let grid = RowGrid::build(&xyz, &cell, &query).unwrap();
+            let mut selected = Vec::new();
+            for (i, radius) in [(0, 1.3), (7, 5.7), (12, 7.2), (36, 9.0)] {
+                selected.clear();
+                grid.for_point_within(i, radius, false, |row| selected.push(entry_key(row)))
+                    .unwrap();
+                let mut expected = Vec::new();
+                grid.for_point(i, false, |row| {
+                    if row.dist2 < radius * radius || (closed && row.dist2 == radius * radius) {
+                        expected.push(entry_key(row));
+                    }
+                })
+                .unwrap();
+                assert_eq!(selected, expected, "row {i} at {radius}, lattice {h:?}");
+                if radius >= 7.2 {
+                    assert!(selected.iter().any(|row| row.0 == row.1 && row.2 != [0; 3]));
+                }
+            }
+            for radius in [0.0, f64::NAN, 10.0] {
+                assert!(matches!(
+                    grid.for_point_within(0, radius, false, |_| ()),
+                    Err(Error::BadCutoff)
+                ));
+            }
+        }
+    }
+}

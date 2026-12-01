@@ -386,6 +386,22 @@ int main() {
                                                 junk, sizeof junk);
         }) == (caps.request_fields > 0 ? LC_STATUS_BAD_ARGUMENT
                                        : LC_STATUS_UNSUPPORTED));
+  const Points image_points = {{0.25, 0.0, 0.0}, {9.5, 0.0, 0.0},
+                               {2.0, 0.0, 0.0}};
+  const auto image_cell = linkcell::Cell::ortho(10.0, 10.0, 10.0);
+  linkcell::RowQuery image_query;
+  image_query.cutoff = 3.0;
+  const linkcell::RowGrid image_grid(image_points, image_cell, image_query);
+  std::vector<linkcell::Row> hits;
+  CHECK(image_grid.for_point_within(
+      0, 1.0, false, [&](const linkcell::Row &row) { hits.push_back(row); }));
+  const std::array<std::int32_t, 3> shift = {-1, 0, 0};
+  CHECK(hits.size() == 1 && hits.front().j == 1 && hits.front().shift == shift);
+  CHECK(!image_grid.for_point_within(
+      0, 1.0, false, [](const linkcell::Row &) { return false; }));
+  CHECK(status_of([&] {
+          image_grid.for_point_within(0, 4.0, false, nothing);
+        }) == LC_STATUS_BAD_CUTOFF);
   std::puts("row_grid_cpp: ok");
   return 0;
 }

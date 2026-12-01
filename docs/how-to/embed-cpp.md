@@ -68,6 +68,13 @@ The grid holds the bins and no pair.
 Threads may call `for_rows` on disjoint ranges of one grid at once.
 A visit that returns `false` stops the walk.
 
+Use `grid.for_point_within(i, radius, false, visit)` when only selected
+sites need a row at a different radius. Set the grid cutoff to the largest
+radius to be queried. The query applies the same boundary convention and
+returns each periodic image separately with its integer lattice shift.
+For a periodic cell the query narrows the stencil without rebuilding the
+bins.
+
 Device k-nearest (`linkcell_gpu.hpp`) takes device pointers and writes the same packed buffer.
 Link `linkcell_gpu_dep` in Meson, `linkcell::gpu` in CMake, or `linkcell-gpu` with pkg-config.
 A device-packed cell (3 / 9 / 12 doubles) is inverted on device:

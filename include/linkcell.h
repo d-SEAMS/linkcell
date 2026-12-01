@@ -1539,6 +1539,23 @@ int lc_partition_weights(const int *nxyz,
 int32_t lc_row_ops_get(struct lc_row_ops *out);
 
 /**
+ * Visit point `i` as [`lc_row_ops`].`point` does, at a finite positive
+ * radius up to the grid's cutoff. This reuses the grid, including its
+ * boundary convention and lattice shifts. An invalid radius returns
+ * `LC_STATUS_BAD_CUTOFF`.
+ *
+ * # Safety
+ * `grid` is null or a live row grid. The callback and its `user`
+ * pointer are valid for the duration of the call.
+ */
+int32_t lc_row_point_within(const struct lc_row_grid *grid,
+                            uint64_t i,
+                            double radius,
+                            int32_t half,
+                            lc_row_visit visit,
+                            void *user);
+
+/**
  * Run `cb` at the end of this thread's next `lc_knearest`, still inside
  * its pool. A null `cb` clears it. The hook belongs to the calling
  * thread; a search started on another thread does not run it. The search

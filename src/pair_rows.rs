@@ -18,7 +18,9 @@
 use std::ops::{ControlFlow, Range};
 
 use super::gather::{bin_class, bin_steps, Kind, Reach, Shifts, Step, Walker};
-use super::{bin_atoms, hit_estimate, in_pool, keep_half, try_hold, Binned, ImageOffsets};
+use super::{
+    bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, ImageOffsets,
+};
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::open_cell::{next_up, MixedRows, PbcQuery};
 use crate::Error;
@@ -96,6 +98,7 @@ impl RowCursor {
 pub struct RowGrid {
     points: usize,
     cutoff: f64,
+    closed: bool,
     periodic: [bool; 3],
     kind: Rows,
 }
@@ -123,6 +126,7 @@ impl RowGrid {
         let mut grid = RowGrid {
             points: 0,
             cutoff: query.cutoff,
+            closed: query.closed,
             periodic: query.periodic,
             kind: Rows::Empty,
         };
@@ -151,6 +155,7 @@ impl RowGrid {
         };
         self.points = 0;
         self.cutoff = query.cutoff;
+        self.closed = query.closed;
         self.periodic = query.periodic;
         check(xyz, query)?;
         self.kind = if query.periodic == [true, true, true] {
@@ -279,7 +284,7 @@ impl RowGrid {
         }
         let mut scratch = Scratch::default();
         for i in rows {
-            if let ControlFlow::Break(stop) = self.row(i, half, &mut scratch, &mut visit)? {
+            if let ControlFlow::Break(stop) = self.row(i, half, None, &mut scratch, &mut visit)? {
                 return Ok(ControlFlow::Break(stop));
             }
         }
@@ -317,7 +322,53 @@ impl RowGrid {
         if i >= self.points {
             return Err(Error::IndexOutOfRange);
         }
-        self.row(i, half, &mut Scratch::default(), &mut visit)
+        self.row(i, half, None, &mut Scratch::default(), &mut visit)
+    }
+
+    /// Visit a point's row at a finite positive radius up to the grid's
+    /// cutoff. The original boundary convention and lattice shifts apply.
+    /// Periodic cells restrict the stencil to this radius and keep the
+    /// original bins. Open and mixed cells filter their fixed-cutoff row.
+    pub fn for_point_within(
+        &self,
+        i: usize,
+        radius: f64,
+        half: bool,
+        mut visit: impl FnMut(&Row),
+    ) -> Result<(), Error> {
+        let walked = self.try_for_point_within(i, radius, half, |row| {
+            visit(row);
+            ControlFlow::<()>::Continue(())
+        })?;
+        debug_assert!(walked.is_continue());
+        Ok(())
+    }
+
+    /// [`RowGrid::for_point_within`] with a visit that can stop the walk.
+    /// Returns [`Error::BadCutoff`] when the radius is outside the range
+    /// of the grid and [`Error::IndexOutOfRange`] for an invalid point.
+    pub fn try_for_point_within<B>(
+        &self,
+        i: usize,
+        radius: f64,
+        half: bool,
+        mut visit: impl FnMut(&Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if i >= self.points {
+            return Err(Error::IndexOutOfRange);
+        }
+        if !radius.is_finite() || radius <= 0.0 || radius > self.cutoff {
+            return Err(Error::BadCutoff);
+        }
+        let cut2 = (radius < self.cutoff).then(|| {
+            let squared = radius * radius;
+            if self.closed {
+                next_up(squared)
+            } else {
+                squared
+            }
+        });
+        self.row(i, half, cut2, &mut Scratch::default(), &mut visit)
     }
 
     /// Copy row entries into `out`, from `cursor` up to the row of point
@@ -353,7 +404,7 @@ impl RowGrid {
             let mut seen = 0usize;
             let room = &mut out[written..];
             let mut taken = 0usize;
-            let walked = self.row(cursor.point, half, &mut scratch, &mut |row: &Row| {
+            let walked = self.row(cursor.point, half, None, &mut scratch, &mut |row: &Row| {
                 if seen < skip {
                     seen += 1;
                     return ControlFlow::Continue(());
@@ -382,11 +433,15 @@ impl RowGrid {
         &self,
         i: usize,
         half: bool,
+        narrow_cut2: Option<f64>,
         scratch: &mut Scratch,
         visit: &mut impl FnMut(&Row) -> ControlFlow<B>,
     ) -> Result<ControlFlow<B>, Error> {
         let mut stop = None;
         let mut entry = |j: usize, shift: [i32; 3], vector: [f64; 3], dist2: f64| {
+            if narrow_cut2.is_some_and(|cut2| dist2 >= cut2) {
+                return true;
+            }
             let row = Row {
                 i,
                 j,
@@ -405,7 +460,7 @@ impl RowGrid {
         match &self.kind {
             Rows::Empty => {}
             Rows::Periodic(grid) => {
-                grid.row(i, half, scratch, &mut entry)?;
+                grid.row(i, half, narrow_cut2, scratch, &mut entry)?;
             }
             Rows::Mixed(grid) => {
                 grid.row(i, half, &mut entry)?;
@@ -597,6 +652,7 @@ impl PeriodicRows {
         &self,
         i: usize,
         half: bool,
+        narrow_cut2: Option<f64>,
         scratch: &mut Scratch,
         visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
     ) -> Result<bool, Error> {
@@ -614,8 +670,25 @@ impl PeriodicRows {
             ((c / nx as usize) % ny as usize) as i32,
             (c / (nx as usize * ny as usize)) as i32,
         ];
-        let steps = self.steps_of(c, b, scratch)?;
-        let cut2 = self.binned.cut2;
+        let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
+        let steps = if narrow_cut2.is_some() {
+            let widest = *self.binned.reach.iter().max().unwrap();
+            let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
+            let reach = Reach {
+                n: grid.n,
+                reach: std::array::from_fn(|a| reduced[a].min(self.binned.reach[a])),
+                ortho: self.cell.is_ortho(),
+                width: self.width,
+                cut2,
+                shifts: &self.shifts,
+                cell: &self.cell,
+            };
+            scratch.bin = None;
+            bin_steps(&reach, c, b, &mut scratch.axes, &mut scratch.steps)?;
+            &scratch.steps[..]
+        } else {
+            self.steps_of(c, b, scratch)?
+        };
         let co = &grid.coords;
         let p = [co.x[s], co.y[s], co.z[s]];
         for step in steps {
