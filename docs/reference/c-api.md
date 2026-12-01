@@ -910,7 +910,8 @@ A null function removes the hook, and the device partition then reports that no 
 | `TooManyImages` | The periodic image count exceeds 2^24 |
 | `Degenerate` | A periodic face width is zero or non-finite (`periodic cell is degenerate: a face width is zero or non-finite`). A positive finite width is cutoff-aware and uses the image and bin caps. An open axis is replaced before this test |
 | `Partial` | A non-CUDA kind with an open axis and no `libvesin` loaded. Kind 2 is CUDA. With no `libvesin`, `lc_vesin_neighbors` returns this for any other kind when an axis is open, and returns `Device` for CUDA even then. `NeighborCalc::compute` returns this whenever an axis is open |
-| `Device` | CUDA (kind 2) with no `libvesin` loaded, even when an axis is open. When every axis is periodic, a kind other than 0, 1, or 2 returns this even when `libvesin` is loaded |
+| `Device` | CUDA (kind 2) with no `libvesin` loaded, even when an axis is open (`this device needs libvesin.so on the loader path`) |
+| `UnknownDevice` | An all-periodic device kind other than 0, 1, or 2, whether or not `libvesin` is loaded (`unknown or unsupported all-periodic device kind`) |
 | `Padded` | A point has more neighbours than the requested pad |
 | `NonFinite` | A coordinate is not finite. `knearest`, `knearest_into`, `knearest_into_d2`, `knearest_into_many`, `knearest_csr`, `knearest_brute` (and through them `lc_knearest`, `lc_knearest_d2`, `lc_knearest_many`, `lc_knearest_csr`), `pairs_within_pbc`, `pairs_within_csr`, `pairs_open`, and the partition entry points return this variant. The k-nearest entries also return it for a non-finite cell origin |
 | `DeviceMismatch` | The device curve split disagreed with the host weights, or a domain id is greater than or equal to the part count |

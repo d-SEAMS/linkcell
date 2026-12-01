@@ -488,8 +488,8 @@ fn load_foreign_vesin() -> Option<VesinFn> {
 /// library is loaded. With no `libvesin`, CUDA returns [`Error::Device`]
 /// even when an axis is open, and a non-CUDA kind with an open axis
 /// returns [`Error::Partial`]. When every axis is periodic, a kind other
-/// than 0, 1, or 2 returns [`Error::Device`] even when `libvesin` is
-/// loaded. Kinds 0 and 1 then run here. A singular box or a length that
+/// than 0, 1, or 2 returns [`Error::UnknownDevice`] even when `libvesin`
+/// is loaded. Kinds 0 and 1 then run here. A singular box or a length that
 /// is not strictly positive is [`Error::BadBox`], and
 /// [`NeighborCalc::compute`] returns its own error. A forwarded call
 /// returns the status from `libvesin`.
@@ -551,7 +551,7 @@ pub unsafe extern "C" fn lc_vesin_neighbors(
     }
     if device.kind != VESIN_CPU && device.kind != 0 {
         unsafe {
-            *error_message = set_last(&Error::Device.to_string());
+            *error_message = set_last(&Error::UnknownDevice.to_string());
         }
         return 1;
     }
