@@ -73,7 +73,9 @@ sites need a row at a different radius. Set the grid cutoff to the largest
 radius to be queried. The query applies the same boundary convention and
 returns each periodic image separately with its integer lattice shift.
 For a periodic cell the query narrows the stencil without rebuilding the
-bins.
+bins. When growing a radius from `old_radius` to `new_radius`, use
+`grid.for_point_shell(i, old_radius * old_radius, new_radius, false, visit)`
+to visit only the newly reachable images.
 
 Device k-nearest (`linkcell_gpu.hpp`) takes device pointers and writes the same packed buffer.
 Link `linkcell_gpu_dep` in Meson, `linkcell::gpu` in CMake, or `linkcell-gpu` with pkg-config.

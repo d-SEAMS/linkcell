@@ -309,8 +309,22 @@ int32_t lc_abi_compatible(const lc_abi *host);
 int32_t lc_row_ops_get(lc_row_ops *out);
 ```
 
-These three symbols are the whole row-grid surface a host resolves by name.
-Every row-grid operation is a member of `lc_row_ops`, and the library exports no other row-grid symbol, so a host that links the library and one that loads it at run time call the same way.
+These three symbols discover the ABI and the fixed-cutoff operations table.
+The optional per-point functions reuse an existing grid and leave that table unchanged.
+
+```c
+int32_t lc_row_point_within(const lc_row_grid *grid, uint64_t i,
+                            double radius, int32_t half, lc_row_visit visit,
+                            void *user);
+int32_t lc_row_point_shell(const lc_row_grid *grid, uint64_t i,
+                           double inner_squared, double radius, int32_t half,
+                           lc_row_visit visit, void *user);
+```
+
+Both functions inherit the grid's boundary convention and image shifts.
+The radius must be finite, positive, and at most the grid cutoff.
+A shell visits only images with squared distance strictly greater than `inner_squared`.
+A host that loads the library at run time can check for the two symbols by name.
 
 The `LC_ABI_*` constants are the ABI of the header a host compiled against.
 `lc_abi_stamp` writes the ABI of the library in the process through `out`, whose `size` the host sets to `sizeof(lc_abi)` first.
@@ -573,7 +587,7 @@ A message that does not decode, and a request outside the table, return `LC_STAT
 A field with an ordinal at or past `lc_caps.request_fields` is ignored, as Cap'n Proto ignores a field a reader does not know.
 The Cargo feature `request` is on by default; a library built without it has a null `build_request` and reports `request_fields == 0`.
 
-`RowGrid` is the Rust entry: `RowGrid::build`, `update`, `clear`, `for_rows`, and `for_point` take a closure over `&Row`, `try_for_rows` and `try_for_point` take one that returns `ControlFlow` to stop, and `fill_rows` reads into a slice from a `RowCursor`.
+`RowGrid` is the Rust entry: `RowGrid::build`, `update`, `clear`, `for_rows`, and `for_point` take a closure over `&Row`, `try_for_rows` and `try_for_point` take one that returns `ControlFlow` to stop, and `fill_rows` reads into a slice from a `RowCursor`. `try_for_point_within` and `try_for_point_shell` use the same radius and visitor semantics as the C entry points.
 
 ## Vesin compatibility
 
@@ -747,6 +761,12 @@ public:
   bool for_rows(std::size_t begin, std::size_t end, bool half, F &&visit) const;
   template <typename F>
   bool for_point(std::size_t i, bool half, F &&visit) const;
+  template <typename F>
+  bool for_point_within(std::size_t i, double radius, bool half,
+                        F &&visit) const;
+  template <typename F>
+  bool for_point_shell(std::size_t i, double inner_squared, double radius,
+                       bool half, F &&visit) const;
   RowCursor cursor(std::size_t begin, bool half) const;
   std::size_t fill_rows(RowCursor &cursor, std::size_t end,
                         std::vector<Row> &out, std::size_t most) const;
@@ -754,7 +774,7 @@ public:
 }
 ```
 
-The class calls nothing but `lc_abi_stamp`, `lc_abi_compatible`, `lc_row_ops_get`, and the members of the table.
+The per-point methods use `lc_row_point_within` and `lc_row_point_shell` with the same visitor conventions as `for_point`.
 Before the first build it checks that the library serves the header, takes the table, and reads the capabilities, once per process.
 A query the library reports it cannot serve throws with `LC_STATUS_UNSUPPORTED`.
 
