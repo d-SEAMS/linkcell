@@ -161,6 +161,19 @@ fn halo_width_ratio_overflows() {
     assert_overflow(halo_width(1.0, 1, [1.0e-300, 1.0, 1.0]));
 }
 
+#[test]
+fn halo_width_u32_ceiling_boundary() {
+    let max = u32::MAX as f64;
+    assert_eq!(halo_width(max, 1, [1.0, 1.0, 1.0]).unwrap(), [u32::MAX; 3]);
+    // A ceiling of exactly 2^32 does not fit in u32.
+    assert_overflow(halo_width(max + 1.0, 1, [1.0, 1.0, 1.0]));
+    assert_eq!(
+        halo_width(max / 2.0, 1, [0.5, 1.0, 1.0]).unwrap()[0],
+        u32::MAX
+    );
+    assert_overflow(halo_width((max + 1.0) / 2.0, 1, [0.5, 1.0, 1.0]));
+}
+
 #[cfg(feature = "capi")]
 fn ortho_c() -> linkcell::lc_cell {
     linkcell::lc_cell {

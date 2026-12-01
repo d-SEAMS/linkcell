@@ -125,7 +125,10 @@ impl<'a> PbcQuery<'a> {
 /// when a coordinate is not finite, and [`Error::Overflow`] when the
 /// floor of a coordinate divided by the bin edge does not fit in `i32`.
 /// A NaN quotient is [`Error::NonFinite`]. Any other non-finite quotient
-/// is [`Error::Overflow`].
+/// is [`Error::Overflow`]. The call returns [`Error::TooManyCells`] when
+/// an occupied axis span is not a positive `i32` or the mesh holds more
+/// than 2^24 cells, and [`Error::TooManyImages`] when the stencil reach
+/// `ceil(cutoff / edge)` is not finite or is above `i32::MAX - 2`.
 ///
 /// ```
 /// use linkcell::pairs_open;

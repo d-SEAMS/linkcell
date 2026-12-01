@@ -1085,7 +1085,10 @@ struct CellGraph {
 
 /// Domain id of each cell. `method` matches `lc_partition`.
 /// `balance <= 0` (including `-INFINITY`) selects
-/// `1 + parts * w_max / total`. `w_max` is the heaviest cell weight.
+/// `1 + parts * w_max / total`, where `w_max` is the heaviest cell
+/// weight and `total` is the sum of the cell weights. `NaN`,
+/// `+INFINITY`, and a value in `(0, 1)` are rejected, as is a value
+/// that scales past `UINT64_MAX`.
 /// `device` asks for the CUDA curve split.
 [[nodiscard]] inline std::vector<int>
 partition(const double *xyz, std::size_t n, const Cell &cell, double cutoff,

@@ -480,12 +480,19 @@ fn load_foreign_vesin() -> Option<VesinFn> {
 ///
 /// Returns 0 on success (`*error_message` is set to null). If
 /// `error_message` is null, returns 1 immediately without writing it.
-/// Otherwise returns 1 and writes `error_message` when a required
-/// pointer is null, the device is CUDA or not the CPU and `libvesin` is
-/// absent ([`Error::Device`]), an axis is not periodic and `libvesin` is
-/// absent ([`Error::Partial`]), the box is singular or a length is not
-/// strictly positive ([`Error::BadBox`]), or [`NeighborCalc::compute`]
-/// returns an error (or `libvesin` fails when forwarded).
+/// A null `points`, `box_`, `periodic`, or `neighbors` writes
+/// `error_message` and returns 1.
+///
+/// Kind `0` is taken as the CPU (`VESIN_CPU` is 1). `VESIN_CUDA` is 2.
+/// A CUDA kind, or any open axis, is forwarded to `libvesin` when that
+/// library is loaded. With no `libvesin`, CUDA returns [`Error::Device`]
+/// even when an axis is open, and a non-CUDA kind with an open axis
+/// returns [`Error::Partial`]. When every axis is periodic, a kind other
+/// than 0, 1, or 2 returns [`Error::Device`] even when `libvesin` is
+/// loaded. Kinds 0 and 1 then run here. A singular box or a length that
+/// is not strictly positive is [`Error::BadBox`], and
+/// [`NeighborCalc::compute`] returns its own error. A forwarded call
+/// returns the status from `libvesin`.
 ///
 /// # Safety
 ///

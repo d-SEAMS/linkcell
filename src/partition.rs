@@ -3210,15 +3210,14 @@ fn bins_needed(length: f64, width: f64) -> Result<u32, Error> {
         return Err(Error::Overflow);
     }
     let ceil = q.ceil();
-    if !ceil.is_finite() || ceil > u32::MAX as f64 {
+    // 2^32 does not fit in `u32`. `u32::MAX as f64` is 2^32 - 1, and
+    // `as u32` saturates at 2^32 and above, so the bound is `>= 2^32`.
+    if !ceil.is_finite() || ceil >= (1u64 << 32) as f64 {
         return Err(Error::Overflow);
     }
     let mut n = ceil as u32;
     while (n as f64) * width < length {
-        n = n.saturating_add(1);
-        if n == u32::MAX {
-            break;
-        }
+        n = n.checked_add(1).ok_or(Error::Overflow)?;
     }
     Ok(n)
 }

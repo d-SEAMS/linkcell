@@ -1480,8 +1480,10 @@ int lc_pairs_within_rows(const double *xyz,
  * the heaviest cell weight and `total` is the sum of the cell weights.
  * `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past
  * `UINT64_MAX` fails. `device` nonzero runs the
- * curve split on the CUDA device and returns nonzero when that device
- * is absent. A null `out_domain` queries `*out_ncell`.
+ * curve split on the CUDA device and returns nonzero when no device is
+ * loaded, the device call failed, the method is not a curve, or the
+ * split disagrees with the host weights. A null `out_domain` queries
+ * `*out_ncell`.
  *
  * # Safety
  *

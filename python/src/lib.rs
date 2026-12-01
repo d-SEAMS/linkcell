@@ -633,9 +633,12 @@ fn cell_graph_py<'py>(
 /// `rcb-fm`, `multi`, or `scotch`. `balance` of `None` selects
 /// `1 + parts * w_max / total`, where `w_max` is the heaviest cell
 /// weight and `total` is the sum of the cell weights.
+/// `lc_partition` selects that ratio when `balance <= 0`, including
+/// `-INFINITY`.
 /// `device` runs the curve split on CUDA and raises `RuntimeError` when
-/// that device is absent, the method is not a curve, or the device
-/// split disagrees with the host. A singular cell raises `ValueError`.
+/// no device is loaded, the device call failed, the method is not a
+/// curve, or the device split disagrees with the host. A singular cell
+/// raises `ValueError`.
 /// `parts == 0`, and a `balance` that is not finite, is below 1, does
 /// not scale into a `u64`, or rounds below 1, raise `RuntimeError`.
 #[pyfunction]

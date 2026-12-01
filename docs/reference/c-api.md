@@ -797,6 +797,7 @@ Edge weights are pair counts from `lc_pairs_within` with `half` set.
 `method` is 0 Morton, 1 Hilbert, 2 recursive coordinate bisection (RCB), 3 Hilbert plus Fiduccia-Mattheyses, 4 bisection plus that pass, 5 Scotch, 6 multilevel, 7 parallel Scotch.
 `balance <= 0` (including `-INFINITY`) selects `1 + parts * w_max / total`, where `w_max` is the heaviest cell weight and `total` is the sum of the cell weights; `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past `UINT64_MAX` fails.
 That is the tightest bound a cell-aligned cut can promise, and it is the ratio the d-SEAMS domain driver derives per frame.
+`device` nonzero runs the curve split on the CUDA device and returns nonzero when no device is loaded, the device call failed, the method is not a curve, or the split disagrees with the host weights.
 `lc_halo_width` writes three bin radii for `cutoff * depth`.
 `lc_halo` writes the ghost cell ids.
 
@@ -936,6 +937,8 @@ On an open or mixed cell their `Overflow` is a bin floor, a relative image, or
 `shift + image_i - image_j` (and its negation on a full list) that does not fit in `i32`.
 `TooManyImages` on an open or mixed cell is also a stencil reach `ceil(cutoff / edge)`
 that is not finite or above `i32::MAX - 2`.
+`TooManyCells` on an open or mixed cell, including `pairs_open`, is an occupied
+axis span that is not a positive `i32`, or a mesh of more than 2^24 cells.
 `halo_width` returns `BadCutoff` when `cutoff` is not finite or is negative, or when
 `cutoff * depth` is not finite, and `Overflow` when a positive length over a positive
 width is not finite or its ceiling does not fit in `u32`.
