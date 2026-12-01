@@ -1969,3 +1969,17 @@ fn row_grid_reads_a_smaller_cutoff_without_rebinning() {
         }
     }
 }
+
+#[test]
+fn row_grid_shell_excludes_the_inner_boundary() {
+    let cell = Cell::ortho(10.0, 10.0, 10.0).unwrap();
+    let xyz = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [8.0, 0.0, 0.0]];
+    let query = query_of([true; 3], 3.0, None, None, true, false);
+    let grid = RowGrid::build(&xyz, &cell, &query).unwrap();
+    let hit = grid
+        .try_for_point_shell(0, 1.0, 2.0, false, |row| {
+            ControlFlow::Break((row.j, row.shift, row.dist2))
+        })
+        .unwrap();
+    assert_eq!(hit, ControlFlow::Break((2, [-1, 0, 0], 4.0)));
+}

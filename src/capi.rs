@@ -2110,6 +2110,37 @@ pub unsafe extern "C" fn lc_row_point_within(
     visit: lc_row_visit,
     user: *mut c_void,
 ) -> i32 {
+    unsafe { row_point_radius(grid, i, (None, radius), half, visit, user) }
+}
+
+/// As [`lc_row_point_within`], restricted to hits whose squared distance
+/// exceeds `inner_squared`. A negative, nonfinite, or out-of-range
+/// inner bound returns `LC_STATUS_BAD_CUTOFF`.
+///
+/// # Safety
+/// `grid` is null or a live row grid. The callback and its `user`
+/// pointer are valid for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn lc_row_point_shell(
+    grid: *const lc_row_grid,
+    i: u64,
+    inner_squared: f64,
+    radius: f64,
+    half: i32,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
+    unsafe { row_point_radius(grid, i, (Some(inner_squared), radius), half, visit, user) }
+}
+
+unsafe fn row_point_radius(
+    grid: *const lc_row_grid,
+    i: u64,
+    (inner_squared, radius): (Option<f64>, f64),
+    half: i32,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
     let handle = match unsafe { row_ref(grid) } {
         Ok(handle) => handle,
         Err(code) => return code,
@@ -2122,15 +2153,23 @@ pub unsafe extern "C" fn lc_row_point_within(
     };
     no_unwind(|| {
         let _reading = Reading::new(handle);
-        match handle
-            .grid
-            .try_for_point_within(i as usize, radius, half != 0, |row| {
-                if unsafe { visit(user, &row_entry(row)) } == 0 {
-                    std::ops::ControlFlow::Continue(())
-                } else {
-                    std::ops::ControlFlow::Break(())
-                }
-            }) {
+        let call = |row: &crate::Row| {
+            if unsafe { visit(user, &row_entry(row)) } == 0 {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                std::ops::ControlFlow::Break(())
+            }
+        };
+        let walked = if let Some(inner) = inner_squared {
+            handle
+                .grid
+                .try_for_point_shell(i as usize, inner, radius, half != 0, call)
+        } else {
+            handle
+                .grid
+                .try_for_point_within(i as usize, radius, half != 0, call)
+        };
+        match walked {
             Ok(stop) => {
                 clear_error();
                 if stop.is_break() {

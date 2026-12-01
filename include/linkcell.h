@@ -1539,6 +1539,23 @@ int lc_partition_weights(const int *nxyz,
 int32_t lc_row_ops_get(struct lc_row_ops *out);
 
 /**
+ * As [`lc_row_point_within`], restricted to hits whose squared distance
+ * exceeds `inner_squared`. A negative, nonfinite, or out-of-range
+ * inner bound returns `LC_STATUS_BAD_CUTOFF`.
+ *
+ * # Safety
+ * `grid` is null or a live row grid. The callback and its `user`
+ * pointer are valid for the duration of the call.
+ */
+int32_t lc_row_point_shell(const struct lc_row_grid *grid,
+                           uint64_t i,
+                           double inner_squared,
+                           double radius,
+                           int32_t half,
+                           lc_row_visit visit,
+                           void *user);
+
+/**
  * Visit point `i` as [`lc_row_ops`].`point` does, at a finite positive
  * radius up to the grid's cutoff. This reuses the grid, including its
  * boundary convention and lattice shifts. An invalid radius returns

@@ -373,6 +373,29 @@ impl RowGrid {
         self.row(i, half, cut2, &mut Scratch::default(), &mut visit)
     }
 
+    /// Visit a point's row up to `radius`, with squared distances
+    /// strictly greater than `inner_squared`. This delivers the newly
+    /// reachable images when the caller grows a site's radius.
+    pub fn try_for_point_shell<B>(
+        &self,
+        i: usize,
+        inner_squared: f64,
+        radius: f64,
+        half: bool,
+        mut visit: impl FnMut(&Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if !inner_squared.is_finite() || inner_squared < 0.0 || inner_squared > radius * radius {
+            return Err(Error::BadCutoff);
+        }
+        self.try_for_point_within(i, radius, half, |row| {
+            if row.dist2 > inner_squared {
+                visit(row)
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+
     /// Copy row entries into `out`, from `cursor` up to the row of point
     /// `end`, and move `cursor` past them. Returns how many were written.
     ///
