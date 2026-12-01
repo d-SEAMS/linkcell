@@ -539,6 +539,31 @@ fn replicate_graph_validates_single_copy_and_csr_invariants() {
 }
 
 #[test]
+fn replicate_graph_rejects_a_neighbour_index_past_u32() {
+    // One arc to cell 2 of a 1×1×3 grid. `copies` places that cell at
+    // `3 * copies - 1` = 4_294_967_297, which is above `u32::MAX`.
+    // The input graph is a handful of words; the error returns before
+    // the tiled buffers are allocated.
+    let graph = CellGraph {
+        grid: CellGrid {
+            nx: 1,
+            ny: 1,
+            nz: 3,
+            bin_width: [1.0; 3],
+            weight: vec![1, 1, 1],
+        },
+        offsets: vec![0, 1, 1, 1],
+        neighbor: vec![2],
+        edge_weight: vec![1],
+    };
+    let copies = 1_431_655_766usize;
+    assert_eq!(
+        linkcell::replicate_graph(&graph, copies).err(),
+        Some(linkcell::Error::Overflow)
+    );
+}
+
+#[test]
 fn partition_device_without_driver_returns_no_device() {
     let sim = Cell::ortho(12.0, 12.0, 12.0).unwrap();
     let xyz = cloud(12, 12.0, 5);

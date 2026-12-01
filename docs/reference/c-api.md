@@ -942,6 +942,7 @@ axis span that is not a positive `i32`, or a mesh of more than 2^24 cells.
 `halo_width` returns `BadCutoff` when `cutoff` is not finite or is negative, or when
 `cutoff * depth` is not finite, and `Overflow` when a positive length over a positive
 width is not finite or its ceiling does not fit in `u32`.
+`replicate_graph` returns `Overflow` when a replicated neighbour index does not fit in `u32`.
 Positions and cell vectors share one length unit.
 `dist2` is that unit squared.
 `cutoff` and `cell_hint` are lengths in that unit.
