@@ -17,7 +17,9 @@
 
 use std::ops::{ControlFlow, Range};
 
-use super::gather::{bin_class, bin_steps, Kind, Reach, Shifts, Step, Walker};
+use super::gather::{
+    bin_class, bin_steps, stencil_steps, Kind, PointStencil, Reach, Shifts, Step, Walker,
+};
 use super::{
     bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, ImageOffsets,
 };
@@ -500,6 +502,7 @@ fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error> {
 struct Scratch {
     bin: Option<usize>,
     axes: [Vec<(i32, i32)>; 3],
+    squared: [Vec<f64>; 3],
     steps: Vec<Step>,
 }
 
@@ -520,6 +523,23 @@ struct PeriodicRows {
     /// Bin of each point.
     bin_of: Vec<u32>,
     exclude_self: bool,
+    projection_bound: f64,
+}
+
+/// The largest absolute row sum of the reciprocal unit normals' Gram
+/// matrix bounds the squared norm of the Cartesian projection.
+fn projection_bound(cell: &Cell) -> f64 {
+    let inverse = cell.hinv();
+    let widths = cell.widths();
+    let normals: [[f64; 3]; 3] =
+        std::array::from_fn(|a| std::array::from_fn(|k| inverse[k][a] * widths[a]));
+    normals.iter().fold(1.0_f64, |bound, a| {
+        let sum: f64 = normals
+            .iter()
+            .map(|b| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).abs())
+            .sum();
+        bound.max(sum)
+    })
 }
 
 impl PeriodicRows {
@@ -580,6 +600,7 @@ impl PeriodicRows {
             slot_of,
             bin_of,
             exclude_self: query.exclude_self_images,
+            projection_bound: projection_bound(cell),
         }))
     }
 
@@ -670,6 +691,8 @@ impl PeriodicRows {
             ((c / nx as usize) % ny as usize) as i32,
             (c / (nx as usize * ny as usize)) as i32,
         ];
+        let co = &grid.coords;
+        let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
         let steps = if narrow_cut2.is_some() {
             let widest = *self.binned.reach.iter().max().unwrap();
@@ -684,13 +707,39 @@ impl PeriodicRows {
                 cell: &self.cell,
             };
             scratch.bin = None;
-            bin_steps(&reach, c, b, &mut scratch.axes, &mut scratch.steps)?;
+            let folded = self.cell.fractional(p);
+            let centre: [f64; 3] = std::array::from_fn(|a| folded[a] * f64::from(grid.n[a]));
+            // A re-folded coordinate near a boundary can round into the
+            // neighbouring bin. Bound it by the known home bin instead.
+            let in_bin =
+                (0..3).all(|a| centre[a] >= f64::from(b[a]) && centre[a] <= f64::from(b[a] + 1));
+            let point = if in_bin && self.projection_bound.is_finite() {
+                // Account for the Cartesian fold and subtraction before
+                // projecting, including positions in cells far from zero.
+                let rounding = grid.max_abs * (32.0 * f64::EPSILON);
+                for a in 0..3 {
+                    let squared = &mut scratch.squared[a];
+                    squared.clear();
+                    squared.extend((-reach.reach[a]..=reach.reach[a]).map(|offset| {
+                        let delta = (f64::from(b[a] + offset) + 0.5 - centre[a]).abs();
+                        let gap = (delta - 0.5).max(0.0) * self.width[a];
+                        let lower = crate::bins::certify(gap - rounding);
+                        lower * lower
+                    }));
+                }
+                Some(PointStencil {
+                    squared: &scratch.squared,
+                    limit: cut2 * self.projection_bound * (1.0 + 32.0 * f64::EPSILON),
+                    offsets: off,
+                })
+            } else {
+                None
+            };
+            stencil_steps(&reach, c, b, point, &mut scratch.axes, &mut scratch.steps)?;
             &scratch.steps[..]
         } else {
             self.steps_of(c, b, scratch)?
         };
-        let co = &grid.coords;
-        let p = [co.x[s], co.y[s], co.z[s]];
         for step in steps {
             let first = (c as isize + step.rel) as usize;
             let (lo, hi) = (off[first], off[first + step.bins]);

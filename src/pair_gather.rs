@@ -188,6 +188,14 @@ pub(super) struct Reach<'a> {
     pub(super) cell: &'a Cell,
 }
 
+/// Point-to-bin projected distances. Cartesian distance is at least
+/// the norm in projection space divided by the projection's norm.
+pub(super) struct PointStencil<'a> {
+    pub(super) squared: &'a [Vec<f64>; 3],
+    pub(super) limit: f64,
+    pub(super) offsets: &'a [usize],
+}
+
 /// Runs of bin `c` at `b`, as flat offsets: every bin offset in reach,
 /// the walk's roles and shifts, less the bins the stencil drops. Runs of
 /// neighbouring bins read the same way merge. `axes` is scratch.
@@ -195,6 +203,17 @@ pub(super) fn bin_steps(
     at: &Reach<'_>,
     c: usize,
     b: [i32; 3],
+    axes: &mut [Vec<(i32, i32)>; 3],
+    steps: &mut Vec<Step>,
+) -> Result<(), Error> {
+    stencil_steps(at, c, b, None, axes, steps)
+}
+
+pub(super) fn stencil_steps(
+    at: &Reach<'_>,
+    c: usize,
+    b: [i32; 3],
+    point: Option<PointStencil<'_>>,
     axes: &mut [Vec<(i32, i32)>; 3],
     steps: &mut Vec<Step>,
 ) -> Result<(), Error> {
@@ -213,14 +232,39 @@ pub(super) fn bin_steps(
         let (wz, sz) = axes[2][(dz + r[2]) as usize];
         for dy in -r[1]..=r[1] {
             let (wy, sy) = axes[1][(dy + r[1]) as usize];
+            let remaining = if let Some(point) = &point {
+                let remaining = point.limit
+                    - point.squared[2][(dz + r[2]) as usize]
+                    - point.squared[1][(dy + r[1]) as usize];
+                if remaining < 0.0 {
+                    continue;
+                }
+                remaining
+            } else {
+                f64::INFINITY
+            };
             for dx in -r[0]..=r[0] {
-                let (wx, sx) = axes[0][(dx + r[0]) as usize];
+                let col = (dx + r[0]) as usize;
+                if point
+                    .as_ref()
+                    .is_some_and(|p| p.squared[0][col] > remaining)
+                {
+                    continue;
+                }
+                let (wx, sx) = axes[0][col];
                 let d = [dx, dy, dz];
                 let other = [wx, wy, wz];
+                let flat = bins::flat_cell(other, n);
+                if point
+                    .as_ref()
+                    .is_some_and(|p| p.offsets[flat] == p.offsets[flat + 1])
+                {
+                    continue;
+                }
                 let source = d == [0, 0, 0] || keep_dir(dx, dy, dz);
                 // Neighbouring bins touch, so only a farther one can be
                 // out of reach.
-                if dx.abs() > 1 || dy.abs() > 1 || dz.abs() > 1 {
+                if point.is_none() && (dx.abs() > 1 || dy.abs() > 1 || dz.abs() > 1) {
                     let (src, dst) = if source {
                         (b, [b[0] + dx, b[1] + dy, b[2] + dz])
                     } else {
@@ -230,7 +274,7 @@ pub(super) fn bin_steps(
                         continue;
                     }
                 }
-                let rel = bins::flat_cell(other, n) as isize - c as isize;
+                let rel = flat as isize - c as isize;
                 let s = if source {
                     [sx, sy, sz]
                 } else {
