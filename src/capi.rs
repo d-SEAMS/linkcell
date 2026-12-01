@@ -3342,8 +3342,9 @@ pub unsafe extern "C" fn lc_cell_graph(
 /// `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past
 /// `UINT64_MAX` fails. `device` nonzero runs the
 /// curve split on the CUDA device and returns nonzero when no device is
-/// loaded, the device call failed, the method is not a curve, or the
-/// split disagrees with the host weights. A null `out_domain` queries
+/// loaded, the device call failed, the method is not a curve, the split
+/// disagrees with the host weights, or a domain id is greater than or
+/// equal to `parts`. A null `out_domain` queries
 /// `*out_ncell`.
 ///
 /// # Safety

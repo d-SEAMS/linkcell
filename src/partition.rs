@@ -541,8 +541,8 @@ pub fn partition_graph(graph: &CellGraph, request: PartRequest) -> Result<Vec<u3
 /// The result is the prefix assignment, with no refinement pass.
 /// [`Error::NoDevice`] means the driver is absent or the device call
 /// failed, and is also returned when `method` is not Morton or Hilbert
-/// (with or without refinement). A mismatch with the host histogram is
-/// [`Error::DeviceMismatch`].
+/// (with or without refinement). A host-weight mismatch, or a domain id
+/// greater than or equal to `parts`, is [`Error::DeviceMismatch`].
 pub fn curve_split_device(
     xyz: &[[f64; 3]],
     sim: &Cell,
@@ -3168,6 +3168,19 @@ fn halo_fraction(
     Ok(best)
 }
 
+fn scaled_balance(scaled: f64, den: u64) -> Result<(u64, u64), Error> {
+    // 2^64 does not fit in `u64`. `u64::MAX as f64` is 2^64, and
+    // `as u64` saturates at 2^64 and above, so the bound is `>= 2^64`.
+    if !scaled.is_finite() || scaled >= (1u64 << 63) as f64 * 2.0 {
+        return Err(Error::BadPartition);
+    }
+    let num = scaled.round() as u64;
+    if num < den {
+        return Err(Error::BadPartition);
+    }
+    Ok((num, den))
+}
+
 fn balance_ratio(balance: Option<f64>, weight: &[u64], parts: u32) -> Result<(u64, u64), Error> {
     match balance {
         None => Ok(derived_balance(weight, parts)),
@@ -3178,14 +3191,7 @@ fn balance_ratio(balance: Option<f64>, weight: &[u64], parts: u32) -> Result<(u6
             // Decimal resolution of a caller-supplied bound.
             let den = 1_000_000u64;
             let scaled = value * den as f64;
-            if !scaled.is_finite() || scaled > u64::MAX as f64 {
-                return Err(Error::BadPartition);
-            }
-            let num = scaled.round() as u64;
-            if num < den {
-                return Err(Error::BadPartition);
-            }
-            Ok((num, den))
+            scaled_balance(scaled, den)
         }
     }
 }
@@ -3609,6 +3615,33 @@ mod tests {
         assert_eq!(tiled.neighbor.len(), graph.neighbor.len() * copies);
         assert_eq!(tiled.grid.ncell() / copies, graph.grid.ncell());
         assert_eq!(tiled.neighbor.len() / copies, graph.neighbor.len());
+    }
+
+    #[test]
+    fn balance_scale_boundary_is_two_to_the_64() {
+        let two64 = (1u64 << 63) as f64 * 2.0;
+        assert_eq!(u64::MAX as f64, two64);
+        let below = f64::from_bits(two64.to_bits() - 1);
+        assert_eq!(below.to_bits() + 1, two64.to_bits());
+        assert!(below < two64);
+        let den = 1_000_000u64;
+        let (num, got_den) = scaled_balance(below, den).unwrap();
+        assert_eq!(got_den, den);
+        assert_eq!(num, below.round() as u64);
+        assert_eq!(num as f64, below);
+        assert_eq!(scaled_balance(two64, den), Err(Error::BadPartition));
+
+        let at = two64 / den as f64;
+        assert_eq!(at * den as f64, two64);
+        assert_eq!(balance_ratio(Some(at), &[1], 2), Err(Error::BadPartition));
+        let under = f64::from_bits(at.to_bits() - 1);
+        let scaled = under * den as f64;
+        assert!(scaled < two64);
+        assert!(scaled.is_finite());
+        let (num, got_den) = balance_ratio(Some(under), &[1], 2).unwrap();
+        assert_eq!(got_den, den);
+        assert_eq!(num, scaled.round() as u64);
+        assert_eq!(num as f64, scaled);
     }
 
     #[test]

@@ -797,7 +797,7 @@ Edge weights are pair counts from `lc_pairs_within` with `half` set.
 `method` is 0 Morton, 1 Hilbert, 2 recursive coordinate bisection (RCB), 3 Hilbert plus Fiduccia-Mattheyses, 4 bisection plus that pass, 5 Scotch, 6 multilevel, 7 parallel Scotch.
 `balance <= 0` (including `-INFINITY`) selects `1 + parts * w_max / total`, where `w_max` is the heaviest cell weight and `total` is the sum of the cell weights; `NaN`, `+INFINITY`, a value in `(0, 1)`, or a value that scales past `UINT64_MAX` fails.
 That is the tightest bound a cell-aligned cut can promise, and it is the ratio the d-SEAMS domain driver derives per frame.
-`device` nonzero runs the curve split on the CUDA device and returns nonzero when no device is loaded, the device call failed, the method is not a curve, or the split disagrees with the host weights.
+`device` nonzero runs the curve split on the CUDA device and returns nonzero when no device is loaded, the device call failed, the method is not a curve, the split disagrees with the host weights, or a domain id is greater than or equal to the part count.
 `lc_halo_width` writes three bin radii for `cutoff * depth`.
 `lc_halo` writes the ghost cell ids.
 
@@ -905,15 +905,15 @@ A null function removes the hook, and the device partition then reports that no 
 | `DistanceOverflow` | An N-dimensional distance overflowed binary64 (`distance overflowed`) |
 | `BadPartition` | The part count is zero, or the balance bound is not usable |
 | `BadGraph` | The cell graph must be a square compressed sparse row (CSR) of that grid |
-| `NoDevice` | A device curve split was requested and no device is loaded, the device call failed, or the method is not a curve |
+| `NoDevice` | A device curve split was requested and no device is loaded, the device call failed, or the method is not a curve. `partition_graph` returns this whenever a device is requested, including when a device is loaded and the method is a curve |
 | `ScotchDisabled` | Scotch support was not compiled in |
 | `TooManyImages` | The periodic image count exceeds 2^24 |
 | `Degenerate` | A periodic face width is zero or non-finite (`periodic cell is degenerate: a face width is zero or non-finite`). A positive finite width is cutoff-aware and uses the image and bin caps. An open axis is replaced before this test |
 | `Partial` | An axis is not periodic and `libvesin.so` is not loaded |
-| `Device` | The device is not the CPU and `libvesin.so` is not loaded |
+| `Device` | The device is not the CPU and `libvesin.so` is not loaded. A kind other than 0, 1, or 2 with every axis periodic is this error even when `libvesin` is loaded |
 | `Padded` | A point has more neighbours than the requested pad |
 | `NonFinite` | A coordinate is not finite. `knearest`, `knearest_into`, `knearest_into_d2`, `knearest_into_many`, `knearest_csr`, `knearest_brute` (and through them `lc_knearest`, `lc_knearest_d2`, `lc_knearest_many`, `lc_knearest_csr`), `pairs_within_pbc`, `pairs_within_csr`, `pairs_open`, and the partition entry points return this variant. The k-nearest entries also return it for a non-finite cell origin |
-| `DeviceMismatch` | The device curve split disagreed with the host weights |
+| `DeviceMismatch` | The device curve split disagreed with the host weights, or a domain id is greater than or equal to the part count |
 | `ScotchFailed` | The Scotch library rejected the graph |
 | `BadDimensions` | N-dimensional row-major shape is inconsistent |
 | `BadPeriod` | N-dimensional period value is not finite and strictly positive |

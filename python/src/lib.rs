@@ -636,9 +636,12 @@ fn cell_graph_py<'py>(
 /// `lc_partition` selects that ratio when `balance <= 0`, including
 /// `-INFINITY`.
 /// `device` runs the curve split on CUDA and raises `RuntimeError` when
-/// no device is loaded, the device call failed, the method is not a
-/// curve, or the device split disagrees with the host. A singular cell
-/// raises `ValueError`.
+/// no device is loaded, the device call failed, or the method is not a
+/// curve. `partition_graph` returns `NoDevice` whenever a device is
+/// requested, including when a device is loaded and the method is a
+/// curve. The device split also raises `RuntimeError` when it disagrees
+/// with the host weights or returns a domain id greater than or equal
+/// to the part count. A singular cell raises `ValueError`.
 /// `parts == 0`, and a `balance` that is not finite, is below 1, does
 /// not scale into a `u64`, or rounds below 1, raise `RuntimeError`.
 #[pyfunction]
