@@ -1,1 +1,0 @@
-An all-periodic device kind other than 0, 1, or 2 returns `Error::UnknownDevice` (`unknown or unsupported all-periodic device kind`) instead of `Error::Device`, which remains the missing-`libvesin` failure.

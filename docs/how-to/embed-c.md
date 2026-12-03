@@ -21,7 +21,7 @@ The device calls `lc_gpu_knearest*` do not scan their device coordinates for non
 ```
 [wrap-git]
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.7.0
+revision = v0.8.0
 depth = 1
 
 [provide]
@@ -52,7 +52,7 @@ After `cmake --install` into `$PREFIX`:
 ```cmake
 cmake_minimum_required(VERSION 3.22)
 project(app LANGUAGES C)
-find_package(linkcell 0.7 REQUIRED)
+find_package(linkcell 0.8 REQUIRED)
 add_executable(app app.c)
 target_link_libraries(app PRIVATE linkcell::linkcell)
 ```

@@ -10,6 +10,27 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.0] - 2026-12-02
+
+### Added
+
+- Read individual RowGrid rows at any positive radius up to the grid cutoff. Periodic rows restrict the search stencil without rebuilding the index and preserve image shifts.
+- Read periodic image rows between two radii with a single callback per image in the shell.
+
+### Changed
+
+- Prune empty bins and bins beyond a point's radius in periodic per-point row queries.
+
+### Fixed
+
+- A balance that scales to 2^64 or beyond returns `Error::BadPartition` instead of saturating the cast.
+- An all-periodic device kind other than 0, 1, or 2 returns `Error::UnknownDevice` (`unknown or unsupported all-periodic device kind`) instead of `Error::Device`, which remains the missing-`libvesin` failure.
+- An infinite value in the open-cell `floor_i32` quotient returns `Error::Overflow`. NaN still returns `Error::NonFinite`.
+- Return `Error::Overflow` from `replicate_graph` when a replicated neighbour index does not fit in `u32`.
+- Validate `CellGraph` (including `copies == 1` and CSR offset/length invariants) in `replicate_graph`, and guard the `n * k` distance buffer allocation in the 3-argument `linkcell::Neighbours` C++ constructor against `std::size_t` wraparound.
+- `scripts/prove-published-install.sh` pins `RECIPE_COMMIT` to the `0.7.0` staged-recipes commit (`3b7e6931`).
+
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
