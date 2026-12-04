@@ -9,7 +9,7 @@ CHECKS=${CHECKS:-$SCRIPT_DIR/prove-published}
 # recipe parser can be checked without creating a work directory.
 ROOT=${PROVE_ROOT:-}
 LOG_DIR=${PROVE_LOG_DIR:-}
-RECIPE_COMMIT=40bcf867ec2d2361d4ebac30bcc0efa407f21a83
+RECIPE_COMMIT=45e8ad1f0b4139929303d5f880c1e84a94422bfa
 RECIPE_URL=https://raw.githubusercontent.com/HaoZeke/staged-recipes/${RECIPE_COMMIT}/recipes/linkcell
 
 log() { printf '%s\n' "$*"; }
