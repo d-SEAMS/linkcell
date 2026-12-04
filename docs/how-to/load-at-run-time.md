@@ -15,7 +15,7 @@ A host that builds no Rust takes it from a wrap that lays `packaging/linkcell-he
 [wrap-git]
 directory = linkcell-headers
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.7.0
+revision = v0.8.0
 depth = 1
 patch_directory = linkcell-headers
 
