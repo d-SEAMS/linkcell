@@ -428,10 +428,17 @@ pub fn pairs_within_columns(
 /// still allocated on the caller's thread: glibc gives a large block on
 /// a worker its own heap and unmaps it when the block is freed, so the
 /// next call would fault every page again.
+///
+/// An in-place scope waits on its own latch. A host thread can therefore
+/// call from a destructor after its Rayon thread-local latch is gone.
 pub(crate) fn in_pool<R: Send>(hits: usize, work: impl FnOnce() -> R + Send) -> R {
     #[cfg(feature = "parallel")]
     if walk_threads(hits) > 1 && rayon::current_thread_index().is_none() {
-        return rayon::scope(|_| work());
+        let mut result = None;
+        rayon::in_place_scope(|scope| {
+            scope.spawn(|_| result = Some(work()));
+        });
+        return result.expect("scoped row search returned");
     }
     let _ = hits;
     work()

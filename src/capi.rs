@@ -51,7 +51,14 @@ fn with_threads<R: Send>(work: impl FnOnce() -> R + Send) -> R {
         let pool = crate::place::build_pool(n);
         *guard = Some(Slot { n, pool });
     }
-    guard.as_ref().unwrap().pool.install(work)
+    // The host can call while its Rayon thread-local latch is being destroyed.
+    // Wait on the scope's latch and run the search on the selected pool.
+    let pool = &guard.as_ref().unwrap().pool;
+    let mut result = None;
+    pool.in_place_scope(|scope| {
+        scope.spawn(|_| result = Some(work()));
+    });
+    result.expect("scoped search returned")
 }
 
 /// Run a k-nearest search on the calling thread, with the workers of the

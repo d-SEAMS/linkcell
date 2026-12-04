@@ -854,7 +854,7 @@ fn bad_arguments_are_errors() {
 #[cfg(feature = "capi")]
 mod c_abi {
     use super::*;
-    use std::ffi::{c_char, c_void, CStr};
+    use std::ffi::{c_char, c_int, c_void, CStr};
 
     // The structs and codes are written out here as a C host compiles
     // them, and not taken from the crate, so a change of layout or of a
@@ -879,6 +879,7 @@ mod c_abi {
     const CLOSED: u32 = 1;
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct LcCell {
         h: [f64; 9],
         origin: [f64; 3],
@@ -1011,6 +1012,7 @@ mod c_abi {
         fn lc_abi_stamp(out: *mut LcAbi) -> i32;
         fn lc_abi_compatible(host: *const LcAbi) -> i32;
         fn lc_row_ops_get(out: *mut LcRowOps) -> i32;
+        fn lc_set_threads(n: c_int);
     }
 
     /// The operations table, every member this file calls checked.
@@ -1932,6 +1934,60 @@ mod c_abi {
         .join()
         .unwrap();
         assert_eq!(EXIT_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Rebuild a host-owned row grid from the thread-local destructor.
+    struct RowBuildAtExit {
+        xyz: Vec<[f64; 3]>,
+        cell: LcCell,
+        builds: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Drop for RowBuildAtExit {
+        fn drop(&mut self) {
+            let ops = ops();
+            let live = Grid::build(&ops, &args(&self.xyz, &self.cell, PPP, 2.0))
+                .expect("destructor row build");
+            assert_eq!(live.info().points, self.xyz.len() as u64);
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn row_build_during_teardown(threads: c_int) {
+        let builds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        unsafe { lc_set_threads(threads) };
+        let h = ortho(20.0, 20.0, 20.0);
+        let xyz = points(h, 4096, 0.0, 1.0, 19);
+        let cell = raw(h);
+        let builds_worker = builds.clone();
+        std::thread::spawn(move || {
+            thread_local! {
+                static AT_EXIT: std::cell::RefCell<Option<RowBuildAtExit>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            AT_EXIT.with(|slot| {
+                *slot.borrow_mut() = Some(RowBuildAtExit {
+                    xyz: xyz.clone(),
+                    cell,
+                    builds: builds_worker.clone(),
+                });
+            });
+            let ops = ops();
+            let live = Grid::build(&ops, &args(&xyz, &cell, PPP, 2.0)).expect("live build");
+            assert_eq!(live.info().points, xyz.len() as u64);
+        })
+        .join()
+        .expect("destructor row build must not panic the worker");
+        assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 1);
+        unsafe { lc_set_threads(0) };
+    }
+
+    #[test]
+    fn a_row_build_during_thread_teardown_uses_the_selected_pool() {
+        for threads in [0, 2] {
+            row_build_during_teardown(threads);
+        }
     }
 }
 
