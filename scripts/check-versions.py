@@ -24,6 +24,7 @@ SNIPPETS = [
     "README.md",
     "docs/how-to/embed-c.md",
     "docs/how-to/embed-cpp.md",
+    "docs/how-to/load-at-run-time.md",
     "tests/cmake-consumer/CMakeLists.txt",
 ]
 
@@ -38,10 +39,15 @@ def copies():
     for package in toml("Cargo.lock")["package"]:
         if package["name"] in ("linkcell", "linkcell-python"):
             yield f"Cargo.lock {package['name']}", package["version"]
-    meson = (ROOT / "meson.build").read_text(encoding="utf-8")
-    project = re.search(r"^project\((.*?)^\)", meson, re.M | re.S)
-    found = re.findall(r"^\s*version:\s*'([^']*)'", project.group(1), re.M) if project else []
-    yield "meson.build project()", found[0] if len(found) == 1 else found
+    for rel in ("meson.build", "packaging/linkcell-headers/meson.build"):
+        meson = (ROOT / rel).read_text(encoding="utf-8")
+        project = re.search(r"^project\((.*?)^\)", meson, re.M | re.S)
+        found = re.findall(r"^\s*version:\s*'([^']*)'", project.group(1), re.M) if project else []
+        yield f"{rel} project()", found[0] if len(found) == 1 else found
+    python_test = "tests/python/test_knearest.py"
+    text = (ROOT / python_test).read_text(encoding="utf-8")
+    found = re.findall(r"""^\s*assert linkcell\.__version__ == ["']([^"']+)["']$""", text, re.M)
+    yield python_test, found[0] if len(found) == 1 else found
     cff = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
     found = re.findall(r"^version:\s*['\"]?([^'\"\s]+)", cff, re.M)
     yield "CITATION.cff", found[0] if len(found) == 1 else found
