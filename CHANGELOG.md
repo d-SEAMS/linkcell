@@ -10,6 +10,13 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.1] - 2026-12-04
+
+### Fixed
+
+- A host can rebuild a periodic row grid in a thread-local destructor when using the default or an explicitly selected Rayon pool.
+
+
 ## [0.8.0] - 2026-12-02
 
 ### Added
