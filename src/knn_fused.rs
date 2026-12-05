@@ -89,15 +89,31 @@ impl ScratchPool {
     }
 }
 
+const fn empty_scratch() -> ScratchPool {
+    ScratchPool {
+        hist: Vec::new(),
+        base: Vec::new(),
+        chunk_base: Vec::new(),
+        scratches: Vec::new(),
+    }
+}
+
 thread_local! {
-    static SCRATCH: RefCell<ScratchPool> = const {
-        RefCell::new(ScratchPool {
-            hist: Vec::new(),
-            base: Vec::new(),
-            chunk_base: Vec::new(),
-            scratches: Vec::new(),
-        })
-    };
+    static SCRATCH: RefCell<ScratchPool> = const { RefCell::new(empty_scratch()) };
+}
+
+/// The standing scratch, or a fresh pool when that slot is already gone.
+fn with_scratch<R>(body: impl FnOnce(&mut ScratchPool) -> R) -> R {
+    let mut body = Some(body);
+    if let Ok(value) = SCRATCH.try_with(|slot| {
+        let run = body.take().expect("scratch body");
+        run(&mut slot.borrow_mut())
+    }) {
+        return value;
+    }
+    let mut local = empty_scratch();
+    let run = body.take().expect("scratch body");
+    run(&mut local)
 }
 
 struct OmpCtx {
@@ -449,8 +465,7 @@ pub(super) fn run(
         .map(|row| row.as_mut_ptr())
         .unwrap_or(std::ptr::null_mut());
 
-    SCRATCH.with(|slot| {
-        let pool = &mut *slot.borrow_mut();
+    with_scratch(|pool| {
         pool.prepare(threads, ncell, k);
         // Field pointers come from one raw mesh pointer. Phases before
         // select write disjoint ranges through them. Select then reads
