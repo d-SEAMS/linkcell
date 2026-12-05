@@ -632,6 +632,47 @@ pub unsafe extern "C" fn lc_vesin_free(neighbors: *mut VesinNeighborList) {
 mod tests {
     use super::*;
 
+    fn text_at(ptr: *const c_char) -> String {
+        assert!(!ptr.is_null());
+        // SAFETY: `set_last` returns a NUL-terminated string that stays
+        // valid until the next call on this thread.
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The probe is registered before `LAST`, so its destructor runs after
+    /// `LAST` has been destroyed.
+    #[test]
+    fn error_text_after_its_slot_is_destroyed_is_static() {
+        struct Probe(std::sync::mpsc::Sender<std::thread::Result<String>>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let caught = std::panic::catch_unwind(|| text_at(set_last("late")));
+                let _ = self.0.send(caught);
+            }
+        }
+        thread_local! {
+            static AT_EXIT: RefCell<Option<Probe>> = const { RefCell::new(None) };
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            AT_EXIT.with(|_| {});
+            assert_eq!(text_at(set_last("live")), "live");
+            AT_EXIT.with(|slot| *slot.borrow_mut() = Some(Probe(tx)));
+        })
+        .join()
+        .expect("worker panicked before its thread-local destructor");
+        let text = rx
+            .recv()
+            .expect("teardown destructor did not run")
+            .expect("set_last panicked during thread teardown");
+        assert_eq!(
+            text,
+            "linkcell: error text unavailable during thread teardown"
+        );
+    }
+
     #[test]
     fn options_match_the_vesin_layout() {
         assert_eq!(std::mem::size_of::<VesinOptions>(), 48);
