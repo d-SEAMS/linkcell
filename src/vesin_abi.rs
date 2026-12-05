@@ -396,9 +396,14 @@ thread_local! {
 
 fn set_last(msg: &str) -> *const c_char {
     let c = CString::new(msg).unwrap_or_else(|_| CString::new("error").expect("plain"));
-    LAST.with(|slot| {
+    LAST.try_with(|slot| {
         *slot.borrow_mut() = c;
         slot.borrow().as_ptr()
+    })
+    .unwrap_or_else(|_| {
+        // The slot is gone. This static sentence is not freed, and it
+        // is not null.
+        c"linkcell: error text unavailable during thread teardown".as_ptr()
     })
 }
 

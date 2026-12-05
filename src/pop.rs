@@ -82,7 +82,7 @@ pub fn efficiencies(useful: &[u64], wall_ns: u64) -> (f64, f64, f64) {
 }
 
 fn slot() -> usize {
-    SLOT.with(|cell| {
+    SLOT.try_with(|cell| {
         let cur = cell.get();
         if cur != usize::MAX {
             return cur;
@@ -91,12 +91,14 @@ fn slot() -> usize {
         cell.set(id);
         id
     })
+    .unwrap_or(0)
 }
 
 /// Worker slot for this thread. A caller outside the pool folds its
 /// serial time into worker 0, which is the master in the POP model.
+/// A destroyed slot uses worker 0 as well.
 fn worker_slot() -> usize {
-    let in_pool = IN_POOL.with(|cell| cell.get());
+    let in_pool = IN_POOL.try_with(|cell| cell.get()).unwrap_or(false);
     if in_pool {
         slot()
     } else {
@@ -114,7 +116,7 @@ pub fn prepare() {
     #[cfg(feature = "parallel")]
     {
         rayon::broadcast(|_| {
-            IN_POOL.with(|cell| cell.set(true));
+            let _ = IN_POOL.try_with(|cell| cell.set(true));
             let _ = slot();
         });
         NTHREADS.store(crate::pool_width(), Ordering::Relaxed);

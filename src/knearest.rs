@@ -956,7 +956,7 @@ thread_local! {
 fn force_fused() -> bool {
     #[cfg(test)]
     {
-        FORCE_FUSED.with(|cell| cell.get())
+        FORCE_FUSED.try_with(|cell| cell.get()).unwrap_or(false)
     }
     #[cfg(not(test))]
     {
@@ -968,7 +968,7 @@ fn force_fused() -> bool {
 fn force_legacy() -> bool {
     #[cfg(test)]
     {
-        FORCE_LEGACY.with(|cell| cell.get())
+        FORCE_LEGACY.try_with(|cell| cell.get()).unwrap_or(false)
     }
     #[cfg(not(test))]
     {
@@ -2818,16 +2818,16 @@ mod fused_agree {
     }
 
     fn with_fused<T>(body: impl FnOnce() -> T) -> T {
-        FORCE_FUSED.with(|cell| cell.set(true));
+        let _ = FORCE_FUSED.try_with(|cell| cell.set(true));
         let out = body();
-        FORCE_FUSED.with(|cell| cell.set(false));
+        let _ = FORCE_FUSED.try_with(|cell| cell.set(false));
         out
     }
 
     fn with_legacy<T>(body: impl FnOnce() -> T) -> T {
-        FORCE_LEGACY.with(|cell| cell.set(true));
+        let _ = FORCE_LEGACY.try_with(|cell| cell.set(true));
         let out = body();
-        FORCE_LEGACY.with(|cell| cell.set(false));
+        let _ = FORCE_LEGACY.try_with(|cell| cell.set(false));
         out
     }
 
