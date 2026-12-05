@@ -183,18 +183,21 @@ pub(crate) fn run<S: Default + 'static>(
 type ErasedSpawn = *const (dyn Fn(Box<dyn FnOnce() + Send + 'static>) + 'static);
 
 thread_local! {
-    static INSTALLED: std::cell::Cell<Option<(usize, ErasedSpawn)>> =
-        const { std::cell::Cell::new(None) };
+    static INSTALLED: crate::tls::Slot<std::cell::Cell<Option<(usize, ErasedSpawn)>>> =
+        const { crate::tls::Slot::new(std::cell::Cell::new(None)) };
 }
 
 /// Searches `body` starts on this thread use `width` workers started by
 /// `spawn`, until `body` returns.
+///
+/// When the slot is already gone, `body` runs on this thread with no pool.
 #[cfg_attr(not(all(feature = "capi", feature = "parallel")), allow(dead_code))]
 pub(crate) fn install<R>(width: usize, spawn: Spawn<'_>, body: impl FnOnce() -> R) -> R {
     struct Restore(Option<(usize, ErasedSpawn)>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            INSTALLED.with(|slot| slot.set(self.0));
+            let prev = self.0;
+            let _ = INSTALLED.try_with(|slot| slot.set(prev));
         }
     }
     // SAFETY: lifetime erased; the slot is restored before `spawn` dies.
@@ -203,31 +206,45 @@ pub(crate) fn install<R>(width: usize, spawn: Spawn<'_>, body: impl FnOnce() -> 
             spawn,
         )
     };
-    let _restore = Restore(INSTALLED.with(|slot| slot.replace(Some((width, erased)))));
-    body()
+    match INSTALLED.try_with(|slot| slot.replace(Some((width, erased)))) {
+        Ok(prev) => {
+            let _restore = Restore(prev);
+            body()
+        }
+        Err(_) => body(),
+    }
 }
 
 /// Whether a caller on this thread chose the workers with [`install`].
 #[cfg(linkcell_openmp)]
 pub(crate) fn installed() -> bool {
-    INSTALLED.with(|slot| slot.get()).is_some()
+    INSTALLED
+        .try_with(|slot| slot.get().is_some())
+        .unwrap_or(false)
 }
 
 /// Workers and pool for a search on this thread: the ones [`install`]
 /// set, or else the current Rayon pool.
+///
+/// Width 1 and no pool when the slot has already been destroyed.
 pub(crate) fn with_current<R>(body: impl FnOnce(usize, Option<Spawn<'_>>) -> R) -> R {
-    if let Some((width, spawn)) = INSTALLED.with(|slot| slot.get()) {
-        // SAFETY: `install` is still running on this thread.
-        let spawn: Spawn<'_> = unsafe { &*spawn };
-        return body(width, Some(spawn));
-    }
-    #[cfg(feature = "parallel")]
-    {
-        let spawn = |job: Box<dyn FnOnce() + Send + 'static>| rayon::spawn(job);
-        body(rayon::current_num_threads(), Some(&spawn))
-    }
-    #[cfg(not(feature = "parallel"))]
-    {
-        body(1, None)
+    match INSTALLED.try_with(|slot| slot.get()) {
+        Ok(Some((width, spawn))) => {
+            // SAFETY: `install` is still running on this thread.
+            let spawn: Spawn<'_> = unsafe { &*spawn };
+            body(width, Some(spawn))
+        }
+        Err(_) => body(1, None),
+        Ok(None) => {
+            #[cfg(feature = "parallel")]
+            {
+                let spawn = |job: Box<dyn FnOnce() + Send + 'static>| rayon::spawn(job);
+                body(rayon::current_num_threads(), Some(&spawn))
+            }
+            #[cfg(not(feature = "parallel"))]
+            {
+                body(1, None)
+            }
+        }
     }
 }

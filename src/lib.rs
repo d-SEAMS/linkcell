@@ -233,20 +233,61 @@ pub use simd::{avx512_ready, simd_path};
 pub use simd::{simd_timing, SimdTiming};
 pub use skin::SkinList;
 
+/// Thread-local slots that std marks destroyed.
+///
+/// A `const` thread-local whose value does not need drop is a bare
+/// `#[thread_local]` static. [`std::thread::LocalKey::try_with`] then
+/// never fails, including while the thread is being torn down.
+/// [`Slot`] holds an empty `Box` so the value needs drop. std registers
+/// a destructor, and a later read returns [`std::thread::AccessError`]
+/// instead of panicking in [`std::thread::LocalKey::with`].
+pub(crate) mod tls {
+    use std::ops::Deref;
+
+    pub(crate) struct Slot<T> {
+        value: T,
+        // Empty, and only here so `needs_drop::<Slot<T>>()` is true.
+        _drop: Option<Box<u8>>,
+    }
+
+    impl<T> Slot<T> {
+        pub(crate) const fn new(value: T) -> Self {
+            Self { value, _drop: None }
+        }
+    }
+
+    impl<T> Deref for Slot<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            &self.value
+        }
+    }
+}
+
 #[cfg(feature = "parallel")]
 thread_local! {
-    static ON_CALLER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ON_CALLER: tls::Slot<std::cell::Cell<bool>> =
+        const { tls::Slot::new(std::cell::Cell::new(false)) };
 }
 
 /// True while a search asked to run on one thread is on the calling thread.
+///
+/// Also true when that slot has already been destroyed, so a search
+/// started from a thread-local destructor stays on this thread.
 #[cfg(feature = "parallel")]
 pub(crate) fn on_caller() -> bool {
-    rayon::current_thread_index().is_none() && ON_CALLER.with(std::cell::Cell::get)
+    match ON_CALLER.try_with(|flag| flag.get()) {
+        Ok(flag) => rayon::current_thread_index().is_none() && flag,
+        Err(_) => true,
+    }
 }
 
 /// Threads the walk may split over. A one-thread search on the caller is
 /// one: asked from outside a pool, rayon builds its global pool at
 /// `RAYON_NUM_THREADS` or the cpu count, and the walk then splits over it.
+///
+/// One, and no pool, when this thread's slot has already been destroyed.
 #[cfg(feature = "parallel")]
 pub(crate) fn pool_width() -> usize {
     if on_caller() {
@@ -257,15 +298,20 @@ pub(crate) fn pool_width() -> usize {
 }
 
 /// Runs `work` on this thread as a one-thread search.
+///
+/// When the slot is already gone, `work` still runs on this thread.
 #[cfg(all(feature = "parallel", feature = "capi"))]
 pub(crate) fn run_on_caller<R>(work: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
+    struct Restore(Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            ON_CALLER.with(|flag| flag.set(self.0));
+            if let Some(prev) = self.0.take() {
+                let _ = ON_CALLER.try_with(|flag| flag.set(prev));
+            }
         }
     }
-    let _restore = Restore(ON_CALLER.with(|flag| flag.replace(true)));
+    let prev = ON_CALLER.try_with(|flag| flag.replace(true)).ok();
+    let _restore = Restore(prev);
     work()
 }
 
@@ -275,3 +321,121 @@ mod capi;
 mod tune;
 #[cfg(feature = "capi")]
 pub use capi::*;
+
+#[cfg(all(test, feature = "parallel"))]
+mod tls_teardown {
+    use std::sync::mpsc::{self, Sender};
+
+    struct Report {
+        live_on_caller: bool,
+        live_width: usize,
+        live_path: &'static str,
+        live_pairs: Vec<crate::Pair>,
+        at_exit: Result<Outcome, String>,
+    }
+
+    struct Outcome {
+        on_caller: bool,
+        width: usize,
+        path: &'static str,
+        pairs: Vec<crate::Pair>,
+    }
+
+    struct Probe {
+        tx: Sender<Report>,
+        live_on_caller: bool,
+        live_width: usize,
+        live_path: &'static str,
+        live_pairs: Vec<crate::Pair>,
+        xyz: [[f64; 3]; 2],
+        cell: crate::Cell,
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Outcome {
+                on_caller: crate::on_caller(),
+                width: crate::pool_width(),
+                path: crate::simd::select().name(),
+                pairs: crate::pairs_within(&self.xyz, &self.cell, 1.0, None, None, true)
+                    .expect("teardown search"),
+            }));
+            let _ = self.tx.send(Report {
+                live_on_caller: self.live_on_caller,
+                live_width: self.live_width,
+                live_path: self.live_path,
+                live_pairs: self.live_pairs.clone(),
+                at_exit: caught.map_err(panic_text),
+            });
+        }
+    }
+
+    fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+        payload
+            .downcast_ref::<&str>()
+            .copied()
+            .map(str::to_string)
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic".to_string())
+    }
+
+    #[cfg(feature = "capi")]
+    #[test]
+    fn run_on_caller_is_one_thread_until_it_returns() {
+        assert!(!crate::on_caller());
+        let width = crate::pool_width();
+        assert!(width >= 1);
+        crate::run_on_caller(|| {
+            assert!(crate::on_caller());
+            assert_eq!(crate::pool_width(), 1);
+        });
+        assert!(!crate::on_caller());
+        assert_eq!(crate::pool_width(), width);
+    }
+
+    /// The probe is registered before the library slots, so its destructor
+    /// runs after those slots have been destroyed.
+    #[test]
+    fn a_search_during_thread_teardown_runs_on_the_caller() {
+        let xyz = [[0.2, 0.0, 0.0], [9.4, 0.0, 0.0]];
+        let cell = crate::Cell::ortho(10.0, 10.0, 10.0).expect("cell");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            thread_local! {
+                static AT_EXIT: std::cell::RefCell<Option<Probe>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            AT_EXIT.with(|_| {});
+            let live_on_caller = crate::on_caller();
+            let live_width = crate::pool_width();
+            let live_path = crate::simd::select().name();
+            let live_pairs =
+                crate::pairs_within(&xyz, &cell, 1.0, None, None, true).expect("live search");
+            AT_EXIT.with(|slot| {
+                *slot.borrow_mut() = Some(Probe {
+                    tx,
+                    live_on_caller,
+                    live_width,
+                    live_path,
+                    live_pairs,
+                    xyz,
+                    cell,
+                });
+            });
+        })
+        .join()
+        .expect("worker panicked before its thread-local destructor");
+        let report = rx.recv().expect("teardown destructor did not run");
+        assert!(!report.live_on_caller);
+        assert!(report.live_width >= 1);
+        let at_exit = report
+            .at_exit
+            .unwrap_or_else(|msg| panic!("teardown search panicked: {msg}"));
+        assert!(at_exit.on_caller);
+        assert_eq!(at_exit.width, 1);
+        assert_eq!(at_exit.path, report.live_path);
+        assert_eq!(at_exit.pairs, report.live_pairs);
+        assert_eq!(at_exit.pairs.len(), 1);
+        assert_eq!((at_exit.pairs[0].i, at_exit.pairs[0].j), (0, 1));
+    }
+}

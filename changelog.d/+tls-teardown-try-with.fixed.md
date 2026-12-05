@@ -1,0 +1,1 @@
+A search that runs while its thread is being torn down, after the thread-local used by `on_caller` or the pool width has been destroyed, runs on the caller with one thread. SIMD selection reads its test override with `try_with` and otherwise uses `LINKCELL_SIMD` or the native path. It no longer panics or reports an internal error with no message.
