@@ -59,8 +59,11 @@ thread_local! {
 /// Path for the next fold or scan.
 ///
 /// A test override wins, then `LINKCELL_SIMD`, then [`native`].
+/// An override this CPU cannot run is scalar. The override slot does
+/// not need drop. If `try_with` fails, selection uses `LINKCELL_SIMD`,
+/// or else [`native`].
 pub(crate) fn select() -> Path {
-    if let Some(path) = FORCE.with(|slot| slot.get()) {
+    if let Ok(Some(path)) = FORCE.try_with(|slot| slot.get()) {
         return if path.usable() { path } else { Path::Scalar };
     }
     if let Some(path) = env_path() {
@@ -228,7 +231,9 @@ pub(crate) struct ForceGuard {
 /// do not see this thread's override.
 #[cfg(test)]
 pub(crate) fn force(path: Path) -> ForceGuard {
-    let prev = FORCE.with(|slot| slot.replace(Some(path)));
+    let prev = FORCE
+        .try_with(|slot| slot.replace(Some(path)))
+        .unwrap_or(None);
     ForceGuard { prev }
 }
 
@@ -236,7 +241,7 @@ pub(crate) fn force(path: Path) -> ForceGuard {
 impl Drop for ForceGuard {
     fn drop(&mut self) {
         let prev = self.prev;
-        FORCE.with(|slot| slot.set(prev));
+        let _ = FORCE.try_with(|slot| slot.set(prev));
     }
 }
 

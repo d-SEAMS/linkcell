@@ -138,7 +138,7 @@ thread_local! {
 
 /// The hook the calling thread set, read before the search enters the pool.
 fn take_continuation() -> Option<Continuation> {
-    CONTINUATION.with(|slot| slot.get())
+    CONTINUATION.try_with(|slot| slot.get()).ok().flatten()
 }
 
 fn run_continuation(cont: Option<Continuation>) {
@@ -159,7 +159,7 @@ pub extern "C" fn lc_set_continuation(
     ctx: *mut std::ffi::c_void,
     cb: Option<extern "C" fn(*mut std::ffi::c_void)>,
 ) {
-    CONTINUATION.with(|slot| {
+    let _ = CONTINUATION.try_with(|slot| {
         slot.set(cb.map(|cb| Continuation {
             ctx: ctx as usize,
             cb: cb as usize,
@@ -2735,7 +2735,10 @@ fn xyz_bits(xyz: &[[f64; 3]]) -> Vec<u64> {
 }
 
 fn take_open(key: &OpenKey) -> Option<Vec<lc_pair>> {
-    let parked = PARKED_OPEN.with(|slot| slot.borrow_mut().take())?;
+    let parked = PARKED_OPEN
+        .try_with(|slot| slot.borrow_mut().take())
+        .ok()
+        .flatten()?;
     let same = parked.key.periodic == key.periodic
         && parked.key.cutoff == key.cutoff
         && parked.key.cell_hint == key.cell_hint
@@ -2753,7 +2756,7 @@ fn take_open(key: &OpenKey) -> Option<Vec<lc_pair>> {
 }
 
 fn park_open(key: OpenKey, rows: Vec<lc_pair>) {
-    PARKED_OPEN.with(|slot| {
+    let _ = PARKED_OPEN.try_with(|slot| {
         *slot.borrow_mut() = Some(ParkedOpen { key, rows });
     });
 }
@@ -3025,7 +3028,10 @@ thread_local! {
 /// The parked rows when every input matches and they hold the
 /// distances `out` asks for. Any other call drops them.
 fn take_csr(key: impl FnOnce() -> OpenKey, out: CsrOut) -> Option<crate::PairCsr> {
-    let parked = PARKED_CSR.with(|slot| slot.borrow_mut().take())?;
+    let parked = PARKED_CSR
+        .try_with(|slot| slot.borrow_mut().take())
+        .ok()
+        .flatten()?;
     let d2 = out.d2.is_null() || parked.rows.dist2.len() == parked.rows.cols.len();
     (d2 && parked.key == key()).then_some(parked.rows)
 }
@@ -3049,12 +3055,14 @@ unsafe fn deliver_csr(
         *need_cols = rows.cols.len();
     }
     if out.query_only {
-        PARKED_CSR.with(|slot| *slot.borrow_mut() = Some(ParkedCsr { key: key(), rows }));
+        let _ =
+            PARKED_CSR.try_with(|slot| *slot.borrow_mut() = Some(ParkedCsr { key: key(), rows }));
         clear_error();
         return 0;
     }
     if out.cap_offsets < rows.offsets.len() || out.cap_cols < rows.cols.len() {
-        PARKED_CSR.with(|slot| *slot.borrow_mut() = Some(ParkedCsr { key: key(), rows }));
+        let _ =
+            PARKED_CSR.try_with(|slot| *slot.borrow_mut() = Some(ParkedCsr { key: key(), rows }));
         return fail_msg(CSR_SHORT);
     }
     unsafe {
@@ -3206,7 +3214,10 @@ fn same_bits(a: &[[f64; 3]], b: &[[f64; 3]]) -> bool {
 /// The parked search when every input matches. Any other call drops it,
 /// so a parked search never outlives the next call on this thread.
 fn take_parked(key: &PairKey<'_>) -> Option<crate::pairs::Found> {
-    let parked = PARKED_PAIRS.with(|slot| slot.borrow_mut().take())?;
+    let parked = PARKED_PAIRS
+        .try_with(|slot| slot.borrow_mut().take())
+        .ok()
+        .flatten()?;
     let mask_same = match (&parked.mask, key.mask) {
         (None, None) => true,
         (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| x == (y != 0)),
@@ -3235,7 +3246,7 @@ fn park(key: &PairKey<'_>, found: crate::pairs::Found) {
         half: key.half,
         found,
     };
-    PARKED_PAIRS.with(|slot| *slot.borrow_mut() = Some(parked));
+    let _ = PARKED_PAIRS.try_with(|slot| *slot.borrow_mut() = Some(parked));
 }
 
 #[allow(clippy::type_complexity)]
