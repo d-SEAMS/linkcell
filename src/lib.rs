@@ -275,12 +275,14 @@ thread_local! {
 ///
 /// Also true when that slot has already been destroyed, so a search
 /// started from a thread-local destructor stays on this thread.
+///
+/// A pool worker never reads the slot, so it registers no destructor.
 #[cfg(feature = "parallel")]
 pub(crate) fn on_caller() -> bool {
-    match ON_CALLER.try_with(|flag| flag.get()) {
-        Ok(flag) => rayon::current_thread_index().is_none() && flag,
-        Err(_) => true,
+    if rayon::current_thread_index().is_some() {
+        return false;
     }
+    ON_CALLER.try_with(|flag| flag.get()).unwrap_or(true)
 }
 
 /// Threads the walk may split over. A one-thread search on the caller is
