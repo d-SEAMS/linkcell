@@ -770,8 +770,9 @@ fn a_release_directory_in_the_path_keeps_the_compiled_profile() {
         }
         return;
     }
-    let root = PathBuf::from("/tmp/release/probe");
-    let _remove = RemoveDir(root.clone());
+    let scratch_dir = scratch("profile-probe");
+    let _remove = RemoveDir(scratch_dir.clone());
+    let root = scratch_dir.join("release").join("probe");
     let dest = root.join("debug/build/linkcell/hash/out/row_grid_hosts");
     std::fs::create_dir_all(dest.parent().expect("probe parent")).expect("probe directory");
     let exe = std::env::current_exe().expect("test executable path");
