@@ -776,7 +776,10 @@ fn a_release_directory_in_the_path_keeps_the_compiled_profile() {
     let dest = root.join("debug/build/linkcell/hash/out/row_grid_hosts");
     std::fs::create_dir_all(dest.parent().expect("probe parent")).expect("probe directory");
     let exe = std::env::current_exe().expect("test executable path");
-    std::fs::copy(&exe, &dest).expect("copy the test executable");
+    // Copy via a child process so this multi-threaded test binary never holds
+    // a writable descriptor to `dest` across a sibling thread's fork/exec,
+    // which otherwise fails execve with ETXTBSY on Linux.
+    run(Command::new("cp").arg("--").arg(&exe).arg(&dest));
     let mut cmd = Command::new(&dest);
     cmd.env("LINKCELL_PATH_PROBE", "1")
         .arg("--exact")
