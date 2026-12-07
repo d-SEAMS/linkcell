@@ -46,6 +46,29 @@ fn target_is(key: &str, value: &str) -> bool {
     std::env::var(key).ok().as_deref() == Some(value)
 }
 
+fn cflags_select_isa(target: &str) -> bool {
+    let keys = [
+        "CFLAGS".to_string(),
+        "TARGET_CFLAGS".to_string(),
+        format!("CFLAGS_{target}"),
+        format!("CFLAGS_{}", target.replace('-', "_")),
+    ];
+    let mut found = false;
+    for key in &keys {
+        println!("cargo:rerun-if-env-changed={key}");
+        if let Ok(value) = std::env::var(key) {
+            if value.split_whitespace().any(|tok| {
+                tok.starts_with("-march=")
+                    || tok.starts_with("-mtune=")
+                    || tok.starts_with("-mcpu=")
+            }) {
+                found = true;
+            }
+        }
+    }
+    found
+}
+
 /// Compile `src/knn_region.c` with OpenMP for the target, through the `cc`
 /// crate so `CC`, the target triple and cross compilers are honoured.
 /// On glibc Linux and macOS a failure is a build error. musl and other
@@ -86,12 +109,20 @@ fn compile_knn_region() -> bool {
     {
         build.compiler("gcc");
     }
+    let bb_wrapper = std::env::var_os("BB_FULL_TARGET").is_some();
+    println!("cargo:rerun-if-env-changed=BB_FULL_TARGET");
     build
         .file("src/knn_region.c")
         .flag("-pthread")
-        .opt_level(2)
         .warnings(true)
         .extra_warnings(true);
+    if bb_wrapper {
+        // BinaryBuilder's compiler wrapper selects the target ISA and rejects
+        // cc's default architecture flags.
+        build.no_default_flags(true).flag("-O2").flag("-fPIC");
+    } else {
+        build.opt_level(2);
+    }
     if let Some(prefix) = &macos_libomp {
         build
             .flag("-Xpreprocessor")
@@ -102,12 +133,13 @@ fn compile_knn_region() -> bool {
     }
     // The region coordinates threads and does no arithmetic worth
     // vectorising. Pin the x86_64 baseline so no host-specific ISA reaches
-    // a path that is not runtime-dispatched.
+    // a path that is not runtime-dispatched, unless the caller's toolchain
+    // wrapper or CFLAGS already selects the target ISA.
     if target_is("CARGO_CFG_TARGET_ARCH", "x86_64") {
-        build
-            .flag("-march=x86-64")
-            .flag("-mtune=generic")
-            .flag("-fno-tree-vectorize");
+        if !bb_wrapper && !cflags_select_isa(&target) {
+            build.flag("-march=x86-64").flag("-mtune=generic");
+        }
+        build.flag("-fno-tree-vectorize");
     }
     if let Err(err) = build.try_compile("knnregion") {
         if required {
