@@ -52,7 +52,7 @@ and an instruction-set audit of the release library against `isa-allow.toml`.
 
 A release commit sets the version in
 `Cargo.toml`, `python/Cargo.toml`, `pyproject.toml`, `meson.build`,
-`CITATION.cff`, the wrap snippets in `README.md` and `docs/how-to/embed-c.md`,
+`CITATION.cff`, the wrap snippets in `README.md` and `docs/orgmode/how-to/embed-c.org`,
 and `tests/python/test_knearest.py`, then runs
 `towncrier build --version X.Y.Z`. Pushing the `vX.Y.Z` tag publishes the
 crate to crates.io and the wheels to PyPI. seams-core then pins that tag

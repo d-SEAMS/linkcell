@@ -17,17 +17,15 @@ def main():
         rel = m.group(1).rstrip("/")
         if rel.startswith("api/"):
             continue
-        page = "docs/" + (rel or "index") + ".md"
+        page = "docs/orgmode/" + (rel or "index") + ".org"
         if not (ROOT / page).is_file():
             errors.append(f"llms.txt links {m.group(0)} but {page} does not exist")
         pages.add(page)
     for m in re.finditer(re.escape(BLOB) + r"([^)\s]+)", text):
         if not (ROOT / m.group(1)).is_file():
             errors.append(f"llms.txt links missing file {m.group(1)}")
-    for page in sorted((ROOT / "docs").rglob("*.md")):
+    for page in sorted((ROOT / "docs" / "orgmode").rglob("*.org")):
         rel = page.relative_to(ROOT).as_posix()
-        if rel.startswith("docs/assets/"):
-            continue
         if rel not in pages:
             errors.append(f"llms.txt does not list {rel}")
     if errors:
