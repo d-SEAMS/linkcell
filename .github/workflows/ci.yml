@@ -53,10 +53,10 @@ jobs:
           python-version: "3.12"
       - name: Site
         run: |
-          mkdir -p docs/assets
-          cp -a assets/branding docs/assets/branding
-          python -m pip install "mkdocs==1.6.1" "mkdocs-material==9.5.49"
-          mkdocs build --strict --site-dir _site
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pandoc
+          python -m pip install "sphinx>=8" "shibuya" "sphinx-copybutton"
+          python3 docs/build.py --output _site
       - name: Rust API reference
         env:
           RUSTDOCFLAGS: -D warnings --extend-css assets/rustdoc/dseams-rustdoc.css --html-before-content assets/rustdoc/dseams-rustdoc-before.html --html-in-header assets/rustdoc/dseams-rustdoc-head.html

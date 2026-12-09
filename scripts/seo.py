@@ -193,10 +193,6 @@ def validate(root: Path) -> None:
     print(f"SEO validated for {len(pages)} HTML pages")
 
 
-def on_post_build(config, **kwargs) -> None:
-    enhance(Path(config["site_dir"]))
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("site", type=Path)

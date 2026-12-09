@@ -3,7 +3,7 @@
 # A host that loads liblinkcell at run time needs the declarations and
 # nothing to link. Its wrap fetches the linkcell sources and lays this
 # file over their meson.build (patch_directory), so configuring the
-# subproject never looks for cargo. See docs/how-to/load-at-run-time.md.
+# subproject never looks for cargo. See docs/orgmode/how-to/load-at-run-time.org.
 project(
   'linkcell-headers',
   'c',

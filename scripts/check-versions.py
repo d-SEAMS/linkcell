@@ -22,9 +22,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 SNIPPETS = [
     "README.md",
-    "docs/how-to/embed-c.md",
-    "docs/how-to/embed-cpp.md",
-    "docs/how-to/load-at-run-time.md",
+    "docs/orgmode/how-to/embed-c.org",
+    "docs/orgmode/how-to/embed-cpp.org",
+    "docs/orgmode/how-to/load-at-run-time.org",
     "tests/cmake-consumer/CMakeLists.txt",
 ]
 

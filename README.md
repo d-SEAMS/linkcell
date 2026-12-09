@@ -187,17 +187,17 @@ d-SEAMS writes the same keys from `SEAMS_CONFIG` / `seams --tpp`.
 
 ## Docs
 
-The documentation is published at [linkcell.dseams.info](https://linkcell.dseams.info/), with the Rust API under [/api](https://linkcell.dseams.info/api/linkcell/) and an [llms.txt](https://linkcell.dseams.info/llms.txt) map. The sources are under `docs/`.
+The documentation is published at [linkcell.dseams.info](https://linkcell.dseams.info/), with the Rust API under [/api](https://linkcell.dseams.info/api/linkcell/) and an [llms.txt](https://linkcell.dseams.info/llms.txt) map. The sources are under `docs/orgmode/`.
 
 | Quadrant | Page |
 | --- | --- |
-| Tutorial | [Two points](docs/tutorials/two-points.md) |
-| How-to | [Embed from C](docs/how-to/embed-c.md), [Embed from C++](docs/how-to/embed-cpp.md), [Embed from Python](docs/how-to/embed-python.md), [pkg-config](docs/how-to/pkg-config.md) |
-| Reference | [C ABI](docs/reference/c-api.md), [Algorithm](docs/reference/algorithm.md), [N-dimensional index and DBSCAN](docs/reference/nd.md), [Features and instruction-set builds](docs/reference/features.md), [Cell partition](docs/reference/partition.md) |
-| Explanation | [Minimum image convention (MIC) and cells](docs/explanation/mic-and-cells.md), [SIMD paths and dispatch](docs/explanation/simd-paths.md) |
+| Tutorial | [Two points](docs/orgmode/tutorials/two-points.org) |
+| How-to | [Embed from C](docs/orgmode/how-to/embed-c.org), [Embed from C++](docs/orgmode/how-to/embed-cpp.org), [Embed from Python](docs/orgmode/how-to/embed-python.org), [pkg-config](docs/orgmode/how-to/pkg-config.org) |
+| Reference | [C ABI](docs/orgmode/reference/c-api.org), [Algorithm](docs/orgmode/reference/algorithm.org), [N-dimensional index and DBSCAN](docs/orgmode/reference/nd.org), [Features and instruction-set builds](docs/orgmode/reference/features.org), [Cell partition](docs/orgmode/reference/partition.org) |
+| Explanation | [Minimum image convention (MIC) and cells](docs/orgmode/explanation/mic-and-cells.org), [SIMD paths and dispatch](docs/orgmode/explanation/simd-paths.org) |
 
 Rust API: [docs.rs/linkcell](https://docs.rs/linkcell).
-Map: [docs/index.md](docs/index.md).
+Map: [docs/orgmode/index.org](docs/orgmode/index.org).
 
 ## Design
 
