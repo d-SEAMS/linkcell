@@ -1,6 +1,6 @@
 [package]
 name = "linkcell-python"
-version = "0.8.1"
+version = "0.8.5"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"

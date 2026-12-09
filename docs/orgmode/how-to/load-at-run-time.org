@@ -12,7 +12,7 @@ A host can compile against the linkcell headers alone and take the shared librar
 [wrap-git]
 directory = linkcell-headers
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.8.1
+revision = v0.8.5
 depth = 1
 patch_directory = linkcell-headers
 
