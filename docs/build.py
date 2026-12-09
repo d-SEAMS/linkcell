@@ -95,6 +95,24 @@ def _realign_grid_tables(text: str) -> str:
     return "".join(out)
 
 
+def _ensure_rst_title(org_file: Path, rst_file: Path) -> None:
+    """Ensure pandoc-converted RST preserves the Org #+TITLE as a top-level heading."""
+    title = None
+    for line in org_file.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^\s*#\+TITLE:\s*(.+?)\s*$", line, re.IGNORECASE)
+        if m:
+            title = m.group(1).strip()
+            break
+    if not title:
+        return
+    body = rst_file.read_text(encoding="utf-8")
+    first_nonempty = [ln for ln in body.splitlines() if ln.strip()][:2]
+    if len(first_nonempty) >= 2 and set(first_nonempty[1]) <= set("=-~^#*+\"'`") and len(first_nonempty[1]) >= len(first_nonempty[0]):
+        return
+    bar = "#" * len(title)
+    rst_file.write_text(f"{bar}\n{title}\n{bar}\n\n{body}", encoding="utf-8")
+
+
 def export_org_to_rst(rst_dir: Path) -> None:
     """Export docs/orgmode/**/*.org to rst_dir using Emacs ox-rst (pandoc fallback)."""
     rst_dir.mkdir(parents=True, exist_ok=True)
@@ -130,6 +148,7 @@ def export_org_to_rst(rst_dir: Path) -> None:
                 [pandoc, "--from=org", "--to=rst", "--wrap=none", str(org_file), "-o", str(out_file)],
                 check=True,
             )
+            _ensure_rst_title(org_file, out_file)
 
     for org_file in sorted(ORG_DIR.rglob("*.org")):
         rel = org_file.relative_to(ORG_DIR)
