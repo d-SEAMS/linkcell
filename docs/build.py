@@ -16,7 +16,7 @@ DOCS_DIR = Path(__file__).resolve().parent
 ROOT_DIR = DOCS_DIR.parent
 ORG_DIR = DOCS_DIR / "orgmode"
 
-LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>]+\.(?:org|rst)(?:#[^>]*)?)>`_")
+LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>]+\.(?:org|rst)(?:#[^>]*)?)>`_{1,2}")
 
 
 def _rewrite_rst_links(rst_path: Path, rel_org: Path) -> None:
