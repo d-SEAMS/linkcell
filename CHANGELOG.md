@@ -10,6 +10,11 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.2] - 2026-12-08
+
+### Documentation
+
+- Migrated documentation to Org-mode Sphinx and removed `myst-parser`.
 ## [0.8.1] - 2026-12-04
 
 ### Fixed
