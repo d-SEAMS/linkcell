@@ -1539,6 +1539,25 @@ int lc_partition_weights(const int *nxyz,
 int32_t lc_row_ops_get(struct lc_row_ops *out);
 
 /**
+ * [`lc_row_ops`].`point` that skips bins unable to cut `[lower, upper]`.
+ *
+ * The bounds follow [`lc_row_point_within_clip`]. A null bound is the
+ * unclipped point walk.
+ *
+ * # Safety
+ * `grid` is null or a live row grid. A non-null bound is readable for
+ * three doubles. The callback and its `user` pointer are valid for the
+ * duration of the call.
+ */
+int32_t lc_row_point_clip(const struct lc_row_grid *grid,
+                          uint64_t i,
+                          int32_t half,
+                          const double *lower,
+                          const double *upper,
+                          lc_row_visit visit,
+                          void *user);
+
+/**
  * As [`lc_row_point_within`], restricted to hits whose squared distance
  * exceeds `inner_squared`. A negative, nonfinite, or out-of-range
  * inner bound returns `LC_STATUS_BAD_CUTOFF`.
@@ -1556,6 +1575,28 @@ int32_t lc_row_point_shell(const struct lc_row_grid *grid,
                            void *user);
 
 /**
+ * [`lc_row_point_shell`] that skips bins unable to cut `[lower, upper]`.
+ *
+ * The bounds follow [`lc_row_point_within_clip`]: copied for this call,
+ * dropped when it returns, and ignored on a grid that is not fully
+ * periodic. A null bound walks every bin.
+ *
+ * # Safety
+ * `grid` is null or a live row grid. A non-null bound is readable for
+ * three doubles. The callback and its `user` pointer are valid for the
+ * duration of the call.
+ */
+int32_t lc_row_point_shell_clip(const struct lc_row_grid *grid,
+                                uint64_t i,
+                                double inner_squared,
+                                double radius,
+                                int32_t half,
+                                const double *lower,
+                                const double *upper,
+                                lc_row_visit visit,
+                                void *user);
+
+/**
  * Visit point `i` as [`lc_row_ops`].`point` does, at a finite positive
  * radius up to the grid's cutoff. This reuses the grid, including its
  * boundary convention and lattice shifts. An invalid radius returns
@@ -1571,6 +1612,29 @@ int32_t lc_row_point_within(const struct lc_row_grid *grid,
                             int32_t half,
                             lc_row_visit visit,
                             void *user);
+
+/**
+ * [`lc_row_point_within`] that skips bins unable to cut the box
+ * `[lower, upper]`.
+ *
+ * The box is in the `site - image` frame. A null `lower` or `upper`
+ * walks every bin. The three doubles are copied for this call and are
+ * not kept on the thread. A grid that is not fully periodic ignores
+ * the box.
+ *
+ * # Safety
+ * `grid` is null or a live row grid. A non-null bound is readable for
+ * three doubles. The callback and its `user` pointer are valid for the
+ * duration of the call.
+ */
+int32_t lc_row_point_within_clip(const struct lc_row_grid *grid,
+                                 uint64_t i,
+                                 double radius,
+                                 int32_t half,
+                                 const double *lower,
+                                 const double *upper,
+                                 lc_row_visit visit,
+                                 void *user);
 
 /**
  * Run `cb` at the end of this thread's next `lc_knearest`, still inside
