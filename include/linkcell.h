@@ -1541,8 +1541,8 @@ int32_t lc_row_ops_get(struct lc_row_ops *out);
 /**
  * [`lc_row_ops`].`point` that skips bins unable to cut `[lower, upper]`.
  *
- * The bounds follow [`lc_row_point_within_clip`]. A null bound is the
- * unclipped point walk.
+ * The bounds follow [`lc_row_point_within_clip`]. A null or NaN bound
+ * is the unclipped point walk.
  *
  * # Safety
  * `grid` is null or a live row grid. A non-null bound is readable for
@@ -1579,7 +1579,7 @@ int32_t lc_row_point_shell(const struct lc_row_grid *grid,
  *
  * The bounds follow [`lc_row_point_within_clip`]: copied for this call,
  * dropped when it returns, and ignored on a grid that is not fully
- * periodic. A null bound walks every bin.
+ * periodic. A null or NaN bound walks every bin.
  *
  * # Safety
  * `grid` is null or a live row grid. A non-null bound is readable for
@@ -1617,10 +1617,10 @@ int32_t lc_row_point_within(const struct lc_row_grid *grid,
  * [`lc_row_point_within`] that skips bins unable to cut the box
  * `[lower, upper]`.
  *
- * The box is in the `site - image` frame. A null `lower` or `upper`
- * walks every bin. The three doubles are copied for this call and are
- * not kept on the thread. A grid that is not fully periodic ignores
- * the box.
+ * The box is in the `site - image` frame. A null `lower` or `upper`,
+ * or a NaN in either, walks every bin. The three doubles are copied
+ * for this call and are not kept on the thread. A grid that is not
+ * fully periodic ignores the box.
  *
  * # Safety
  * `grid` is null or a live row grid. A non-null bound is readable for

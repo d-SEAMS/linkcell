@@ -120,6 +120,32 @@ fn clipped_rows_match_the_packagefile_clip() {
     assert_eq!(kept, full);
 }
 
+/// A NaN fails every corner test, so a bound holding one is the
+/// unclipped walk rather than a walk that drops bins able to cut.
+#[test]
+fn a_nan_bound_walks_every_bin() {
+    const CUTOFF: f64 = 20.0;
+    let xyz = points();
+    let grid = RowGrid::build(&xyz, &cell(), &query(CUTOFF)).unwrap();
+    let plain = within(&grid, CUTOFF);
+    for axis in 0..3 {
+        for side in 0..2 {
+            let mut bounds = clip();
+            if side == 0 {
+                bounds.lower[axis] = f64::NAN;
+            } else {
+                bounds.upper[axis] = f64::NAN;
+            }
+            let mut rows = Vec::new();
+            grid.for_point_within_clip(0, CUTOFF, false, bounds, |row| {
+                rows.push((row.j, row.shift, row.dist2.to_bits()));
+            })
+            .unwrap();
+            assert_eq!(rows, plain);
+        }
+    }
+}
+
 /// The bounds travel with the call. A worker that never ran on this
 /// thread still keeps the packagefile rows.
 #[test]

@@ -897,7 +897,7 @@ public:
 
   /// As `for_point`, skipping bins that cannot cut `[lower, upper]` in
   /// the `site - image` frame. The three doubles are read for this call
-  /// and are not kept. A null bound is the unclipped walk.
+  /// and are not kept. A null or NaN bound is the unclipped walk.
   template <typename F>
   bool for_point(std::size_t i, bool half, const double lower[3],
                  const double upper[3], F &&visit) const {

@@ -30,7 +30,8 @@ use crate::Error;
 /// Axis-aligned bounds in the `site - image` frame (`probe - q`).
 ///
 /// A bin whose every corner misses this box is not visited. The bounds
-/// are an argument of one walk and are not kept after it returns.
+/// are an argument of one walk and are not kept after it returns. A NaN
+/// bound walks every bin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowClip {
     /// Low corner of the box.
@@ -1072,7 +1073,10 @@ impl PeriodicRows {
         scratch: &mut Scratch,
         visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
     ) -> Result<bool, Error> {
-        let Some(bounds) = clip else {
+        // Every corner test against a NaN bound fails, which would skip
+        // bins that can cut the box.
+        let Some(bounds) = clip.filter(|b| !b.lower.iter().chain(&b.upper).any(|x| x.is_nan()))
+        else {
             return self.row_plain(i, half, narrow_cut2, scratch, visit);
         };
         let s = self.slot_of[i];
