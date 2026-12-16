@@ -212,6 +212,7 @@ pub use nd::{
     OwnedContiguousSpace, PairHit, PeriodicEuclidean, PeriodicSpace, Space, VpTreeIndex,
 };
 pub use open_cell::{cell_for_pbc, pairs_open, pairs_within_pbc, stencil_builds, PbcQuery};
+pub use pairs::RowClip;
 pub use pairs::{
     pairs_within, pairs_within_columns, pairs_within_count, pairs_within_csr, pairs_within_into,
     Pair, PairColumns, PairCsr, Row, RowCursor, RowGrid,

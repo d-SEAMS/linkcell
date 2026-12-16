@@ -895,6 +895,46 @@ public:
                   state.thrown);
   }
 
+  /// As `for_point`, skipping bins that cannot cut `[lower, upper]` in
+  /// the `site - image` frame. The three doubles are read for this call
+  /// and are not kept. A null or NaN bound is the unclipped walk.
+  template <typename F>
+  bool for_point(std::size_t i, bool half, const double lower[3],
+                 const double upper[3], F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
+    Visit<F> state{visit, nullptr};
+    return finish(lc_row_point_clip(grid, i, half ? 1 : 0, lower, upper,
+                                    &RowGrid::trampoline<F>, &state),
+                  state.thrown);
+  }
+
+  /// As `for_point_within`, with the box of the clipped `for_point`.
+  template <typename F>
+  bool for_point_within(std::size_t i, double radius, bool half,
+                        const double lower[3], const double upper[3],
+                        F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
+    Visit<F> state{visit, nullptr};
+    return finish(lc_row_point_within_clip(grid, i, radius, half ? 1 : 0, lower,
+                                           upper, &RowGrid::trampoline<F>, &state),
+                  state.thrown);
+  }
+
+  /// As `for_point_shell`, with the box of the clipped `for_point`.
+  template <typename F>
+  bool for_point_shell(std::size_t i, double inner_squared, double radius,
+                       bool half, const double lower[3], const double upper[3],
+                       F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
+    Visit<F> state{visit, nullptr};
+    return finish(lc_row_point_shell_clip(grid, i, inner_squared, radius, half ? 1 : 0,
+                                          lower, upper, &RowGrid::trampoline<F>, &state),
+                  state.thrown);
+  }
+
   /// A cursor at the first entry of the row of point `begin`, for the
   /// half list when `half` is set.
   [[nodiscard]] RowCursor cursor(std::size_t begin, bool half) const {

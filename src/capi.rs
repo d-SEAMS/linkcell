@@ -2117,7 +2117,34 @@ pub unsafe extern "C" fn lc_row_point_within(
     visit: lc_row_visit,
     user: *mut c_void,
 ) -> i32 {
-    unsafe { row_point_radius(grid, i, (None, radius), half, visit, user) }
+    unsafe { row_point_radius(grid, i, (None, radius), half, None, visit, user) }
+}
+
+/// [`lc_row_point_within`] that skips bins unable to cut the box
+/// `[lower, upper]`.
+///
+/// The box is in the `site - image` frame. A null `lower` or `upper`,
+/// or a NaN in either, walks every bin. The three doubles are copied
+/// for this call and are not kept on the thread. A grid that is not
+/// fully periodic ignores the box.
+///
+/// # Safety
+/// `grid` is null or a live row grid. A non-null bound is readable for
+/// three doubles. The callback and its `user` pointer are valid for the
+/// duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn lc_row_point_within_clip(
+    grid: *const lc_row_grid,
+    i: u64,
+    radius: f64,
+    half: i32,
+    lower: *const f64,
+    upper: *const f64,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
+    let clip = unsafe { clip_of(lower, upper) };
+    unsafe { row_point_radius(grid, i, (None, radius), half, clip, visit, user) }
 }
 
 /// As [`lc_row_point_within`], restricted to hits whose squared distance
@@ -2137,7 +2164,130 @@ pub unsafe extern "C" fn lc_row_point_shell(
     visit: lc_row_visit,
     user: *mut c_void,
 ) -> i32 {
-    unsafe { row_point_radius(grid, i, (Some(inner_squared), radius), half, visit, user) }
+    unsafe {
+        row_point_radius(
+            grid,
+            i,
+            (Some(inner_squared), radius),
+            half,
+            None,
+            visit,
+            user,
+        )
+    }
+}
+
+/// [`lc_row_point_shell`] that skips bins unable to cut `[lower, upper]`.
+///
+/// The bounds follow [`lc_row_point_within_clip`]: copied for this call,
+/// dropped when it returns, and ignored on a grid that is not fully
+/// periodic. A null or NaN bound walks every bin.
+///
+/// # Safety
+/// `grid` is null or a live row grid. A non-null bound is readable for
+/// three doubles. The callback and its `user` pointer are valid for the
+/// duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn lc_row_point_shell_clip(
+    grid: *const lc_row_grid,
+    i: u64,
+    inner_squared: f64,
+    radius: f64,
+    half: i32,
+    lower: *const f64,
+    upper: *const f64,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
+    let clip = unsafe { clip_of(lower, upper) };
+    unsafe {
+        row_point_radius(
+            grid,
+            i,
+            (Some(inner_squared), radius),
+            half,
+            clip,
+            visit,
+            user,
+        )
+    }
+}
+
+/// [`lc_row_ops`].`point` that skips bins unable to cut `[lower, upper]`.
+///
+/// The bounds follow [`lc_row_point_within_clip`]. A null or NaN bound
+/// is the unclipped point walk.
+///
+/// # Safety
+/// `grid` is null or a live row grid. A non-null bound is readable for
+/// three doubles. The callback and its `user` pointer are valid for the
+/// duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn lc_row_point_clip(
+    grid: *const lc_row_grid,
+    i: u64,
+    half: i32,
+    lower: *const f64,
+    upper: *const f64,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
+    if i == u64::MAX {
+        return row_fail(Error::IndexOutOfRange);
+    }
+    let handle = match unsafe { row_ref(grid) } {
+        Ok(handle) => handle,
+        Err(code) => return code,
+    };
+    if i >= handle.grid.points() as u64 {
+        return row_fail(Error::IndexOutOfRange);
+    }
+    let clip = unsafe { clip_of(lower, upper) };
+    let Some(visit) = visit else {
+        return row_status(LC_STATUS_NULL, NULL_POINTER);
+    };
+    no_unwind(|| {
+        let _reading = Reading::new(handle);
+        let call = |row: &crate::Row| {
+            if unsafe { visit(user, &row_entry(row)) } == 0 {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                std::ops::ControlFlow::Break(())
+            }
+        };
+        let walked = if let Some(bounds) = clip {
+            handle
+                .grid
+                .try_for_point_clip(i as usize, half != 0, bounds, call)
+        } else {
+            handle.grid.try_for_point(i as usize, half != 0, call)
+        };
+        match walked {
+            Ok(stop) => {
+                clear_error();
+                if stop.is_break() {
+                    LC_STATUS_STOPPED
+                } else {
+                    LC_STATUS_OK
+                }
+            }
+            Err(err) => row_fail(err),
+        }
+    })
+}
+
+/// # Safety
+/// A non-null pointer is readable for three doubles.
+unsafe fn clip_of(lower: *const f64, upper: *const f64) -> Option<crate::RowClip> {
+    if lower.is_null() || upper.is_null() {
+        return None;
+    }
+    let lower = unsafe { std::slice::from_raw_parts(lower, 3) };
+    let upper = unsafe { std::slice::from_raw_parts(upper, 3) };
+    Some(crate::RowClip {
+        lower: [lower[0], lower[1], lower[2]],
+        upper: [upper[0], upper[1], upper[2]],
+    })
 }
 
 unsafe fn row_point_radius(
@@ -2145,6 +2295,7 @@ unsafe fn row_point_radius(
     i: u64,
     (inner_squared, radius): (Option<f64>, f64),
     half: i32,
+    clip: Option<crate::RowClip>,
     visit: lc_row_visit,
     user: *mut c_void,
 ) -> i32 {
@@ -2167,14 +2318,28 @@ unsafe fn row_point_radius(
                 std::ops::ControlFlow::Break(())
             }
         };
-        let walked = if let Some(inner) = inner_squared {
-            handle
+        let walked = match (inner_squared, clip) {
+            (Some(inner), Some(bounds)) => handle.grid.try_for_point_shell_clip(
+                i as usize,
+                inner,
+                radius,
+                half != 0,
+                bounds,
+                call,
+            ),
+            (Some(inner), None) => {
+                handle
+                    .grid
+                    .try_for_point_shell(i as usize, inner, radius, half != 0, call)
+            }
+            (None, Some(bounds)) => {
+                handle
+                    .grid
+                    .try_for_point_within_clip(i as usize, radius, half != 0, bounds, call)
+            }
+            (None, None) => handle
                 .grid
-                .try_for_point_shell(i as usize, inner, radius, half != 0, call)
-        } else {
-            handle
-                .grid
-                .try_for_point_within(i as usize, radius, half != 0, call)
+                .try_for_point_within(i as usize, radius, half != 0, call),
         };
         match walked {
             Ok(stop) => {

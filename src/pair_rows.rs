@@ -27,6 +27,130 @@ use crate::cell::{periodic_face_collapsed, Cell};
 use crate::open_cell::{next_up, MixedRows, PbcQuery};
 use crate::Error;
 
+/// Axis-aligned bounds in the `site - image` frame (`probe - q`).
+///
+/// A bin whose every corner misses this box is not visited. The bounds
+/// are an argument of one walk and are not kept after it returns. A NaN
+/// bound walks every bin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowClip {
+    /// Low corner of the box.
+    pub lower: [f64; 3],
+    /// High corner of the box.
+    pub upper: [f64; 3],
+}
+
+/// `true` when no point of the bin can cut an axis-aligned cell.
+///
+/// A point `q` cuts the box `[lower, upper]` iff some corner `v` satisfies
+/// `d . v >= 0.5 * |d|^2` for `d = probe - q`, i.e. `|q - (probe - v)|^2 <= |v|^2`.
+/// Bounding the bin by its axis-aligned hull gives a sound lower bound on that
+/// minimum distance (exact for orthorhombic bins).
+fn bin_cannot_cut(
+    cell: &Cell,
+    n: [i32; 3],
+    bin: usize,
+    probe: [f64; 3],
+    kind: Kind,
+    shift: [f64; 3],
+    bounds: RowClip,
+) -> bool {
+    if n[0] <= 0 || n[1] <= 0 || n[2] <= 0 {
+        return false;
+    }
+    let nx = n[0] as usize;
+    let ny = n[1] as usize;
+    let plane = nx * ny;
+    if plane == 0 || bin / plane >= n[2] as usize {
+        return false;
+    }
+    let ix = bin % nx;
+    let iy = (bin / nx) % ny;
+    let iz = bin / plane;
+    let frac = [
+        ix as f64 / n[0] as f64,
+        iy as f64 / n[1] as f64,
+        iz as f64 / n[2] as f64,
+    ];
+    let origin = cell.cartesian(frac);
+    let h = cell.h();
+    let edge = [
+        [
+            h[0][0] / n[0] as f64,
+            h[0][1] / n[0] as f64,
+            h[0][2] / n[0] as f64,
+        ],
+        [
+            h[1][0] / n[1] as f64,
+            h[1][1] / n[1] as f64,
+            h[1][2] / n[1] as f64,
+        ],
+        [
+            h[2][0] / n[2] as f64,
+            h[2][1] / n[2] as f64,
+            h[2][2] / n[2] as f64,
+        ],
+    ];
+    let mut bin_lo = origin;
+    let mut bin_hi = origin;
+    if kind == Kind::Target {
+        for axis in 0..3 {
+            bin_lo[axis] -= shift[axis];
+            bin_hi[axis] -= shift[axis];
+        }
+    }
+    for e in &edge {
+        for axis in 0..3 {
+            if e[axis] >= 0.0 {
+                bin_hi[axis] += e[axis];
+            } else {
+                bin_lo[axis] += e[axis];
+            }
+        }
+    }
+    for mask in 0..8 {
+        let v = [
+            if mask & 1 != 0 {
+                bounds.upper[0]
+            } else {
+                bounds.lower[0]
+            },
+            if mask & 2 != 0 {
+                bounds.upper[1]
+            } else {
+                bounds.lower[1]
+            },
+            if mask & 4 != 0 {
+                bounds.upper[2]
+            } else {
+                bounds.lower[2]
+            },
+        ];
+        let c = [probe[0] - v[0], probe[1] - v[1], probe[2] - v[2]];
+        let mut min_dist2 = 0.0;
+        for axis in 0..3 {
+            let raw_gap = if c[axis] < bin_lo[axis] {
+                bin_lo[axis] - c[axis]
+            } else if c[axis] > bin_hi[axis] {
+                c[axis] - bin_hi[axis]
+            } else {
+                0.0
+            };
+            let round_pad = 64.0
+                * f64::EPSILON
+                * (probe[axis].abs() + bin_lo[axis].abs() + bin_hi[axis].abs() + 1.0);
+            let gap = (raw_gap - round_pad).max(0.0);
+            min_dist2 += gap * gap;
+        }
+        let v2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        // A small slack keeps a bin whose boundary merely rounds onto the sphere.
+        if min_dist2 <= v2 + 2.0e-6 * (1.0 + v2 + min_dist2) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Marks a point the mask dropped.
 const MASKED: u32 = u32::MAX;
 
@@ -286,7 +410,9 @@ impl RowGrid {
         }
         let mut scratch = Scratch::default();
         for i in rows {
-            if let ControlFlow::Break(stop) = self.row(i, half, None, &mut scratch, &mut visit)? {
+            if let ControlFlow::Break(stop) =
+                self.row(i, half, None, None, &mut scratch, &mut visit)?
+            {
                 return Ok(ControlFlow::Break(stop));
             }
         }
@@ -324,7 +450,47 @@ impl RowGrid {
         if i >= self.points {
             return Err(Error::IndexOutOfRange);
         }
-        self.row(i, half, None, &mut Scratch::default(), &mut visit)
+        self.row(i, half, None, None, &mut Scratch::default(), &mut visit)
+    }
+
+    /// [`RowGrid::try_for_point`] that skips bins unable to cut `clip`.
+    ///
+    /// `clip` is read for this call and dropped when the call returns.
+    /// A grid that is not fully periodic ignores it and walks every bin.
+    pub fn try_for_point_clip<B>(
+        &self,
+        i: usize,
+        half: bool,
+        clip: RowClip,
+        mut visit: impl FnMut(&Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if i >= self.points {
+            return Err(Error::IndexOutOfRange);
+        }
+        self.row(
+            i,
+            half,
+            None,
+            Some(clip),
+            &mut Scratch::default(),
+            &mut visit,
+        )
+    }
+
+    /// [`RowGrid::for_point`] with [`RowGrid::try_for_point_clip`]'s box.
+    pub fn for_point_clip(
+        &self,
+        i: usize,
+        half: bool,
+        clip: RowClip,
+        mut visit: impl FnMut(&Row),
+    ) -> Result<(), Error> {
+        let walked = self.try_for_point_clip(i, half, clip, |row| {
+            visit(row);
+            ControlFlow::<()>::Continue(())
+        })?;
+        debug_assert!(walked.is_continue());
+        Ok(())
     }
 
     /// Visit a point's row at a finite positive radius up to the grid's
@@ -370,7 +536,60 @@ impl RowGrid {
                 squared
             }
         });
-        self.row(i, half, cut2, &mut Scratch::default(), &mut visit)
+        self.row(i, half, cut2, None, &mut Scratch::default(), &mut visit)
+    }
+
+    /// [`RowGrid::try_for_point_within`] that skips bins unable to cut `clip`.
+    ///
+    /// `clip` is read for this call and dropped when the call returns.
+    /// A grid that is not fully periodic ignores it and walks every bin.
+    pub fn try_for_point_within_clip<B>(
+        &self,
+        i: usize,
+        radius: f64,
+        half: bool,
+        clip: RowClip,
+        mut visit: impl FnMut(&Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if i >= self.points {
+            return Err(Error::IndexOutOfRange);
+        }
+        if !radius.is_finite() || radius <= 0.0 || radius > self.cutoff {
+            return Err(Error::BadCutoff);
+        }
+        let cut2 = (radius < self.cutoff).then(|| {
+            let squared = radius * radius;
+            if self.closed {
+                next_up(squared)
+            } else {
+                squared
+            }
+        });
+        self.row(
+            i,
+            half,
+            cut2,
+            Some(clip),
+            &mut Scratch::default(),
+            &mut visit,
+        )
+    }
+
+    /// [`RowGrid::for_point_within`] with [`RowGrid::try_for_point_within_clip`]'s box.
+    pub fn for_point_within_clip(
+        &self,
+        i: usize,
+        radius: f64,
+        half: bool,
+        clip: RowClip,
+        mut visit: impl FnMut(&Row),
+    ) -> Result<(), Error> {
+        let walked = self.try_for_point_within_clip(i, radius, half, clip, |row| {
+            visit(row);
+            ControlFlow::<()>::Continue(())
+        })?;
+        debug_assert!(walked.is_continue());
+        Ok(())
     }
 
     /// Visit a point's row up to `radius`, with squared distances
@@ -388,6 +607,30 @@ impl RowGrid {
             return Err(Error::BadCutoff);
         }
         self.try_for_point_within(i, radius, half, |row| {
+            if row.dist2 > inner_squared {
+                visit(row)
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+
+    /// [`RowGrid::try_for_point_shell`] that skips bins unable to cut `clip`.
+    ///
+    /// `clip` is read for this call and dropped when the call returns.
+    pub fn try_for_point_shell_clip<B>(
+        &self,
+        i: usize,
+        inner_squared: f64,
+        radius: f64,
+        half: bool,
+        clip: RowClip,
+        mut visit: impl FnMut(&Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if !inner_squared.is_finite() || inner_squared < 0.0 || inner_squared > radius * radius {
+            return Err(Error::BadCutoff);
+        }
+        self.try_for_point_within_clip(i, radius, half, clip, |row| {
             if row.dist2 > inner_squared {
                 visit(row)
             } else {
@@ -429,19 +672,26 @@ impl RowGrid {
             let mut seen = 0usize;
             let room = &mut out[written..];
             let mut taken = 0usize;
-            let walked = self.row(cursor.point, half, None, &mut scratch, &mut |row: &Row| {
-                if seen < skip {
+            let walked = self.row(
+                cursor.point,
+                half,
+                None,
+                None,
+                &mut scratch,
+                &mut |row: &Row| {
+                    if seen < skip {
+                        seen += 1;
+                        return ControlFlow::Continue(());
+                    }
+                    if taken == room.len() {
+                        return ControlFlow::Break(());
+                    }
+                    room[taken] = *row;
+                    taken += 1;
                     seen += 1;
-                    return ControlFlow::Continue(());
-                }
-                if taken == room.len() {
-                    return ControlFlow::Break(());
-                }
-                room[taken] = *row;
-                taken += 1;
-                seen += 1;
-                ControlFlow::Continue(())
-            })?;
+                    ControlFlow::Continue(())
+                },
+            )?;
             written += taken;
             if walked.is_break() {
                 cursor.entry = seen;
@@ -459,6 +709,7 @@ impl RowGrid {
         i: usize,
         half: bool,
         narrow_cut2: Option<f64>,
+        clip: Option<RowClip>,
         scratch: &mut Scratch,
         visit: &mut impl FnMut(&Row) -> ControlFlow<B>,
     ) -> Result<ControlFlow<B>, Error> {
@@ -485,7 +736,7 @@ impl RowGrid {
         match &self.kind {
             Rows::Empty => {}
             Rows::Periodic(grid) => {
-                grid.row(i, half, narrow_cut2, scratch, &mut entry)?;
+                grid.row(i, half, narrow_cut2, clip, scratch, &mut entry)?;
             }
             Rows::Mixed(grid) => {
                 grid.row(i, half, &mut entry)?;
@@ -683,6 +934,127 @@ impl PeriodicRows {
         Ok(&scratch.steps)
     }
 
+    /// The unclipped row. Its own function, so a walk with no box
+    /// compiles to the loop this had before the clip existed.
+    #[inline(never)]
+    fn row_plain(
+        &self,
+        i: usize,
+        half: bool,
+        narrow_cut2: Option<f64>,
+        scratch: &mut Scratch,
+        visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
+    ) -> Result<bool, Error> {
+        let s = self.slot_of[i];
+        if s == MASKED {
+            return Ok(true);
+        }
+        let s = s as usize;
+        let grid = &self.binned.grid;
+        let off = &grid.offsets;
+        let c = self.bin_of[i] as usize;
+        let [nx, ny, _] = grid.n;
+        let b = [
+            (c % nx as usize) as i32,
+            ((c / nx as usize) % ny as usize) as i32,
+            (c / (nx as usize * ny as usize)) as i32,
+        ];
+        let co = &grid.coords;
+        let p = [co.x[s], co.y[s], co.z[s]];
+        let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
+        let steps = if narrow_cut2.is_some() {
+            let widest = *self.binned.reach.iter().max().unwrap();
+            let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
+            let reach = Reach {
+                n: grid.n,
+                reach: std::array::from_fn(|a| reduced[a].min(self.binned.reach[a])),
+                ortho: self.cell.is_ortho(),
+                width: self.width,
+                cut2,
+                shifts: &self.shifts,
+                cell: &self.cell,
+            };
+            scratch.bin = None;
+            let folded = self.cell.fractional(p);
+            let centre: [f64; 3] = std::array::from_fn(|a| folded[a] * f64::from(grid.n[a]));
+            let in_bin =
+                (0..3).all(|a| centre[a] >= f64::from(b[a]) && centre[a] <= f64::from(b[a] + 1));
+            let point = if in_bin && self.projection_bound.is_finite() {
+                let rounding = grid.max_abs * (32.0 * f64::EPSILON);
+                for a in 0..3 {
+                    let squared = &mut scratch.squared[a];
+                    squared.clear();
+                    squared.extend((-reach.reach[a]..=reach.reach[a]).map(|offset| {
+                        let delta = (f64::from(b[a] + offset) + 0.5 - centre[a]).abs();
+                        let gap = (delta - 0.5).max(0.0) * self.width[a];
+                        let lower = crate::bins::certify(gap - rounding);
+                        lower * lower
+                    }));
+                }
+                Some(PointStencil {
+                    squared: &scratch.squared,
+                    limit: cut2 * self.projection_bound * (1.0 + 32.0 * f64::EPSILON),
+                    offsets: off,
+                })
+            } else {
+                None
+            };
+            stencil_steps(&reach, c, b, point, &mut scratch.axes, &mut scratch.steps)?;
+            &scratch.steps[..]
+        } else {
+            self.steps_of(c, b, scratch)?
+        };
+        for step in steps {
+            let first = (c as isize + step.rel) as usize;
+            let (lo, hi) = (off[first], off[first + step.bins]);
+            if lo >= hi {
+                continue;
+            }
+            let (probe, wrapped) = match step.kind {
+                Kind::Plain => (p, [0; 3]),
+                Kind::Source => (
+                    [
+                        p[0] - step.shift[0],
+                        p[1] - step.shift[1],
+                        p[2] - step.shift[2],
+                    ],
+                    step.s,
+                ),
+                Kind::Target => (p, [-step.s[0], -step.s[1], -step.s[2]]),
+            };
+            for t in lo..hi {
+                let mut q = [co.x[t], co.y[t], co.z[t]];
+                if step.kind == Kind::Target {
+                    q = [
+                        q[0] - step.shift[0],
+                        q[1] - step.shift[1],
+                        q[2] - step.shift[2],
+                    ];
+                }
+                let (dx, dy, dz) = (q[0] - probe[0], q[1] - probe[1], q[2] - probe[2]);
+                let dist2 = dx * dx + dy * dy + dz * dz;
+                if dist2 >= cut2 {
+                    continue;
+                }
+                let j = co.id[t] as usize;
+                if j == i && (step.kind == Kind::Plain || self.exclude_self) {
+                    continue;
+                }
+                if half && j < i {
+                    continue;
+                }
+                let shift = self.images.shift(i, j, wrapped);
+                if half && j == i && !keep_half(i, j, shift) {
+                    continue;
+                }
+                if !visit(j, shift, [dx, dy, dz], dist2) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The row of point `i`, which is in range.
     ///
     /// Each run is read with the expression the CSR gather reads it
@@ -697,9 +1069,16 @@ impl PeriodicRows {
         i: usize,
         half: bool,
         narrow_cut2: Option<f64>,
+        clip: Option<RowClip>,
         scratch: &mut Scratch,
         visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
     ) -> Result<bool, Error> {
+        // Every corner test against a NaN bound fails, which would skip
+        // bins that can cut the box.
+        let Some(bounds) = clip.filter(|b| !b.lower.iter().chain(&b.upper).any(|x| x.is_nan()))
+        else {
+            return self.row_plain(i, half, narrow_cut2, scratch, visit);
+        };
         let s = self.slot_of[i];
         if s == MASKED {
             return Ok(true);
@@ -781,34 +1160,51 @@ impl PeriodicRows {
                 ),
                 Kind::Target => (p, [-step.s[0], -step.s[1], -step.s[2]]),
             };
-            for t in lo..hi {
-                let mut q = [co.x[t], co.y[t], co.z[t]];
-                if step.kind == Kind::Target {
-                    q = [
-                        q[0] - step.shift[0],
-                        q[1] - step.shift[1],
-                        q[2] - step.shift[2],
-                    ];
-                }
-                let (dx, dy, dz) = (q[0] - probe[0], q[1] - probe[1], q[2] - probe[2]);
-                let dist2 = dx * dx + dy * dy + dz * dz;
-                if dist2 >= cut2 {
+            // One bin at a time, so a bin that cannot cut the box is skipped.
+            macro_rules! scan_points {
+                ($t0:expr, $t1:expr) => {{
+                    for t in $t0..$t1 {
+                        let mut q = [co.x[t], co.y[t], co.z[t]];
+                        if step.kind == Kind::Target {
+                            q = [
+                                q[0] - step.shift[0],
+                                q[1] - step.shift[1],
+                                q[2] - step.shift[2],
+                            ];
+                        }
+                        let (dx, dy, dz) = (q[0] - probe[0], q[1] - probe[1], q[2] - probe[2]);
+                        let dist2 = dx * dx + dy * dy + dz * dz;
+                        if dist2 >= cut2 {
+                            continue;
+                        }
+                        let j = co.id[t] as usize;
+                        if j == i && (step.kind == Kind::Plain || self.exclude_self) {
+                            continue;
+                        }
+                        if half && j < i {
+                            continue;
+                        }
+                        let shift = self.images.shift(i, j, wrapped);
+                        if half && j == i && !keep_half(i, j, shift) {
+                            continue;
+                        }
+                        if !visit(j, shift, [dx, dy, dz], dist2) {
+                            return Ok(false);
+                        }
+                    }
+                }};
+            }
+            for bin in first..first + step.bins {
+                let (blo, bhi) = (off[bin], off[bin + 1]);
+                if blo >= bhi {
                     continue;
                 }
-                let j = co.id[t] as usize;
-                if j == i && (step.kind == Kind::Plain || self.exclude_self) {
+                if bin_cannot_cut(
+                    &self.cell, grid.n, bin, probe, step.kind, step.shift, bounds,
+                ) {
                     continue;
                 }
-                if half && j < i {
-                    continue;
-                }
-                let shift = self.images.shift(i, j, wrapped);
-                if half && j == i && !keep_half(i, j, shift) {
-                    continue;
-                }
-                if !visit(j, shift, [dx, dy, dz], dist2) {
-                    return Ok(false);
-                }
+                scan_points!(blo, bhi);
             }
         }
         Ok(true)
@@ -824,5 +1220,48 @@ mod tests {
     #[test]
     fn a_grid_is_shared_between_threads() {
         assert_shared::<RowGrid>();
+    }
+
+    #[test]
+    fn bin_cannot_cut_keeps_interior_hit_when_corners_miss() {
+        // Orthorhombic box [0, 30] x [0, 30] x [0, 30] with 1x1x1 bin.
+        // Probe at (10, 15, 15), flat cell [-10, 10] x [-1, 1] x [-1, 1].
+        // Bin is [0, 30]^3 (shifted or single bin); specifically take a
+        // 3x1x3 grid so bin (0, 0, 1) is [0, 10] x [0, 30] x [10, 20].
+        // Every corner has |dy| = 15 so d . v < 0.5 |d|^2, yet q = (0, 15, 15)
+        // inside the bin has d = (10, 0, 0) which cuts [-10, 10] in half.
+        let cell = Cell::ortho(30.0, 30.0, 30.0).unwrap();
+        let n = [3, 1, 3];
+        // Bin (0, 0, 1) on that mesh: iz * nx * ny.
+        let bin = 3;
+        let probe = [10.0, 15.0, 15.0];
+        let bounds = RowClip {
+            lower: [-10.0, -1.0, -1.0],
+            upper: [10.0, 1.0, 1.0],
+        };
+        assert!(!bin_cannot_cut(
+            &cell,
+            n,
+            bin,
+            probe,
+            Kind::Plain,
+            [0.0; 3],
+            bounds,
+        ));
+
+        // A bin far away on y (y in [27, 30] for probe at y=15, cell [-10, 10] x [-1, 1] x [-1, 1])
+        // has min_dist2 >= 11^2 = 121 > |v|^2 = 102, so no point in the bin can cut.
+        // Bin (1, 9, 1) on n = [3, 10, 3]: ix + iy * nx + iz * nx * ny.
+        let n_far = [3, 10, 3];
+        let bin_far = 1 + 9 * 3 + 30;
+        assert!(bin_cannot_cut(
+            &cell,
+            n_far,
+            bin_far,
+            probe,
+            Kind::Plain,
+            [0.0; 3],
+            bounds,
+        ));
     }
 }
