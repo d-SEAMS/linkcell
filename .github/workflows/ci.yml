@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - develop
       - "perf/**"
       - "fix/**"
       - "feat/**"
@@ -884,7 +885,7 @@ jobs:
     needs: isa-build
     permissions:
       contents: read
-    uses: OmniPotentRPC/rgpot/.github/workflows/isa-audit.yml@000887fc75392c024eee070f23655f74a0865a15
+    uses: OmniPotentRPC/rgpot/.github/workflows/isa-audit.yml@4beb63daa15e5823b7338b534d5135f2f8555f27
     with:
       artifact-name: unstripped-libs
       allow-file: isa-allow.toml
