@@ -9,7 +9,7 @@ CHECKS=${CHECKS:-$SCRIPT_DIR/prove-published}
 # recipe parser can be checked without creating a work directory.
 ROOT=${PROVE_ROOT:-}
 LOG_DIR=${PROVE_LOG_DIR:-}
-RECIPE_COMMIT=45e8ad1f0b4139929303d5f880c1e84a94422bfa
+RECIPE_COMMIT=3b10f655ade4f8b5e765a7cf78e0bbadcc1e58fc
 RECIPE_URL=https://raw.githubusercontent.com/HaoZeke/staged-recipes/${RECIPE_COMMIT}/recipes/linkcell
 
 log() { printf '%s\n' "$*"; }
@@ -767,12 +767,10 @@ EOF
 
 # Prove the pinned recipe's source. context.version selects the tag
 # tarball and source.sha256 is checked with sha256sum -c. A recipe version
-# that differs from the crates.io max is not a failure here. The conda
-# route requires that match, because it installs this recipe and checks the
-# built package against the published crate. This workflow has no schedule;
-# published-install runs on push and pull request, and `all` runs this
-# route before conda and stops at the first failure. The PyPI route
-# likewise follows its own version, which may lag crates.io.
+# that differs from the crates.io max is not a failure here or in
+# route_conda: the staged-recipes PR may lag a crates.io release while it
+# awaits upstream review. Set EXPECT to require an exact version match
+# across routes. The PyPI route likewise follows its own version.
 route_source() {
   local ver
   require_cmd curl python3 meson cmake cc c++ pkg-config sha256sum
@@ -849,7 +847,7 @@ route_conda() {
   fi
   ver=$(crate_version)
   [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-  log "conda recipe for published $ver from $RECIPE_COMMIT"
+  log "conda recipe from $RECIPE_COMMIT (crates.io max is $ver)"
   rm -rf "$ROOT/conda/recipe" "$ROOT/conda/output" "$ROOT/conda/env" "$ROOT/conda/rattler"
   mkdir -p "$ROOT/conda/recipe"
   local f
@@ -866,7 +864,12 @@ print(m.group(1) if m else "")
 PY
 )
   log "recipe version $recipe_ver"
-  test "$recipe_ver" = "$ver"
+  [[ "$recipe_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  if [[ -n "$EXPECT" ]]; then
+    test "$recipe_ver" = "$EXPECT"
+  elif [[ "$recipe_ver" != "$ver" ]]; then
+    log "note: pinned conda recipe is $recipe_ver while crates.io max is $ver"
+  fi
   # Same compiler and stdlib pins as staged-recipes linux-64 CI.
   # channel_sources is omitted: it conflicts with the explicit conda-forge channel.
   curl -fsSL -o "$ROOT/conda/linux64.yaml" \
@@ -919,7 +922,7 @@ PY
     eval "$("$micromamba" shell hook -s bash)"
     micromamba activate "$prefix"
     log "conda CC=${CC:-cc} $(${CC:-cc} --version | head -1)"
-    run_c_consumers "$prefix" "$ver"
+    run_c_consumers "$prefix" "$recipe_ver"
   )
 }
 
