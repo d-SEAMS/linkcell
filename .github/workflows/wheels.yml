@@ -24,6 +24,9 @@ on:
       - "scripts/build-libomp-macos.sh"
       - ".github/workflows/wheels.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: wheels-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

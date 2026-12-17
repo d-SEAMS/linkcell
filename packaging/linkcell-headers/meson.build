@@ -7,7 +7,7 @@
 project(
   'linkcell-headers',
   'c',
-  version: '0.8.5',
+  version: '0.8.6',
   license: 'MIT',
   meson_version: '>=1.2.0',
 )

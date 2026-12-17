@@ -10,6 +10,20 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.6] - 2026-12-17
+
+### Added
+
+- A periodic row walk can skip bins that cannot cut an axis-aligned box passed into that call. The box is an argument of `lc_row_point_clip`, `lc_row_point_within_clip`, `lc_row_point_shell_clip`, and the matching C++ overloads of `for_point`, `for_point_within`, and `for_point_shell`. It is copied for the call and not stored on the thread, so a later cutoff CSR on the same thread matches a fresh thread. A null or NaN bound, and a grid that is not fully periodic, walk every bin.
+
+### Fixed
+
+- A host can rebuild a periodic row grid in a thread-local destructor when using the default or an explicitly selected Rayon pool.
+- A search that runs while its thread is being torn down, after the thread-local used by `on_caller` or the pool width has been destroyed, runs on the caller with one thread. SIMD selection reads its test override with `try_with` and otherwise uses `LINKCELL_SIMD` or the native path. It no longer panics or reports an internal error with no message.
+- A vesin error raised while its thread is being torn down, after the thread-local that holds the error text has been destroyed, returns a static message instead of panicking across the C boundary.
+- Precompile Cargo test binaries before Meson starts the `cargo-tests` timer (with `OMP_NUM_THREADS=2`), append rather than overwrite `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH` in `tests/exception_typeinfo.rs`, and add TurtleTech standards configuration (`.editorconfig`, `SECURITY.md`, `cog.toml`, `deny.toml`, `rustfmt.toml`, explicit workflow permissions).
+
+
 ## [0.8.2] - 2026-12-08
 
 ### Documentation

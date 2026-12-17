@@ -1,0 +1,41 @@
+# Towncrier owns CHANGELOG.md. Fragments live in changelog.d/.
+# A release commit updates the version lockstep surfaces, then runs
+# `towncrier build --version X.Y.Z`. The vX.Y.Z tag publishes.
+from_latest_tag = true
+ignore_merge_commits = true
+ignore_fixup_commits = true
+disable_changelog = true
+disable_bump_commit = false
+generate_mono_repository_global_tag = true
+branch_whitelist = ["main"]
+tag_prefix = "v"
+skip_untracked = false
+
+pre_bump_hooks = []
+post_bump_hooks = []
+
+[git_hooks]
+
+[commit_types]
+feat = { changelog_title = "Added", bump_minor = true }
+fix = { changelog_title = "Fixed", bump_patch = true }
+security = { changelog_title = "Security", bump_patch = true }
+perf = { changelog_title = "Changed", bump_patch = true }
+refactor = { changelog_title = "Changed" }
+docs = { changelog_title = "Changed" }
+test = { changelog_title = "Changed" }
+build = { changelog_title = "Changed" }
+ci = { changelog_title = "Changed" }
+chore = { changelog_title = "Changed", omit_from_changelog = true }
+style = { changelog_title = "Changed", omit_from_changelog = true }
+revert = { changelog_title = "Changed", bump_patch = true }
+
+[changelog]
+path = "CHANGELOG.md"
+template = "remote"
+remote = "github.com"
+repository = "linkcell"
+owner = "d-SEAMS"
+authors = [
+    { signature = "Rohit Goswami", username = "HaoZeke" },
+]

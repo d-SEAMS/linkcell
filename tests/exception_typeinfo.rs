@@ -292,8 +292,22 @@ impl Build {
             }
             cmd.env("PATH", path);
         } else {
-            cmd.env("LD_LIBRARY_PATH", &self.dir);
-            cmd.env("DYLD_LIBRARY_PATH", &self.dir);
+            let mut ld = OsString::from(&self.dir);
+            if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
+                if !old.is_empty() {
+                    ld.push(":");
+                    ld.push(old);
+                }
+            }
+            let mut dyld = OsString::from(&self.dir);
+            if let Some(old) = std::env::var_os("DYLD_LIBRARY_PATH") {
+                if !old.is_empty() {
+                    dyld.push(":");
+                    dyld.push(old);
+                }
+            }
+            cmd.env("LD_LIBRARY_PATH", ld);
+            cmd.env("DYLD_LIBRARY_PATH", dyld);
         }
         run(&mut cmd);
     }
