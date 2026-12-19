@@ -130,6 +130,11 @@ impl Mesh {
             .ok_or(Error::TooManyCells)? as usize;
 
         let n = xyz.len();
+        if let Active::List(list) = ids {
+            if list.iter().any(|&i| i >= n) {
+                return Err(Error::IndexOutOfRange);
+            }
+        }
         let n_active = ids.len();
         let mut buf = take_recycled();
         if buf.frac.len() != n {
@@ -290,6 +295,11 @@ impl<'a> MeshStages<'a> {
             .filter(|&v| v > 0 && v <= MAX_CELLS)
             .ok_or(Error::TooManyCells)? as usize;
         let n = xyz.len();
+        if let Active::List(list) = ids {
+            if list.iter().any(|&i| i >= n) {
+                return Err(Error::IndexOutOfRange);
+            }
+        }
         let n_active = ids.len();
         let mut buf = take_recycled();
         if buf.frac.len() != n {
@@ -476,7 +486,10 @@ impl<'a> MeshStages<'a> {
         offsets[ncell] = acc;
         cuts[0] = 0;
         for t in 1..self.parts {
-            let want = n_active * t / self.parts;
+            let want = (n_active as u128)
+                .saturating_mul(t as u128)
+                / self.parts as u128;
+            let want = want as usize;
             let c = offsets[..ncell].partition_point(|&o| o < want);
             cuts[t] = c.max(cuts[t - 1]);
         }
@@ -566,7 +579,14 @@ pub(crate) fn axis_gap(s: f64, bin: i32, reach: i32, n: i32, w: f64) -> f64 {
     let nf = f64::from(n);
     let plus = (f64::from(bin + reach + 1) / nf - s) * w;
     let minus = (s - f64::from(bin - reach) / nf) * w;
-    plus.min(minus)
+    let gap = plus.min(minus);
+    // A rounded-up plane is larger than the true gap and stops the walk
+    // early. Shrink with the same margin as slab_dist2. A non-positive
+    // gap is already inside the visited box, so the bound stays zero.
+    if !(gap > 0.0) {
+        return 0.0;
+    }
+    certify(gap)
 }
 
 /// Squared lower bound on the distance from `s` to an image bin.
@@ -615,9 +635,26 @@ impl Active<'_> {
 }
 
 fn bins_1d(width: f64, edge: f64) -> Result<i32, Error> {
-    let n = (width / edge).floor().max(1.0);
+    // NaN.max(1.0) is 1.0, and a negative edge floors to one bin. Either
+    // used to build a mesh that silently dropped pairs.
+    if !width.is_finite() || !edge.is_finite() || width <= 0.0 || edge <= 0.0 {
+        return Err(Error::TooManyCells);
+    }
+    let mut n = (width / edge).floor().max(1.0);
     if !n.is_finite() || n > 1_000_000.0 {
         return Err(Error::TooManyCells);
+    }
+    // An integral width/edge, or a ratio that rounds up to the next
+    // integer, leaves the bin no wider than the cutoff. A pair at
+    // distance `edge` then sits two bins apart and a +/-1 stencil drops
+    // it. Step down until the bin clears the slab margin. n == 1 is the
+    // whole box; periodic images cover that case.
+    while n > 1.0 {
+        let bin_w = width / n;
+        if bin_w > edge && (bin_w - edge) > edge * CERT_REL + CERT_ABS {
+            break;
+        }
+        n -= 1.0;
     }
     Ok(n as i32)
 }

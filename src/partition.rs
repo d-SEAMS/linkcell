@@ -1985,43 +1985,60 @@ fn arrange_cut_serial(ids: &mut [u32], geom: &RcbGeom, axis: usize, cut_c: i64, 
     ids[n..].copy_from_slice(&heavy);
 }
 
-/// Same light set and same order as [`arrange_cut_serial`], with one
-/// chunk of the slice per thread.
+/// Same light set and same encounter order as [`arrange_cut_serial`], with
+/// one chunk of the slice per thread.
 #[cfg(feature = "parallel")]
 fn arrange_cut_parallel(ids: &mut [u32], geom: &RcbGeom, axis: usize, cut_c: i64, take: usize) {
     use rayon::prelude::*;
     let chunk = work_chunk(ids.len());
-    let groups: Vec<(Vec<u32>, Vec<u32>, Vec<u32>)> = ids
+    let eq_counts: Vec<usize> = ids
         .par_chunks(chunk)
         .map(|group| {
-            let mut below = Vec::new();
-            let mut equal = Vec::new();
-            let mut above = Vec::new();
-            for &id in group {
-                match coord_i64(geom, axis, id) {
-                    Some(c) if c < cut_c => below.push(id),
-                    Some(c) if c == cut_c => equal.push(id),
-                    _ => above.push(id),
-                }
-            }
-            (below, equal, above)
+            group
+                .iter()
+                .filter(|&&id| coord_i64(geom, axis, id) == Some(cut_c))
+                .count()
         })
         .collect();
-    let mut below = Vec::new();
-    let mut equal = Vec::new();
-    let mut above = Vec::new();
-    for (lo, mid, hi) in groups {
-        below.extend(lo);
-        equal.extend(mid);
-        above.extend(hi);
+    let mut eq_offsets = Vec::with_capacity(eq_counts.len());
+    let mut acc = 0usize;
+    for cnt in eq_counts {
+        eq_offsets.push(acc);
+        acc += cnt;
     }
-    let take = take.min(equal.len());
-    let light_n = below.len() + take;
-    ids[..below.len()].copy_from_slice(&below);
-    ids[below.len()..light_n].copy_from_slice(&equal[..take]);
-    let rest = equal.len() - take;
-    ids[light_n..light_n + rest].copy_from_slice(&equal[take..]);
-    ids[light_n + rest..].copy_from_slice(&above);
+    let groups: Vec<(Vec<u32>, Vec<u32>)> = ids
+        .par_chunks(chunk)
+        .zip(eq_offsets.par_iter())
+        .map(|(group, &start_seen)| {
+            let mut seen = start_seen;
+            let mut light = Vec::new();
+            let mut heavy = Vec::new();
+            for &id in group {
+                let Some(c) = coord_i64(geom, axis, id) else {
+                    heavy.push(id);
+                    continue;
+                };
+                if c < cut_c || (c == cut_c && seen < take) {
+                    if c == cut_c {
+                        seen += 1;
+                    }
+                    light.push(id);
+                } else {
+                    heavy.push(id);
+                }
+            }
+            (light, heavy)
+        })
+        .collect();
+    let mut pos = 0usize;
+    for (light, _) in &groups {
+        ids[pos..pos + light.len()].copy_from_slice(light);
+        pos += light.len();
+    }
+    for (_, heavy) in &groups {
+        ids[pos..pos + heavy.len()].copy_from_slice(heavy);
+        pos += heavy.len();
+    }
 }
 
 /// Span and weight of a slice. Threads own disjoint id ranges.

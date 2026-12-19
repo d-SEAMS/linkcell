@@ -421,12 +421,16 @@ if(LINKCELL_BUILD_EXAMPLES)
     add_test(NAME exception-typeinfo COMMAND exception_typeinfo)
     list(APPEND _linkcell_example_tests exception-typeinfo)
   endif()
+  set(_linkcell_rt_path "${CMAKE_CURRENT_BINARY_DIR}")
+  if(_linkcell_use_openmp AND LINKCELL_OMP_DIR)
+    set(_linkcell_rt_path "${LINKCELL_OMP_DIR}:${CMAKE_CURRENT_BINARY_DIR}")
+  endif()
   if(UNIX AND NOT APPLE)
     set_tests_properties(${_linkcell_example_tests} PROPERTIES
-      ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}")
+      ENVIRONMENT "LD_LIBRARY_PATH=${_linkcell_rt_path}")
   elseif(APPLE)
     set_tests_properties(${_linkcell_example_tests} PROPERTIES
-      ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}")
+      ENVIRONMENT "DYLD_LIBRARY_PATH=${_linkcell_rt_path}")
   elseif(WIN32)
     set_tests_properties(${_linkcell_example_tests} PROPERTIES
       ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")

@@ -19,12 +19,15 @@ static PLACES: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 /// CPUs Rayon workers may use. Every worker may run on any of them.
 /// Replaces any list recorded earlier. A pool that has already started
 /// keeps the cpus it was built with. `n <= 0` is ignored.
+///
+/// # Safety
+/// `cpus` is either null or readable for `n` `c_int`s when `n > 0`.
 #[no_mangle]
-pub extern "C" fn lc_set_places(cpus: *const c_int, n: c_int) {
+pub unsafe extern "C" fn lc_set_places(cpus: *const c_int, n: c_int) {
     if cpus.is_null() || n <= 0 {
         return;
     }
-    let incoming = unsafe { std::slice::from_raw_parts(cpus, n as usize) };
+    let incoming = std::slice::from_raw_parts(cpus, n as usize);
     let mut guard = PLACES.lock().unwrap_or_else(|err| err.into_inner());
     guard.clear();
     guard.extend_from_slice(incoming);
@@ -42,21 +45,27 @@ fn bind_cpus(cpus: &[i32]) {
         extern "C" {
             fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const u8) -> i32;
         }
-        let mut mask = [0u8; 128];
-        let mut any = false;
+        let Some(max_cpu) = cpus.iter().filter_map(|&cpu| usize::try_from(cpu).ok()).max() else {
+            return;
+        };
+        // 128 bytes covered only cpus 0..1024. A list that lived entirely
+        // above that never called sched_setaffinity.
+        let nbytes = (max_cpu / 8 + 1 + 7) & !7;
+        if nbytes > 8192 {
+            return;
+        }
+        let mut mask = vec![0u8; nbytes];
         for &cpu in cpus {
             let Ok(cpu) = usize::try_from(cpu) else {
                 continue;
             };
-            if let Some(byte) = mask.get_mut(cpu / 8) {
-                *byte |= 1u8 << (cpu % 8);
-                any = true;
+            if cpu / 8 >= mask.len() {
+                continue;
             }
+            mask[cpu / 8] |= 1u8 << (cpu % 8);
         }
-        if any {
-            unsafe {
-                sched_setaffinity(0, mask.len(), mask.as_ptr());
-            }
+        unsafe {
+            sched_setaffinity(0, mask.len(), mask.as_ptr());
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -128,7 +137,7 @@ mod tests {
             return;
         }
         let list: Vec<c_int> = cpus[..2].iter().map(|&cpu| cpu as c_int).collect();
-        lc_set_places(list.as_ptr(), 2);
+        unsafe { lc_set_places(list.as_ptr(), 2) };
         let seen = build_pool(3).broadcast(|_| allowed());
         assert!(seen.iter().all(|mask| mask == &cpus[..2]));
     }
@@ -141,7 +150,7 @@ mod tests {
     #[test]
     fn build_pool_runs_without_binding_cpus() {
         let list: [c_int; 2] = [0, 1];
-        lc_set_places(list.as_ptr(), 2);
+        unsafe { lc_set_places(list.as_ptr(), 2) };
         let sum: i32 = build_pool(2).broadcast(|_| 1).iter().sum();
         assert_eq!(sum, 2);
     }

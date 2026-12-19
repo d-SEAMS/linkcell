@@ -141,15 +141,10 @@ fn compile_knn_region() -> bool {
         }
         build.flag("-fno-tree-vectorize");
     }
-    if let Err(err) = build.try_compile("knnregion") {
-        if required {
-            panic!("OpenMP k-nearest region: compiling src/knn_region.c failed: {err}");
-        }
-        return false;
-    }
-    // Clang's -fopenmp emits __kmpc_* calls into libomp, GCC's emits GOMP_*
-    // calls into libgomp. Link the runtime of the compiler that built the
-    // region, so a Clang build does not load both.
+    // Resolve the runtime before try_compile. A successful compile emits
+    // cargo:rustc-link-lib=static=knnregion and cannot be taken back. A
+    // non-glibc probe that compiles and then misses libgomp would leave
+    // that object on the link line with linkcell_openmp unset.
     let compiler = build.get_compiler();
     let runtime = if macos || compiler.is_like_clang() {
         "omp"
@@ -159,19 +154,25 @@ fn compile_knn_region() -> bool {
     let directory = macos_libomp
         .map(|prefix| prefix.join("lib"))
         .or_else(|| runtime_dir(compiler.path(), runtime));
-    match directory {
-        Some(dir) => {
-            println!("cargo:rustc-link-search=native={}", dir.display());
-            println!("cargo:rustc-link-lib={runtime}");
-            if macos {
-                // The runtime can have an @rpath install name, including in conda.
-                println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
-            }
-            true
+    let Some(dir) = directory else {
+        if required {
+            panic!("OpenMP k-nearest region: finding lib{runtime} failed");
         }
-        None if required => panic!("OpenMP k-nearest region: finding lib{runtime} failed"),
-        None => false,
+        return false;
+    };
+    if let Err(err) = build.try_compile("knnregion") {
+        if required {
+            panic!("OpenMP k-nearest region: compiling src/knn_region.c failed: {err}");
+        }
+        return false;
     }
+    println!("cargo:rustc-link-search=native={}", dir.display());
+    println!("cargo:rustc-link-lib={runtime}");
+    // macOS libomp often has an @rpath install name, including in conda.
+    // Linux Clang keeps libomp next to its resource dir: ld finds it via
+    // -L at link time, and the loader does not. The cdylib has to carry it.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+    true
 }
 
 /// The prefix holding `include/omp.h` and `lib/libomp.dylib`. A caller that
@@ -249,6 +250,7 @@ fn compiler_says(cc: &std::path::Path, arg: &str) -> Option<std::path::PathBuf> 
 #[cfg(feature = "scotch")]
 fn build_scotch() {
     println!("cargo:rerun-if-changed=src/scotch_part.c");
+    println!("cargo:rerun-if-env-changed=SCOTCH_LIB");
     let include = std::env::var("SCOTCH_INCLUDE").ok().or_else(|| {
         ["/usr/include/scotch", "/usr/include"]
             .into_iter()
@@ -264,6 +266,9 @@ fn build_scotch() {
         .include(&include)
         .warnings(true);
     build.compile("linkcell_scotch");
+    if let Ok(dir) = std::env::var("SCOTCH_LIB") {
+        println!("cargo:rustc-link-search=native={dir}");
+    }
     println!("cargo:rustc-link-lib=scotch");
     println!("cargo:rustc-link-lib=scotcherr");
     println!("cargo:rustc-link-lib=m");
@@ -272,14 +277,23 @@ fn build_scotch() {
 #[cfg(feature = "ptscotch")]
 fn build_ptscotch() {
     println!("cargo:rerun-if-changed=src/ptscotch_part.c");
+    println!("cargo:rerun-if-env-changed=MPI_INCLUDE");
+    println!("cargo:rerun-if-env-changed=MPI_LIB");
     let include = std::env::var("SCOTCH_INCLUDE").unwrap_or_else(|_| "/usr/include/scotch".into());
+    let mpi_include = std::env::var("MPI_INCLUDE")
+        .unwrap_or_else(|_| "/usr/lib/x86_64-linux-gnu/openmpi/include".into());
+    let mpi_lib = std::env::var("MPI_LIB")
+        .unwrap_or_else(|_| "/usr/lib/x86_64-linux-gnu/openmpi/lib".into());
     cc::Build::new()
         .file("src/ptscotch_part.c")
         .include(&include)
-        .include("/usr/lib/x86_64-linux-gnu/openmpi/include")
+        .include(&mpi_include)
         .warnings(true)
         .compile("linkcell_ptscotch");
-    println!("cargo:rustc-link-search=native=/usr/lib/x86_64-linux-gnu/openmpi/lib");
+    if let Ok(dir) = std::env::var("SCOTCH_LIB") {
+        println!("cargo:rustc-link-search=native={dir}");
+    }
+    println!("cargo:rustc-link-search=native={mpi_lib}");
     println!("cargo:rustc-link-lib=ptscotch");
     println!("cargo:rustc-link-lib=scotch");
     println!("cargo:rustc-link-lib=ptscotcherr");

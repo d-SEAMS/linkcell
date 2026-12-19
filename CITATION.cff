@@ -10,7 +10,7 @@ license: MIT
 version: 0.8.6
 date-released: "2026-12-17"
 repository-code: "https://github.com/d-SEAMS/linkcell"
-url: "https://github.com/d-SEAMS/linkcell"
+url: "https://linkcell.dseams.info/"
 abstract: >-
   Periodic linked-cell k-nearest neighbour search for
   molecular simulations. Rust implementation, C ABI,
