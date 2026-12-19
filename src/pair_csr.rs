@@ -135,6 +135,9 @@ pub fn pairs_within_csr(
             return Ok(());
         };
         let need = rows.scan()?;
+        if need > i32::MAX as usize {
+            return Err(Error::Overflow);
+        }
         try_hold(&mut out.cols, need)?;
         if dist2 {
             try_hold(&mut out.dist2, need)?;
@@ -242,6 +245,9 @@ pub(crate) fn csr_rows(
                 });
             };
             let need = rows.scan()?;
+            if need > i32::MAX as usize {
+                return Err(Error::Overflow);
+            }
             return Ok(match room(need) {
                 Some(dest) => {
                     // Safety: `room` gave `n + 1` offsets and `need` columns

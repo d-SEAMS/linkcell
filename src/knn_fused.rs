@@ -68,8 +68,8 @@ struct ScratchPool {
 }
 
 impl ScratchPool {
-    fn prepare(&mut self, threads: usize, ncell: usize, k: usize) {
-        let rows = threads.saturating_mul(ncell);
+    fn prepare(&mut self, threads: usize, ncell: usize, k: usize) -> Result<(), Error> {
+        let rows = threads.checked_mul(ncell).ok_or(Error::Overflow)?;
         if self.hist.len() != rows {
             self.hist.resize(rows, 0);
         }
@@ -86,6 +86,7 @@ impl ScratchPool {
         for scratch in &mut self.scratches[..threads] {
             scratch.ensure(k);
         }
+        Ok(())
     }
 }
 
@@ -150,15 +151,43 @@ struct OmpCtx {
     t0: Instant,
     nn: *mut i32,
     d2: *mut f64,
+    threads: i32,
+    n_select: usize,
 }
 
 /// Static share, as `schedule(static)` divides. The same division is in
 /// `src/knn_region.c`.
 fn share(n: usize, slot: i32, nt: i32) -> (usize, usize) {
-    let n = n as i64;
-    let begin = (n * i64::from(slot)) / i64::from(nt);
-    let end = (n * i64::from(slot + 1)) / i64::from(nt);
-    (begin as usize, end as usize)
+    let (Ok(slot), Ok(nt)) = (u32::try_from(slot), u32::try_from(nt)) else {
+        std::process::abort();
+    };
+    if nt == 0 || slot >= nt {
+        std::process::abort();
+    }
+    let n = n as u128;
+    let slot = u128::from(slot);
+    let nt = u128::from(nt);
+    (((n * slot) / nt) as usize, ((n * (slot + 1)) / nt) as usize)
+}
+
+fn div_ceil_i32(n: i32, d: i32) -> Result<i32, Error> {
+    if n < 0 || d <= 0 {
+        return Err(Error::Overflow);
+    }
+    i32::try_from((i64::from(n) + i64::from(d) - 1) / i64::from(d)).map_err(|_| Error::Overflow)
+}
+
+fn omp_team(slot: i32, nt: i32, threads: i32) {
+    if nt <= 0 || slot < 0 || slot >= nt || nt > threads {
+        std::process::abort();
+    }
+}
+
+fn phase_span(begin: i64, end: i64, len: usize) -> (usize, usize) {
+    match (usize::try_from(begin), usize::try_from(end)) {
+        (Ok(lo), Ok(hi)) if lo <= hi && hi <= len => (lo, hi),
+        _ => std::process::abort(),
+    }
 }
 
 fn timed(ctx: &OmpCtx, slot: i32, body: impl FnOnce()) {
@@ -173,9 +202,11 @@ fn timed(ctx: &OmpCtx, slot: i32, body: impl FnOnce()) {
 
 extern "C" fn phase_bin(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: i64) {
     let ctx = unsafe { &*raw.cast::<OmpCtx>() };
-    let begin = begin as usize;
-    let end = end as usize;
-    debug_assert_eq!((begin, end), share(ctx.n, slot, nt));
+    omp_team(slot, nt, ctx.threads);
+    let (begin, end) = phase_span(begin, end, ctx.n);
+    if (begin, end) != share(ctx.n, slot, nt) {
+        std::process::abort();
+    }
     timed(ctx, slot, || {
         let ncell = ctx.ncell;
         // Safety: slot `slot` owns histogram row `slot`, and `begin..end`
@@ -203,9 +234,11 @@ extern "C" fn phase_bin(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: i
 
 extern "C" fn phase_count(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: i64) {
     let ctx = unsafe { &*raw.cast::<OmpCtx>() };
-    let begin = begin as usize;
-    let end = end as usize;
-    debug_assert_eq!((begin, end), share(ctx.ncell, slot, nt));
+    omp_team(slot, nt, ctx.threads);
+    let (begin, end) = phase_span(begin, end, ctx.ncell);
+    if (begin, end) != share(ctx.ncell, slot, nt) {
+        std::process::abort();
+    }
     timed(ctx, slot, || {
         let ncell = ctx.ncell;
         // Safety: this slot writes `counts[begin..end]` only. Histograms are
@@ -223,8 +256,9 @@ extern "C" fn phase_count(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end:
 
 extern "C" fn phase_scan_base(raw: *mut c_void, slot: i32, nt: i32, _begin: i64, _end: i64) {
     let ctx = unsafe { &*raw.cast::<OmpCtx>() };
+    omp_team(slot, nt, ctx.threads);
     timed(ctx, slot, || {
-        // Safety: slot 0 alone runs this. `counts` is complete.
+        // Safety: one thread alone runs this. `counts` is complete.
         let counts = unsafe { std::slice::from_raw_parts(ctx.counts, ctx.ncell) };
         let chunk = unsafe { std::slice::from_raw_parts_mut(ctx.chunk_base, nt as usize) };
         let mut acc = 0usize;
@@ -243,9 +277,11 @@ extern "C" fn phase_scan_base(raw: *mut c_void, slot: i32, nt: i32, _begin: i64,
 
 extern "C" fn phase_scan(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: i64) {
     let ctx = unsafe { &*raw.cast::<OmpCtx>() };
-    let begin = begin as usize;
-    let end = end as usize;
-    debug_assert_eq!((begin, end), share(ctx.ncell, slot, nt));
+    omp_team(slot, nt, ctx.threads);
+    let (begin, end) = phase_span(begin, end, ctx.ncell);
+    if (begin, end) != share(ctx.ncell, slot, nt) {
+        std::process::abort();
+    }
     timed(ctx, slot, || {
         let ncell = ctx.ncell;
         let counts = unsafe { std::slice::from_raw_parts(ctx.counts, ncell) };
@@ -266,10 +302,11 @@ extern "C" fn phase_scan(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: 
 
 extern "C" fn phase_fill(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: i64) {
     let ctx = unsafe { &*raw.cast::<OmpCtx>() };
-    let begin = begin as usize;
-    let end = end as usize;
-    debug_assert_eq!((begin, end), share(ctx.n, slot, nt));
-    let _ = nt;
+    omp_team(slot, nt, ctx.threads);
+    let (begin, end) = phase_span(begin, end, ctx.n);
+    if (begin, end) != share(ctx.n, slot, nt) {
+        std::process::abort();
+    }
     timed(ctx, slot, || {
         let ncell = ctx.ncell;
         // Safety: key, frac, and folded are read-only after the scan barrier.
@@ -283,7 +320,13 @@ extern "C" fn phase_fill(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: 
             unsafe { std::slice::from_raw_parts_mut(ctx.base.add(slot as usize * ncell), ncell) };
         for i in begin..end {
             let bin = key[i] as usize;
+            if bin >= ncell {
+                std::process::abort();
+            }
             let dest = next_slots[bin];
+            if dest >= ctx.n {
+                std::process::abort();
+            }
             next_slots[bin] = dest + 1;
             unsafe {
                 ctx.occupants.add(dest).write(i);
@@ -296,9 +339,8 @@ extern "C" fn phase_fill(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: 
 
 extern "C" fn phase_select(raw: *mut c_void, slot: i32, nt: i32, begin: i64, end: i64) {
     let ctx = unsafe { &*raw.cast::<OmpCtx>() };
-    let begin = begin as usize;
-    let end = end as usize;
-    let _ = nt;
+    omp_team(slot, nt, ctx.threads);
+    let (begin, end) = phase_span(begin, end, ctx.n_select);
     #[cfg(feature = "timing")]
     if ctx.coarse && begin == 0 {
         crate::simd::add_mesh_ns(ctx.t0.elapsed().as_nanos());
@@ -393,8 +435,26 @@ pub(super) fn run(
     out_nn: &mut [i32],
     mut out_d2: Option<&mut [f64]>,
 ) -> Result<(), Error> {
-    let (nbin, widths, ncell) = bins::grid(simbox, edge)?;
+    if k == 0 {
+        return Err(Error::ZeroK);
+    }
     let n = xyz.len();
+    let needed = n.checked_mul(k).ok_or(Error::Overflow)?;
+    if out_nn.len() != needed {
+        return Err(Error::BufferSize);
+    }
+    if let Some(d2) = out_d2.as_ref() {
+        if d2.len() != needed {
+            return Err(Error::BufferSize);
+        }
+    }
+    let _ = i32::try_from(n).map_err(|_| Error::Overflow)?;
+    for p in xyz {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(Error::NonFinite);
+        }
+    }
+    let (nbin, widths, ncell) = bins::grid(simbox, edge)?;
     let n_points = i64::try_from(n).map_err(|_| Error::Overflow)?;
     let n_bins = i64::try_from(ncell).map_err(|_| Error::Overflow)?;
     // A one-thread search runs the region on the caller whatever width
@@ -405,6 +465,7 @@ pub(super) fn run(
     } else {
         unsafe { lc_omp_max_threads() }.max(1) as usize
     };
+    let threads_i32 = i32::try_from(threads).map_err(|_| Error::Overflow)?;
     let mut parts = bins::take_recycled();
     if parts.frac.len() != n {
         parts.frac.resize(n, [0.0; 3]);
@@ -424,13 +485,14 @@ pub(super) fn run(
     let side = super::block_side(mesh.occupants.len(), nbin);
     let (n_select, blocks, side_i) = if let Some(side) = side {
         let blocks = [
-            (nbin[0] + side - 1) / side,
-            (nbin[1] + side - 1) / side,
-            (nbin[2] + side - 1) / side,
+            div_ceil_i32(nbin[0], side)?,
+            div_ceil_i32(nbin[1], side)?,
+            div_ceil_i32(nbin[2], side)?,
         ];
         let nblock = (blocks[0] as usize)
-            .saturating_mul(blocks[1] as usize)
-            .saturating_mul(blocks[2] as usize);
+            .checked_mul(blocks[1] as usize)
+            .and_then(|v| v.checked_mul(blocks[2] as usize))
+            .ok_or(Error::Overflow)?;
         (nblock, blocks, side)
     } else {
         (ncell, [0; 3], -1)
@@ -465,8 +527,8 @@ pub(super) fn run(
         .map(|row| row.as_mut_ptr())
         .unwrap_or(std::ptr::null_mut());
 
-    with_scratch(|pool| {
-        pool.prepare(threads, ncell, k);
+    with_scratch(|pool| -> Result<(), Error> {
+        pool.prepare(threads, ncell, k)?;
         // Field pointers come from one raw mesh pointer. Phases before
         // select write disjoint ranges through them. Select then reads
         // the mesh, after those borrows have ended at the barriers.
@@ -512,6 +574,8 @@ pub(super) fn run(
             t0: Instant::now(),
             nn: out_nn.as_mut_ptr(),
             d2,
+            threads: threads_i32,
+            n_select,
         };
         let mut team = 0i32;
         unsafe {
@@ -535,7 +599,8 @@ pub(super) fn run(
         if pop {
             crate::pop::set_threads(team.max(1) as usize);
         }
-    });
+        Ok(())
+    })?;
     debug_mesh(&mesh, n);
     Ok(())
 }

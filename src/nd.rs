@@ -563,10 +563,19 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
         Ok(out)
     }
 
+    fn require_dist2(d2: f64) -> Result<f64, Error> {
+        if d2.is_finite() && d2 >= 0.0 {
+            Ok(d2)
+        } else {
+            Err(Error::DistanceOverflow)
+        }
+    }
+
     /// `d2 <= r2`, where `r2 = fl(r * r)`. A `d2` of 0 from a point that
     /// does not coincide with the query is a positive square that
     /// underflowed, so it is outside when `r2` is 0.
     fn inside(&self, query: &[f64], index: usize, d2: f64, r2: f64) -> Result<bool, Error> {
+        Self::require_dist2(d2)?;
         if d2 != r2 || r2 > 0.0 {
             return Ok(d2 <= r2);
         }
@@ -634,7 +643,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
                 let node = &self.nodes[frame.nid];
                 (node.vp, node.left, node.right, node.threshold2, node.far2)
             };
-            let d2 = self.metric.dist2(query, self.point_canon(vp))?;
+            let d2 = Self::require_dist2(self.metric.dist2(query, self.point_canon(vp))?)?;
             if skip != Some(vp) {
                 Self::maybe_push(
                     heap,
@@ -716,7 +725,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
                 let node = &self.nodes[nid];
                 (node.vp, node.left, node.right, node.threshold2, node.far2)
             };
-            let d2 = self.metric.dist2(query, self.point_canon(vp))?;
+            let d2 = Self::require_dist2(self.metric.dist2(query, self.point_canon(vp))?)?;
             if skip != Some(vp) && self.inside(query, vp, d2, r2)? {
                 out.push(NeighborHit {
                     index: vp,
@@ -946,7 +955,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
                     }
                 }
             }
-            cluster += 1;
+            cluster = cluster.checked_add(1).ok_or(Error::Overflow)?;
         }
         Ok(DbscanResult {
             labels,
@@ -1077,9 +1086,17 @@ mod prune_tests {
             total += visited;
             let mut best_i = 0usize;
             let mut best_d = f64::INFINITY;
+            let mut best_x = None;
             for i in 0..n {
-                let d2 = metric.dist2(&q, &data[i * d..(i + 1) * d]).unwrap();
-                if d2 < best_d || (d2 == best_d && i < best_i) {
+                let raw = &data[i * d..(i + 1) * d];
+                let d2 = metric.dist2(&q, raw).unwrap();
+                let exact = metric.dist2_exact(&q, raw).unwrap();
+                let better = match &best_x {
+                    None => true,
+                    Some(have) => exact < *have || (exact == *have && i < best_i),
+                };
+                if better {
+                    best_x = Some(exact);
                     best_d = d2;
                     best_i = i;
                 }
