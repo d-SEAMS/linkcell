@@ -282,8 +282,8 @@ fn build_ptscotch() {
     let include = std::env::var("SCOTCH_INCLUDE").unwrap_or_else(|_| "/usr/include/scotch".into());
     let mpi_include = std::env::var("MPI_INCLUDE")
         .unwrap_or_else(|_| "/usr/lib/x86_64-linux-gnu/openmpi/include".into());
-    let mpi_lib = std::env::var("MPI_LIB")
-        .unwrap_or_else(|_| "/usr/lib/x86_64-linux-gnu/openmpi/lib".into());
+    let mpi_lib =
+        std::env::var("MPI_LIB").unwrap_or_else(|_| "/usr/lib/x86_64-linux-gnu/openmpi/lib".into());
     cc::Build::new()
         .file("src/ptscotch_part.c")
         .include(&include)

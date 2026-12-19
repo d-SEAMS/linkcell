@@ -644,6 +644,15 @@ fn bin_threads() -> usize {
     1
 }
 
+/// A scoped worker returns its value. A panic in the worker resumes here,
+/// which is the same propagation `JoinHandle::join` documents.
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    match handle.join() {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// Point counts on the link-cell grid. Threads own disjoint point ranges
 /// and private histograms, then the histograms add. The active-bin list
 /// stays in point order. One range is binned on the calling thread.
@@ -687,10 +696,7 @@ fn bin_points(
                 }
                 joins.push(scope.spawn(move || bin_range(t, lo, hi)));
             }
-            joins
-                .into_iter()
-                .map(|join| join.join().expect("bin"))
-                .collect()
+            joins.into_iter().map(joined).collect()
         })
     };
     hits.sort_by_key(|(t, _, _)| *t);
@@ -851,10 +857,7 @@ pub fn fused_masks(
             joins
                 .push(scope.spawn(move || rank_mask(grid, assign, point_cell, cells, rank, width)));
         }
-        joins
-            .into_iter()
-            .map(|join| join.join().expect("rank mask"))
-            .collect()
+        joins.into_iter().map(joined).collect()
     });
     Ok(built)
 }
@@ -885,7 +888,7 @@ pub fn owned_cells(assign: &[u32], parts: u32) -> Vec<Vec<u32>> {
             }));
         }
         for join in joins {
-            hits.push(join.join().expect("owned"));
+            hits.push(joined(join));
         }
     });
     hits.sort_by_key(|(t, _)| *t);
@@ -2560,7 +2563,14 @@ fn side_fits(
 #[allow(dead_code)]
 fn bucket_drop(slot: usize, bins: &mut BTreeMap<i64, Vec<u32>>, loc: &mut [Option<(i64, usize)>]) {
     let Some((gain, at)) = loc[slot] else { return };
-    let bin = bins.get_mut(&gain).unwrap();
+    let Some(bin) = bins.get_mut(&gain) else {
+        loc[slot] = None;
+        return;
+    };
+    if at >= bin.len() {
+        loc[slot] = None;
+        return;
+    }
     let last = bin.len() - 1;
     bin.swap(at, last);
     let moved = bin[at] as usize;
@@ -2658,9 +2668,19 @@ fn boundary_pass(
                 break;
             }
         }
-        let bin = bins.get_mut(&gain).unwrap();
-        let slot = bin.pop().unwrap() as usize;
-        if bin.is_empty() {
+        let (popped, empty) = {
+            let Some(bin) = bins.get_mut(&gain) else {
+                break;
+            };
+            let popped = bin.pop();
+            (popped, bin.is_empty())
+        };
+        let Some(slot) = popped else {
+            bins.remove(&gain);
+            continue;
+        };
+        let slot = slot as usize;
+        if empty {
             bins.remove(&gain);
         }
         loc[slot] = None;

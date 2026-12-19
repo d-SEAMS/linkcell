@@ -178,7 +178,10 @@ pub(crate) fn take_f64(obj: &Bound<'_, PyAny>) -> PyResult<HostF64> {
         require_c_contiguous(t, &shape)?;
         if is_cuda(t) {
             if n == 0 {
-                return Ok(HostF64 { data: Vec::new(), shape });
+                return Ok(HostF64 {
+                    data: Vec::new(),
+                    shape,
+                });
             }
             if t.data.is_null() {
                 return Err(PyValueError::new_err("null data pointer"));

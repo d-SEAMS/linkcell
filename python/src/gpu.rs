@@ -91,7 +91,11 @@ fn capsule_on_stream<'py>(
             Ok(cap) => match cap.cast_into::<PyCapsule>() {
                 Ok(c) => return Ok(c),
                 Err(err) => {
-                    err.restore(obj.py());
+                    // `CastIntoError` is a Rust error in PyO3 0.29 and does
+                    // not set the interpreter indicator. `PyErr::from`
+                    // builds one; restore then clear matches the call path
+                    // below so a later capsule fetch does not see it.
+                    pyo3::PyErr::from(err).restore(obj.py());
                     unsafe { pyo3::ffi::PyErr_Clear() };
                 }
             },
@@ -321,9 +325,9 @@ fn ensure_packed(tensor: &DLTensor) -> PyResult<()> {
                 "CUDA tensor must be contiguous row-major",
             ));
         }
-        expect = expect.checked_mul(len).ok_or_else(|| {
-            PyValueError::new_err("dlpack stride product overflows")
-        })?;
+        expect = expect
+            .checked_mul(len)
+            .ok_or_else(|| PyValueError::new_err("dlpack stride product overflows"))?;
     }
     Ok(())
 }

@@ -179,7 +179,8 @@ pub(crate) fn run<S: Default + 'static>(
     let run = stages
         .iter()
         .map(|s| {
-            let f: &(dyn Fn(&mut S, usize) + Sync + '_) = if s.chunks == 0 { &empty } else { s.run };
+            let f: &(dyn Fn(&mut S, usize) + Sync + '_) =
+                if s.chunks == 0 { &empty } else { s.run };
             // SAFETY: lifetime erased; see `Shared`.
             unsafe {
                 std::mem::transmute::<*const (dyn Fn(&mut S, usize) + Sync + '_), Erased<S>>(f)

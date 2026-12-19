@@ -481,7 +481,9 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
             heap.push(hit);
             return;
         }
-        let worst = heap.peek().expect("non-empty").dist2;
+        let Some(worst) = heap.peek().map(|entry| entry.dist2) else {
+            return;
+        };
         if hit.dist2 > worst {
             return;
         }
@@ -490,7 +492,9 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
             return;
         }
         heap.push(hit);
-        let evicted = heap.pop().expect("non-empty");
+        let Some(evicted) = heap.pop() else {
+            return;
+        };
         if heap.peek().is_some_and(|h| h.dist2 == evicted.dist2) {
             ties.push(evicted);
         } else {

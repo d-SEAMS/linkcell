@@ -842,12 +842,7 @@ unsafe fn bead_avx<const WRITE: bool>(
             let jv = unsafe { _mm256_loadu_si256(j.as_ptr().add(k) as *const __m256i) };
             let ix = _mm256_mullo_epi32(jv, three);
             let (sxv, syv, szv, c32) = if zero {
-                (
-                    zx,
-                    zy,
-                    zz,
-                    _mm256_set1_epi32(i32::from(ZERO_CODE)),
-                )
+                (zx, zy, zz, _mm256_set1_epi32(i32::from(ZERO_CODE)))
             } else {
                 let c32 = _mm256_cvtepu16_epi32(unsafe {
                     _mm_loadu_si128(code.as_ptr().add(k) as *const __m128i)

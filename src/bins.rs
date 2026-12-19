@@ -486,9 +486,7 @@ impl<'a> MeshStages<'a> {
         offsets[ncell] = acc;
         cuts[0] = 0;
         for t in 1..self.parts {
-            let want = (n_active as u128)
-                .saturating_mul(t as u128)
-                / self.parts as u128;
+            let want = (n_active as u128).saturating_mul(t as u128) / self.parts as u128;
             let want = want as usize;
             let c = offsets[..ncell].partition_point(|&o| o < want);
             cuts[t] = c.max(cuts[t - 1]);
@@ -557,7 +555,11 @@ pub(crate) fn target_edge(simbox: &Cell, hint: Option<f64>, fallback: f64) -> f6
 /// faces, so a short axis can grow while a long axis stays put.
 pub(crate) fn for_new_layer(prev: [i32; 3], reach: [i32; 3], mut visit: impl FnMut(i32, i32, i32)) {
     let [px, py, pz] = [i64::from(prev[0]), i64::from(prev[1]), i64::from(prev[2])];
-    let [rx, ry, rz] = [i64::from(reach[0]), i64::from(reach[1]), i64::from(reach[2])];
+    let [rx, ry, rz] = [
+        i64::from(reach[0]),
+        i64::from(reach[1]),
+        i64::from(reach[2]),
+    ];
     // A negative radius is an empty layer. Negating i32::MIN panics.
     if rx < 0 || ry < 0 || rz < 0 {
         return;

@@ -74,9 +74,7 @@ pub(crate) fn decode(bytes: &[u8], n: usize) -> Result<Decoded, String> {
         _ => return Err("NeighborRequest.cut must be 0 (strict) or 1 (loose)".to_owned()),
     };
     if !cutoff.is_finite() || !(cutoff * cutoff).is_finite() {
-        return Err(
-            "NeighborRequest.cutoff is too large to test as a squared distance".to_owned(),
-        );
+        return Err("NeighborRequest.cutoff is too large to test as a squared distance".to_owned());
     }
     let half = match request.get_shell() {
         Ok(crate::neighbor_capnp::NeighborShell::Half) => true,
@@ -129,9 +127,7 @@ pub(crate) fn decode(bytes: &[u8], n: usize) -> Result<Decoded, String> {
             for (k, entry) in lattice.iter_mut().enumerate() {
                 let value = cell.get(k as u32);
                 if !value.is_finite() {
-                    return Err(
-                        "NeighborRequest.systems[0].box entries must be finite".to_owned(),
-                    );
+                    return Err("NeighborRequest.systems[0].box entries must be finite".to_owned());
                 }
                 *entry = value;
             }

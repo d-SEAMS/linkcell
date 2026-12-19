@@ -797,7 +797,10 @@ impl Metric<f64> for Euclidean {
     }
 
     fn dist2_batch(&self, a: &[f64], b: &[f64], out: &mut [f64]) -> Result<(), Error> {
-        let need = out.len().checked_mul(self.dims).ok_or(Error::BadDimensions)?;
+        let need = out
+            .len()
+            .checked_mul(self.dims)
+            .ok_or(Error::BadDimensions)?;
         if a.len() != b.len() || a.len() != need {
             return Err(Error::BadDimensions);
         }

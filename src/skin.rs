@@ -740,9 +740,8 @@ pub(crate) fn lattice_shift_wide(cell: &Cell, w: [i64; 3]) -> [f64; 3] {
     let h = cell.h();
     let mut out = [0.0; 3];
     for (a, slot) in out.iter_mut().enumerate() {
-        *slot = mul_i64_f64(w[0], h[0][a])
-            + mul_i64_f64(w[1], h[1][a])
-            + mul_i64_f64(w[2], h[2][a]);
+        *slot =
+            mul_i64_f64(w[0], h[0][a]) + mul_i64_f64(w[1], h[1][a]) + mul_i64_f64(w[2], h[2][a]);
     }
     out
 }

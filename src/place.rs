@@ -45,7 +45,11 @@ fn bind_cpus(cpus: &[i32]) {
         extern "C" {
             fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const u8) -> i32;
         }
-        let Some(max_cpu) = cpus.iter().filter_map(|&cpu| usize::try_from(cpu).ok()).max() else {
+        let Some(max_cpu) = cpus
+            .iter()
+            .filter_map(|&cpu| usize::try_from(cpu).ok())
+            .max()
+        else {
             return;
         };
         // 128 bytes covered only cpus 0..1024. A list that lived entirely

@@ -153,6 +153,44 @@ fn bin_cannot_cut(
     true
 }
 
+/// `true` when this image cuts the box.
+///
+/// [`bin_cannot_cut`] skips a bin only when no point in it can cut. A bin
+/// that can still cut may hold a point that cannot, and that point is not
+/// a row. `d` is `q - probe`, the vector the row reports. A non-finite
+/// distance is kept: every corner test would fail and drop it.
+fn point_cuts(d: [f64; 3], dist2: f64, bounds: RowClip) -> bool {
+    if !(dist2.is_finite() && d.iter().all(|x| x.is_finite())) {
+        return true;
+    }
+    for mask in 0..8 {
+        let v = [
+            if mask & 1 != 0 {
+                bounds.upper[0]
+            } else {
+                bounds.lower[0]
+            },
+            if mask & 2 != 0 {
+                bounds.upper[1]
+            } else {
+                bounds.lower[1]
+            },
+            if mask & 4 != 0 {
+                bounds.upper[2]
+            } else {
+                bounds.lower[2]
+            },
+        ];
+        let dot = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+        let v2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        let min_dist2 = dist2 + 2.0 * dot + v2;
+        if min_dist2 <= v2 + 2.0e-6 * (1.0 + v2 + min_dist2) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Marks a point the mask dropped.
 const MASKED: u32 = u32::MAX;
 
@@ -823,11 +861,7 @@ fn bin_coords(c: usize, n: [i32; 3]) -> Result<[i32; 3], Error> {
     if plane == 0 || c / plane >= nz {
         return Err(Error::Overflow);
     }
-    Ok([
-        (c % nx) as i32,
-        ((c / nx) % ny) as i32,
-        (c / plane) as i32,
-    ])
+    Ok([(c % nx) as i32, ((c / nx) % ny) as i32, (c / plane) as i32])
 }
 
 /// `(first_bin, point_lo, point_hi)` for one partner run.
@@ -1243,6 +1277,9 @@ impl PeriodicRows {
                         }
                         let shift = self.images.shift(i, j, wrapped);
                         if half && j == i && !keep_half(i, j, shift) {
+                            continue;
+                        }
+                        if !point_cuts([dx, dy, dz], dist2, bounds) {
                             continue;
                         }
                         if !visit(j, shift, [dx, dy, dz], dist2) {
