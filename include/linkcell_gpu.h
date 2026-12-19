@@ -13,7 +13,9 @@ extern "C" {
 
 /**
  * Device-resident k-nearest. Same packed n*k int layout as lc_knearest.
- * xyz and out_nn are CUDA device pointers. simbox is a host lc_cell.
+ * xyz, mask, out_nn, and out_d2 are CUDA device pointers on the current
+ * device. mask has n ints or is null. out_d2 may be null; unused slots
+ * are NaN. k is in 1..=16. simbox is a host lc_cell.
  * lc_gpu_knearest_many_dcell takes a device-packed cell (3, 9, or 12
  * doubles) and inverts H on device.
  * Link the package's GPU target: linkcell::gpu, linkcell_gpu_dep, or

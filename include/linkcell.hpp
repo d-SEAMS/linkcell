@@ -274,9 +274,13 @@ inline void knearest_csr(const double *xyz, std::size_t n, const Cell &cell,
   if (xyz == nullptr) {
     throw Error("null pointer");
   }
+  if (n == std::numeric_limits<std::size_t>::max()) {
+    throw Error("n + 1 overflows");
+  }
   offsets.resize(n + 1);
   struct Sink {
     std::vector<int> *cols;
+    int empty_slot;
     static int *grow(void *raw, std::size_t total) noexcept {
       auto *self = static_cast<Sink *>(raw);
       try {
@@ -284,9 +288,10 @@ inline void knearest_csr(const double *xyz, std::size_t n, const Cell &cell,
       } catch (...) {
         return nullptr;
       }
-      return self->cols->data();
+      int *data = self->cols->data();
+      return data != nullptr ? data : &self->empty_slot;
     }
-  } sink{&cols};
+  } sink{&cols, 0};
   const lc_cell raw = cell.raw();
   const int status =
       lc_knearest_csr(xyz, detail::to_c_count(n, "n"), &raw,
@@ -372,6 +377,9 @@ pairs_within(const double *xyz, std::size_t n, const Cell &cell, double cutoff,
     throw Error(fill, msg ? std::string(msg)
                           : std::string("linkcell: pairs_within failed"));
   }
+  if (wrote > count) {
+    throw Error("linkcell: pairs_within wrote past its buffer");
+  }
   out.resize(wrote);
   return out;
 }
@@ -390,7 +398,10 @@ pairs_within(const double *xyz, std::size_t n, const Cell &cell, double cutoff,
 [[nodiscard]] inline std::vector<ShiftedPair>
 pairs_open(const double *xyz, std::size_t n, double cutoff,
            double cell_hint = 0.0) {
-  if (n == 0 || xyz == nullptr) {
+  if (xyz == nullptr) {
+    throw Error("null pointer");
+  }
+  if (n == 0) {
     return {};
   }
   static_assert(sizeof(ShiftedPair) == sizeof(lc_pair) &&
@@ -417,6 +428,9 @@ pairs_open(const double *xyz, std::size_t n, double cutoff,
     throw Error(fill, msg ? std::string(msg)
                           : std::string("linkcell: pairs_open failed"));
   }
+  if (wrote > count) {
+    throw Error("linkcell: pairs_open wrote past its buffer");
+  }
   out.resize(wrote);
   return out;
 }
@@ -432,7 +446,10 @@ pairs_within_pbc(const double *xyz, std::size_t n, const Cell &cell,
                  const int *mask = nullptr, double cell_hint = 0.0,
                  bool half = false, bool closed = false,
                  bool exclude_self_images = false) {
-  if (n == 0 || xyz == nullptr) {
+  if (xyz == nullptr) {
+    throw Error("null pointer");
+  }
+  if (n == 0) {
     return {};
   }
   const int pbc[3] = {periodic[0] ? 1 : 0, periodic[1] ? 1 : 0,
@@ -462,6 +479,9 @@ pairs_within_pbc(const double *xyz, std::size_t n, const Cell &cell,
     throw Error(fill, msg ? std::string(msg)
                           : std::string("linkcell: pairs_within_pbc failed"));
   }
+  if (wrote > count) {
+    throw Error("linkcell: pairs_within_pbc wrote past its buffer");
+  }
   out.resize(wrote);
   return out;
 }
@@ -485,6 +505,12 @@ inline void pairs_within_csr(const double *xyz, std::size_t n,
                                                                     true},
                              const int *mask = nullptr, double cell_hint = 0.0,
                              bool with_dist2 = false) {
+  if (n > 0 && xyz == nullptr) {
+    throw Error("null pointer");
+  }
+  if (n == std::numeric_limits<std::size_t>::max()) {
+    throw Error("n + 1 overflows");
+  }
   const int pbc[3] = {periodic[0] ? 1 : 0, periodic[1] ? 1 : 0,
                       periodic[2] ? 1 : 0};
   const lc_cell raw = cell.raw();
@@ -720,10 +746,17 @@ public:
     lc_row_grid *built = nullptr;
     const std::int32_t status = lib_->ops.build(&args, &built);
     if (status != LC_STATUS_OK) {
-      // A library keeps its word and leaves this null; a handle that
-      // came back anyway is released.
+      // Copy the message before free. free is another library call and
+      // can replace the text fail() would read.
+      const char *msg = lib_->ops.last_error();
+      std::string saved = msg != nullptr
+                              ? std::string(msg)
+                              : std::string("linkcell: row grid build failed");
       lib_->ops.free(built);
-      fail(status, "row grid build failed");
+      throw Error(status, saved);
+    }
+    if (built == nullptr) {
+      throw Error(LC_STATUS_NULL, "linkcell: the library returned no row grid");
     }
     grid_ = built;
   }
@@ -763,6 +796,9 @@ public:
         grid.lib_->ops.build_request(&args, &declared_half, &grid.grid_);
     if (status != LC_STATUS_OK) {
       grid.fail(status, "row grid build from a request failed");
+    }
+    if (grid.grid_ == nullptr) {
+      throw Error(LC_STATUS_NULL, "linkcell: the library returned no row grid");
     }
     if (half != nullptr) {
       *half = declared_half != 0;
@@ -967,8 +1003,16 @@ public:
       while (appended < most && at.point < end) {
         const std::size_t want = std::min<std::size_t>(64, most - appended);
         std::uint64_t got = 0;
+        const auto prev_point = at.point;
+        const auto prev_entry = at.entry;
         check(lib_->ops.fill(grid, &at, end, block, want, &got),
               "row grid fill failed");
+        if (got > want) {
+          throw Error("linkcell: row grid fill wrote past the block");
+        }
+        if (got == 0 && at.point == prev_point && at.entry == prev_entry) {
+          throw Error("linkcell: row grid fill made no progress");
+        }
         for (std::uint64_t k = 0; k < got; ++k) {
           out.push_back(to_row(block[k]));
         }
@@ -1162,6 +1206,9 @@ partition(const double *xyz, std::size_t n, const Cell &cell, double cutoff,
   if (n == 0 || xyz == nullptr) {
     throw Error("no points");
   }
+  if (method < 0 || method > 255) {
+    throw Error("linkcell: partition method does not fit in a uint8");
+  }
   const lc_cell raw = cell.raw();
   std::size_t ncell = 0;
   const int query = lc_partition(
@@ -1172,6 +1219,9 @@ partition(const double *xyz, std::size_t n, const Cell &cell, double cutoff,
     const char *msg = lc_last_error();
     throw Error(query, msg ? std::string(msg) : std::string("linkcell: partition failed"));
   }
+  if (ncell == 0) {
+    return {};
+  }
   std::vector<int> out(ncell);
   std::size_t wrote = 0;
   const int fill = lc_partition(
@@ -1181,6 +1231,9 @@ partition(const double *xyz, std::size_t n, const Cell &cell, double cutoff,
   if (fill != 0) {
     const char *msg = lc_last_error();
     throw Error(fill, msg ? std::string(msg) : std::string("linkcell: partition failed"));
+  }
+  if (wrote > ncell) {
+    throw Error("linkcell: partition wrote past its buffer");
   }
   out.resize(wrote);
   return out;

@@ -87,9 +87,18 @@ fn capsule_on_stream<'py>(
     if !stream.is_null() {
         let kwargs = pyo3::types::PyDict::new(obj.py());
         kwargs.set_item("stream", stream as usize)?;
-        if let Ok(cap) = obj.call_method("__dlpack__", (), Some(&kwargs)) {
-            if let Ok(c) = cap.cast_into::<PyCapsule>() {
-                return Ok(c);
+        match obj.call_method("__dlpack__", (), Some(&kwargs)) {
+            Ok(cap) => match cap.cast_into::<PyCapsule>() {
+                Ok(c) => return Ok(c),
+                Err(err) => {
+                    err.restore(obj.py());
+                    unsafe { pyo3::ffi::PyErr_Clear() };
+                }
+            },
+            Err(err) => {
+                // Dropping PyErr panics in debug and can restore the indicator.
+                err.restore(obj.py());
+                unsafe { pyo3::ffi::PyErr_Clear() };
             }
         }
     }
@@ -210,10 +219,22 @@ pub(crate) fn to_stream_dlpack(py: Python<'_>, tensor: DLPackTensor) -> PyResult
     Ok(Py::new(py, StreamDlpack { inner })?.into_any())
 }
 
+/// DLPack calls deleters on any thread. `Py<PyCapsule>` must drop with the GIL.
+unsafe fn release_py_capsule(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let owner = Box::from_raw(ctx.cast::<Py<PyCapsule>>());
+    Python::attach(|_py| drop(owner));
+}
+
 unsafe extern "C" fn legacy_tensor_deleter(tensor: *mut DLManagedTensor) {
+    if tensor.is_null() {
+        return;
+    }
     unsafe {
         let managed = Box::from_raw(tensor);
-        drop(Box::from_raw(managed.manager_ctx.cast::<Py<PyCapsule>>()));
+        release_py_capsule(managed.manager_ctx);
     }
 }
 
@@ -222,6 +243,9 @@ unsafe extern "C" fn legacy_capsule_destructor(capsule: *mut pyo3::ffi::PyObject
         // A consumer renames its capsule and owns the managed tensor's deleter.
         if pyo3::ffi::PyCapsule_IsValid(capsule, crate::DLTENSOR.as_ptr()) == 1 {
             let tensor = pyo3::ffi::PyCapsule_GetPointer(capsule, crate::DLTENSOR.as_ptr());
+            if tensor.is_null() {
+                return;
+            }
             legacy_tensor_deleter(tensor.cast());
         }
     }
@@ -273,10 +297,44 @@ fn xyz_n(shape: &[i64]) -> PyResult<(usize, usize)> {
     }
 }
 
+fn ensure_packed(tensor: &DLTensor) -> PyResult<()> {
+    if tensor.ndim < 0 {
+        return Err(PyValueError::new_err("dlpack ndim is negative"));
+    }
+    if tensor.ndim == 0 || tensor.strides.is_null() {
+        return Ok(());
+    }
+    if tensor.shape.is_null() {
+        return Err(PyValueError::new_err("dlpack shape is null"));
+    }
+    let n = tensor.ndim as usize;
+    let shape = unsafe { std::slice::from_raw_parts(tensor.shape, n) };
+    let strides = unsafe { std::slice::from_raw_parts(tensor.strides, n) };
+    let mut expect: i64 = 1;
+    for dim in (0..n).rev() {
+        let len = shape[dim];
+        if len < 0 {
+            return Err(PyValueError::new_err("dlpack shape is negative"));
+        }
+        if len > 1 && strides[dim] != expect {
+            return Err(PyValueError::new_err(
+                "CUDA tensor must be contiguous row-major",
+            ));
+        }
+        expect = expect.checked_mul(len).ok_or_else(|| {
+            PyValueError::new_err("dlpack stride product overflows")
+        })?;
+    }
+    Ok(())
+}
+
 unsafe extern "C" fn borrowed_capsule_deleter(tensor: *mut DLManagedTensorVersioned) {
+    if tensor.is_null() {
+        return;
+    }
     unsafe {
         let managed = Box::from_raw(tensor);
-        drop(Box::from_raw(managed.manager_ctx.cast::<Py<PyCapsule>>()));
+        release_py_capsule(managed.manager_ctx);
     }
 }
 
@@ -300,6 +358,7 @@ fn take_cuda(obj: &Bound<'_, PyAny>, stream: *mut c_void) -> PyResult<DLPackTens
             byte_offset: tensor.byte_offset,
         })
     })?;
+    ensure_packed(&dl_tensor)?;
     let managed = Box::new(DLManagedTensorVersioned {
         version: dlpk::sys::DLPackVersion::current(),
         manager_ctx: Box::into_raw(Box::new(cap.unbind())).cast(),
@@ -364,10 +423,19 @@ pub fn knearest_cuda<'py>(
     if frames_from_xyz != n_frames {
         return Err(PyValueError::new_err("xyz frame count mismatch"));
     }
+    if k == 0 || k > 16 {
+        return Err(PyValueError::new_err("k must be in 1..=16"));
+    }
     let need = n
         .checked_mul(k)
         .and_then(|v| v.checked_mul(n_frames))
         .ok_or_else(|| PyValueError::new_err("n * k * n_frames overflows"))?;
+    let nn_bytes = need
+        .checked_mul(std::mem::size_of::<c_int>())
+        .ok_or_else(|| PyValueError::new_err("nn buffer bytes overflow"))?;
+    let d2_bytes = need
+        .checked_mul(std::mem::size_of::<f64>())
+        .ok_or_else(|| PyValueError::new_err("d2 buffer bytes overflow"))?;
     let mask_t = if let Some(m) = mask {
         Some(take_cuda(m, stream)?)
     } else {
@@ -379,6 +447,19 @@ pub fn knearest_cuda<'py>(
                 "mask must be on the same CUDA device",
             ));
         }
+        if t.device().device_id != xyz_t.device().device_id {
+            return Err(PyValueError::new_err(
+                "mask and xyz must sit on the same CUDA device",
+            ));
+        }
+        match t.shape() {
+            [m] if usize::try_from(*m).ok() == Some(n) => {}
+            _ => {
+                return Err(PyValueError::new_err(
+                    "mask must be int32 shape (n,) matching xyz",
+                ));
+            }
+        }
         t.data_ptr::<c_int>()
             .map_err(|e| PyValueError::new_err(format!("{e}")))?
     } else {
@@ -389,7 +470,7 @@ pub fn knearest_cuda<'py>(
         .map_err(|e| PyValueError::new_err(format!("{e}")))?;
 
     let mut out_nn = ptr::null_mut();
-    if unsafe { lc_gpu_alloc(&mut out_nn, need * std::mem::size_of::<c_int>()) } != 0 {
+    if unsafe { lc_gpu_alloc(&mut out_nn, nn_bytes) } != 0 {
         return Err(gpu_err());
     }
     let nn_buf = DeviceBuf { ptr: out_nn };
@@ -397,10 +478,15 @@ pub fn knearest_cuda<'py>(
         return Err(gpu_err());
     }
     let mut out_d2 = ptr::null_mut();
-    if unsafe { lc_gpu_alloc(&mut out_d2, need * std::mem::size_of::<f64>()) } != 0 {
+    if unsafe { lc_gpu_alloc(&mut out_d2, d2_bytes) } != 0 {
         return Err(gpu_err());
     }
     let d2_buf = DeviceBuf { ptr: out_d2 };
+    // All-ones f64 is a quiet NaN for slots the walk leaves unwritten.
+    let d2_words = d2_bytes / std::mem::size_of::<c_int>();
+    if unsafe { lc_gpu_fill_i32(d2_buf.ptr, -1, d2_words) } != 0 {
+        return Err(gpu_err());
+    }
 
     let hint = cell_hint.unwrap_or(0.0);
     let ws_p = ws.0 as usize;

@@ -143,8 +143,19 @@ static void apply_affinity(int pin, int slot) {
 #endif
 
 static void share(int64_t n, int slot, int nt, int64_t *begin, int64_t *end) {
-    *begin = (n * (int64_t)slot) / (int64_t)nt;
-    *end = (n * ((int64_t)slot + 1)) / (int64_t)nt;
+    int64_t s;
+    int64_t q;
+    int64_t r;
+    if (n < 0 || nt <= 0 || slot < 0 || slot >= nt) {
+        *begin = 0;
+        *end = 0;
+        return;
+    }
+    s = (int64_t)slot;
+    q = n / (int64_t)nt;
+    r = n % (int64_t)nt;
+    *begin = q * s + (r * s) / (int64_t)nt;
+    *end = q * (s + 1) + (r * (s + 1)) / (int64_t)nt;
 }
 
 /* A barrier that spins only long enough to cover an idle imbalance, then
@@ -197,10 +208,12 @@ static void bar_sleep(LcBar *bar, unsigned phase) {
 }
 
 static void cpu_relax(void) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__i386__)
     __asm__ __volatile__("pause");
-#else
+#elif defined(__aarch64__) || defined(__arm__)
     __asm__ __volatile__("yield");
+#else
+    __asm__ __volatile__("" ::: "memory");
 #endif
 }
 

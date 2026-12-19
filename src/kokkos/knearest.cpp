@@ -580,7 +580,8 @@ void slice_close(uint64_t* slots, int i) {
         return;
     }
     uint64_t t1 = thread_cpu_ns();
-    if (slots != nullptr && chunk_clock.tid >= 0 && t1 > chunk_clock.t0) {
+    if (slots != nullptr && chunk_clock.tid >= 0 && chunk_clock.tid < 64 &&
+        t1 > chunk_clock.t0) {
         slots[chunk_clock.tid] += t1 - chunk_clock.t0;
     }
     chunk_clock.on = false;
@@ -743,15 +744,16 @@ int lc_kokkos_knearest(const double* xyz, int n, const LcKokkosBox& box, int k, 
     auto out_h = Kokkos::create_mirror_view(out_d);
     uint64_t serial_out = pop_slots == nullptr ? 0 : thread_cpu_ns();
     Kokkos::deep_copy(out_h, out_d);
-    for (int i = 0; i < n * k; ++i) {
-        out_nn[i] = out_h(i / k, i % k);
+    const long long nk = static_cast<long long>(n) * static_cast<long long>(k);
+    for (long long i = 0; i < nk; ++i) {
+        out_nn[i] = out_h(static_cast<int>(i / k), static_cast<int>(i % k));
     }
     pop_add_serial(serial_out);
     if (write_d2) {
         auto d2_h = Kokkos::create_mirror_view(d2_d);
         Kokkos::deep_copy(d2_h, d2_d);
-        for (int i = 0; i < n * k; ++i) {
-            out_d2[i] = d2_h(i / k, i % k);
+        for (long long i = 0; i < nk; ++i) {
+            out_d2[i] = d2_h(static_cast<int>(i / k), static_cast<int>(i % k));
         }
     }
     return 0;

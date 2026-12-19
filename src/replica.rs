@@ -76,7 +76,12 @@ impl ReplicaList {
         skin: f64,
         half: bool,
     ) -> Result<Self, Error> {
-        if !cutoff.is_finite() || cutoff <= 0.0 || !skin.is_finite() || skin < 0.0 {
+        if !cutoff.is_finite()
+            || cutoff <= 0.0
+            || !skin.is_finite()
+            || skin < 0.0
+            || !(cutoff * cutoff).is_finite()
+        {
             return Err(Error::BadCutoff);
         }
         if beads == 0 || xyz.is_empty() || xyz.len() % beads != 0 {
@@ -234,12 +239,23 @@ impl ReplicaList {
     /// in the cell those rows were filtered in.
     pub fn vectors_of(&self, b: usize) -> Result<Vec<[f64; 3]>, Error> {
         let cols = self.bead(b)?;
-        let base = b * self.atoms;
-        let xyz = &self.last[base..base + self.atoms];
+        let base = b.checked_mul(self.atoms).ok_or(Error::Overflow)?;
+        let end = base.checked_add(self.atoms).ok_or(Error::Overflow)?;
+        if end > self.last.len() {
+            return Err(Error::BufferSize);
+        }
+        let xyz = &self.last[base..end];
         let mut out = Vec::with_capacity(cols.len());
         for t in 0..cols.len() {
-            let i = cols.i[t] as usize;
-            let j = cols.j[t] as usize;
+            let i = cols.i[t];
+            let j = cols.j[t];
+            if i < 0 || j < 0 {
+                return Err(Error::BufferSize);
+            }
+            let (i, j) = (i as usize, j as usize);
+            if i >= xyz.len() || j >= xyz.len() {
+                return Err(Error::BufferSize);
+            }
             let s = cols.shift[t];
             let shift = self.frames_cell.lattice_shift(s[0], s[1], s[2]);
             let p = xyz[i];
@@ -543,7 +559,16 @@ impl ReplicaList {
     }
 
     fn rebuild_from(&mut self, xyz: &[[f64; 3]]) -> Result<(), Error> {
+        let Some(n) = self.beads.checked_mul(self.atoms) else {
+            return Err(Error::Overflow);
+        };
+        if xyz.len() != n {
+            return Err(Error::BufferSize);
+        }
         let centroid = ring_centroid(&self.cell, self.beads, xyz)?;
+        if centroid.len() != self.atoms {
+            return Err(Error::BufferSize);
+        }
         let mut spread2 = 0.0;
         for (a, centre) in centroid.iter().enumerate() {
             for b in 0..self.beads {

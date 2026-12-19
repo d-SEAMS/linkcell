@@ -556,17 +556,28 @@ pub(crate) fn target_edge(simbox: &Cell, hint: Option<f64>, fallback: f64) -> f6
 /// whole box, including the home cell. Later calls visit only the new
 /// faces, so a short axis can grow while a long axis stays put.
 pub(crate) fn for_new_layer(prev: [i32; 3], reach: [i32; 3], mut visit: impl FnMut(i32, i32, i32)) {
-    let [px, py, pz] = prev;
-    let [rx, ry, rz] = reach;
-    for dz in -rz..=rz {
-        for dy in -ry..=ry {
-            for dx in -rx..=rx {
+    let [px, py, pz] = [i64::from(prev[0]), i64::from(prev[1]), i64::from(prev[2])];
+    let [rx, ry, rz] = [i64::from(reach[0]), i64::from(reach[1]), i64::from(reach[2])];
+    // A negative radius is an empty layer. Negating i32::MIN panics.
+    if rx < 0 || ry < 0 || rz < 0 {
+        return;
+    }
+    let mut dz = -rz;
+    while dz <= rz {
+        let mut dy = -ry;
+        while dy <= ry {
+            let mut dx = -rx;
+            while dx <= rx {
                 if dx.abs() <= px && dy.abs() <= py && dz.abs() <= pz {
+                    dx += 1;
                     continue;
                 }
-                visit(dx, dy, dz);
+                visit(dx as i32, dy as i32, dz as i32);
+                dx += 1;
             }
+            dy += 1;
         }
+        dz += 1;
     }
 }
 
@@ -576,14 +587,19 @@ pub(crate) fn for_new_layer(prev: [i32; 3], reach: [i32; 3], mut visit: impl FnM
 /// Bins are half-open, so an unvisited point lies past this plane. A
 /// neighbour sitting on the plane is still inside the visited interval.
 pub(crate) fn axis_gap(s: f64, bin: i32, reach: i32, n: i32, w: f64) -> f64 {
+    if n <= 0 {
+        return 0.0;
+    }
     let nf = f64::from(n);
-    let plus = (f64::from(bin + reach + 1) / nf - s) * w;
-    let minus = (s - f64::from(bin - reach) / nf) * w;
+    let plus_i = i64::from(bin) + i64::from(reach) + 1;
+    let minus_i = i64::from(bin) - i64::from(reach);
+    let plus = (plus_i as f64 / nf - s) * w;
+    let minus = (s - minus_i as f64 / nf) * w;
     let gap = plus.min(minus);
     // A rounded-up plane is larger than the true gap and stops the walk
     // early. Shrink with the same margin as slab_dist2. A non-positive
     // gap is already inside the visited box, so the bound stays zero.
-    if !(gap > 0.0) {
+    if !gap.is_finite() || gap <= 0.0 {
         return 0.0;
     }
     certify(gap)
@@ -593,9 +609,13 @@ pub(crate) fn axis_gap(s: f64, bin: i32, reach: i32, n: i32, w: f64) -> f64 {
 pub(crate) fn slab_dist2(s: [f64; 3], unfolded: [i32; 3], n: [i32; 3], w: [f64; 3]) -> f64 {
     let mut gap = 0.0_f64;
     for a in 0..3 {
+        if n[a] <= 0 {
+            return 0.0;
+        }
         let nf = f64::from(n[a]);
-        let lo = f64::from(unfolded[a]) / nf;
-        let hi = f64::from(unfolded[a] + 1) / nf;
+        let u = i64::from(unfolded[a]);
+        let lo = u as f64 / nf;
+        let hi = (u + 1) as f64 / nf;
         let axis = if s[a] < lo {
             (lo - s[a]) * w[a]
         } else if s[a] > hi {

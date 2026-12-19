@@ -87,7 +87,11 @@ int lc_ptscotch_part(int n, const int32_t *offsets, const int32_t *edges,
   int start = rank * base + (rank < extra ? rank : extra);
   int loc_nnz = 0;
   if (loc > 0) {
-    loc_nnz = off[start + loc] - off[start];
+    int64_t span = (int64_t)off[start + loc] - (int64_t)off[start];
+    if (span < 0 || span > INT32_MAX) {
+      die(rank, "bad edge count");
+    }
+    loc_nnz = (int)span;
   }
 
   SCOTCH_Num *vert = (SCOTCH_Num *)calloc((size_t)loc + 1, sizeof(SCOTCH_Num));
@@ -105,7 +109,11 @@ int lc_ptscotch_part(int n, const int32_t *offsets, const int32_t *edges,
   vert[0] = 0;
   for (int i = 0; i < loc; ++i) {
     int g = start + i;
-    int deg = off[g + 1] - off[g];
+    int64_t deg64 = (int64_t)off[g + 1] - (int64_t)off[g];
+    if (deg64 < 0 || deg64 > INT32_MAX || (int64_t)vert[i] > INT32_MAX - deg64) {
+      die(rank, "bad edge count");
+    }
+    int deg = (int)deg64;
     vert[i + 1] = vert[i] + deg;
     vel[i] = vw[g];
     for (int e = 0; e < deg; ++e) {

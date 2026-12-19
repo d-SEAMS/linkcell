@@ -58,6 +58,9 @@ const fn ishift_table() -> [[i32; 3]; 343] {
 /// `code -> (sx, sy, sz)` for shifts inside `[-3, 3]`.
 const ISHIFT: [[i32; 3]; 343] = ishift_table();
 
+/// In-range `j` with `j * 3` still fits an i32 AVX-512 gather index.
+const GATHER_ATOMS: usize = (i32::MAX as usize) / 3 + 1;
+
 fn encode_shift(sx: i32, sy: i32, sz: i32) -> Option<u16> {
     if !(-3..=3).contains(&sx) || !(-3..=3).contains(&sy) || !(-3..=3).contains(&sz) {
         return None;
@@ -93,7 +96,7 @@ impl Soa {
         let mut counts = vec![0u32; n_atoms];
         for &i in &cols.i {
             let i = i as usize;
-            if i >= n_atoms {
+            if i >= n_atoms || i > i32::MAX as usize {
                 return Err(Error::Overflow);
             }
             counts[i] = counts[i].checked_add(1).ok_or(Error::Overflow)?;
@@ -113,7 +116,15 @@ impl Soa {
             let i = cols.i[k] as usize;
             let at = cursor[i] as usize;
             cursor[i] += 1;
-            j[at] = cols.j[k] as u32;
+            let jj = cols.j[k];
+            if jj < 0 {
+                return Err(Error::Overflow);
+            }
+            let jj = jj as usize;
+            if jj >= n_atoms || jj > i32::MAX as usize {
+                return Err(Error::Overflow);
+            }
+            j[at] = jj as u32;
             let s = cols.shift[k];
             sx[at] = s[0];
             sy[at] = s[1];
@@ -195,7 +206,7 @@ impl Soa {
         let n = self.j.len();
         let threads = filter_threads(n);
         let ranges = atom_ranges(&self.offsets, threads);
-        let use_avx = simd::select() == Path::Avx512;
+        let use_avx = simd::select() == Path::Avx512 && atoms <= GATHER_ATOMS;
         let ortho = cell.is_ortho();
         let h = cell.h();
         let widths = cell.widths();
@@ -277,12 +288,18 @@ impl Soa {
         outs: &mut [PairColumns],
     ) -> Result<(), Error> {
         let atoms = self.offsets.len().saturating_sub(1);
-        if beads == 0 || outs.len() != beads || xyz.len() != beads * atoms || !self.coded {
+        if beads == 0 || outs.len() != beads || !self.coded {
+            return Err(Error::BufferSize);
+        }
+        let Some(need) = beads.checked_mul(atoms) else {
+            return Err(Error::Overflow);
+        };
+        if xyz.len() != need {
             return Err(Error::BufferSize);
         }
         let threads = filter_threads(self.j.len().saturating_mul(beads.max(1)));
         let ranges = atom_ranges(&self.offsets, threads);
-        let use_avx = simd::select() == Path::Avx512;
+        let use_avx = simd::select() == Path::Avx512 && atoms <= GATHER_ATOMS;
         let (tx, ty, tz) = cartesian_tables(cell.is_ortho(), cell.widths(), cell.h());
         let counts = bead_pass::<false>(
             xyz,
@@ -554,6 +571,9 @@ unsafe fn coded_avx<const WRITE: bool>(
     let three = _mm256_set1_epi32(3);
     let one = _mm256_set1_epi32(1);
     let two = _mm256_set1_epi32(2);
+    let zx = _mm512_set1_pd(tx[ZERO_CODE as usize]);
+    let zy = _mm512_set1_pd(ty[ZERO_CODE as usize]);
+    let zz = _mm512_set1_pd(tz[ZERO_CODE as usize]);
     for atom in lo..hi {
         let p = xyz[atom];
         let px = _mm512_set1_pd(p[0]);
@@ -581,9 +601,9 @@ unsafe fn coded_avx<const WRITE: bool>(
             let qz = unsafe { _mm512_i32gather_pd(_mm256_add_epi32(ix, two), bytes, 8) };
             let (dx, dy, dz, c32) = if zero {
                 (
-                    _mm512_sub_pd(qx, px),
-                    _mm512_sub_pd(qy, py),
-                    _mm512_sub_pd(qz, pz),
+                    _mm512_sub_pd(_mm512_add_pd(qx, zx), px),
+                    _mm512_sub_pd(_mm512_add_pd(qy, zy), py),
+                    _mm512_sub_pd(_mm512_add_pd(qz, zz), pz),
                     _mm256_set1_epi32(i32::from(ZERO_CODE)),
                 )
             } else {
@@ -809,6 +829,9 @@ unsafe fn bead_avx<const WRITE: bool>(
     let three = _mm256_set1_epi32(3);
     let one = _mm256_set1_epi32(1);
     let two = _mm256_set1_epi32(2);
+    let zx = _mm512_set1_pd(tx[ZERO_CODE as usize]);
+    let zy = _mm512_set1_pd(ty[ZERO_CODE as usize]);
+    let zz = _mm512_set1_pd(tz[ZERO_CODE as usize]);
     for atom in lo..hi {
         let a = offsets[atom] as usize;
         let b = offsets[atom + 1] as usize;
@@ -820,9 +843,9 @@ unsafe fn bead_avx<const WRITE: bool>(
             let ix = _mm256_mullo_epi32(jv, three);
             let (sxv, syv, szv, c32) = if zero {
                 (
-                    _mm512_set1_pd(0.0),
-                    _mm512_set1_pd(0.0),
-                    _mm512_set1_pd(0.0),
+                    zx,
+                    zy,
+                    zz,
                     _mm256_set1_epi32(i32::from(ZERO_CODE)),
                 )
             } else {
@@ -954,7 +977,7 @@ fn write_ranges(
                             *(sp as *mut [i32; 3]).add(at) = s;
                             *(dp as *mut f64).add(at) = dist;
                             if want_vector {
-                                let q = *xyz.get_unchecked(soa.j[k] as usize);
+                                let q = xyz[soa.j[k] as usize];
                                 let (tx, ty, tz) = shift_xyz(s[0], s[1], s[2], ortho, widths, h);
                                 *(vp as *mut [f64; 3]).add(at) =
                                     [q[0] + tx - p[0], q[1] + ty - p[1], q[2] + tz - p[2]];

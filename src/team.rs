@@ -22,11 +22,11 @@ use std::sync::{Arc, Condvar, Mutex};
 /// One stage: `chunks` calls of `run(scratch, chunk)`, any order, any worker.
 pub(crate) struct Stage<'a, S> {
     pub chunks: usize,
-    pub run: &'a (dyn Fn(&mut S, usize) + Sync),
+    pub run: &'a (dyn Fn(&mut S, usize) + Sync + 'a),
 }
 
 /// Starts one detached job on the pool that owns the search.
-pub(crate) type Spawn<'a> = &'a dyn Fn(Box<dyn FnOnce() + Send + 'static>);
+pub(crate) type Spawn<'a> = &'a (dyn Fn(Box<dyn FnOnce() + Send + 'static>) + 'a);
 
 type Erased<S> = *const (dyn Fn(&mut S, usize) + Sync + 'static);
 
@@ -86,6 +86,41 @@ impl<S> Shared<S> {
     }
 }
 
+/// Claim the next index in `0..limit`. The counter stops at `limit` and does not wrap.
+fn claim(counter: &AtomicUsize, limit: usize) -> Option<usize> {
+    let mut cur = counter.load(Ordering::Relaxed);
+    loop {
+        if cur >= limit {
+            return None;
+        }
+        match counter.compare_exchange(cur, cur + 1, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(claimed) => return Some(claimed),
+            Err(seen) => cur = seen,
+        }
+    }
+}
+
+/// Retires one claimed chunk on drop, including when the chunk panics.
+struct Retire<'a, S> {
+    shared: &'a Shared<S>,
+    stage: usize,
+}
+
+impl<S> Drop for Retire<'_, S> {
+    fn drop(&mut self) {
+        let n = self.shared.chunks[self.stage];
+        if self.shared.done[self.stage].fetch_add(1, Ordering::AcqRel) + 1 == n {
+            self.shared.open(self.stage + 1);
+        }
+    }
+}
+
+fn record_failure<S>(shared: &Shared<S>, err: Box<dyn std::any::Any + Send>) {
+    shared.failed.store(true, Ordering::Release);
+    let mut slot = shared.failure.lock().unwrap_or_else(|e| e.into_inner());
+    slot.get_or_insert(err);
+}
+
 /// Claim and run chunks until the last stage has closed.
 fn work<S: Default>(shared: &Shared<S>) {
     let stages = shared.chunks.len();
@@ -95,24 +130,22 @@ fn work<S: Default>(shared: &Shared<S>) {
         if p >= stages {
             return;
         }
-        let c = shared.next[p].fetch_add(1, Ordering::Relaxed);
-        if c >= shared.chunks[p] {
+        let Some(c) = claim(&shared.next[p], shared.chunks[p]) else {
             shared.wait_past(p);
             continue;
-        }
-        if !shared.failed.load(Ordering::Relaxed) {
-            let s = scratch.get_or_insert_with(S::default);
-            // SAFETY: chunk `c` of open stage `p` is claimed and not done,
-            // so the caller is still inside `run` and the closure is live.
-            let f = unsafe { &*shared.run[p] };
-            if let Err(err) = catch_unwind(AssertUnwindSafe(|| f(s, c))) {
-                shared.failed.store(true, Ordering::Relaxed);
-                let mut slot = shared.failure.lock().unwrap_or_else(|e| e.into_inner());
-                slot.get_or_insert(err);
+        };
+        let _retire = Retire { shared, stage: p };
+        if !shared.failed.load(Ordering::Acquire) {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let s = scratch.get_or_insert_with(S::default);
+                // SAFETY: chunk `c` of open stage `p` is claimed and not done,
+                // so the caller is still inside `run` and the closure is live.
+                let f = unsafe { &*shared.run[p] };
+                f(s, c);
+            }));
+            if let Err(err) = outcome {
+                record_failure(shared, err);
             }
-        }
-        if shared.done[p].fetch_add(1, Ordering::AcqRel) + 1 == shared.chunks[p] {
-            shared.open(p + 1);
         }
     }
 }
@@ -131,10 +164,10 @@ pub(crate) fn run<S: Default + 'static>(
     let spawn = match spawn {
         Some(spawn) if width > 1 => spawn,
         _ => {
-            let mut scratch = S::default();
+            let mut scratch: Option<S> = None;
             for stage in stages {
                 for c in 0..stage.chunks {
-                    (stage.run)(&mut scratch, c);
+                    (stage.run)(scratch.get_or_insert_with(S::default), c);
                 }
             }
             return;
@@ -146,7 +179,7 @@ pub(crate) fn run<S: Default + 'static>(
     let run = stages
         .iter()
         .map(|s| {
-            let f: &(dyn Fn(&mut S, usize) + Sync) = if s.chunks == 0 { &empty } else { s.run };
+            let f: &(dyn Fn(&mut S, usize) + Sync + '_) = if s.chunks == 0 { &empty } else { s.run };
             // SAFETY: lifetime erased; see `Shared`.
             unsafe {
                 std::mem::transmute::<*const (dyn Fn(&mut S, usize) + Sync + '_), Erased<S>>(f)
@@ -165,16 +198,26 @@ pub(crate) fn run<S: Default + 'static>(
         lock: Mutex::new(()),
         wake: Condvar::new(),
     });
+    let mut spawn_failure: Option<Box<dyn std::any::Any + Send>> = None;
     for _ in 1..width {
-        let mine = Arc::clone(&shared);
-        spawn(Box::new(move || work(&mine)));
+        let launched = catch_unwind(AssertUnwindSafe(|| {
+            let child = Arc::clone(&shared);
+            spawn(Box::new(move || work(&child)));
+        }));
+        if let Err(err) = launched {
+            spawn_failure = Some(err);
+            break;
+        }
     }
     work(&shared);
-    let failure = shared
+    let mut failure = shared
         .failure
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take();
+    if failure.is_none() {
+        failure = spawn_failure;
+    }
     if let Some(err) = failure {
         resume_unwind(err);
     }

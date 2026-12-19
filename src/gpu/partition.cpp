@@ -31,7 +31,7 @@ uint64_t morton_key(uint32_t x, uint32_t y, uint32_t z) {
 }
 
 uint64_t hilbert_key(uint32_t x, uint32_t y, uint32_t z, uint32_t bits) {
-  if (bits == 0) {
+  if (bits == 0 || bits > 32) {
     return 0;
   }
   uint32_t p[3] = {x, y, z};
@@ -190,19 +190,31 @@ extern "C" {
 
 void lc_part_host_histogram(const uint32_t *bins, size_t n, uint64_t *weight,
                             size_t ncell) {
+  if (weight == nullptr || (n > 0 && bins == nullptr) ||
+      ncell > SIZE_MAX / sizeof(uint64_t)) {
+    return;
+  }
   std::memset(weight, 0, ncell * sizeof(uint64_t));
   for (size_t i = 0; i < n; ++i) {
-    weight[bins[i]] += 1;
+    if (static_cast<size_t>(bins[i]) < ncell) {
+      weight[bins[i]] += 1;
+    }
   }
 }
 
 void lc_part_host_morton(const uint32_t *coords, size_t n, uint64_t *keys) {
+  if (n > 0 && (coords == nullptr || keys == nullptr)) {
+    return;
+  }
   for (size_t i = 0; i < n; ++i) {
     keys[i] = morton_key(coords[3 * i], coords[3 * i + 1], coords[3 * i + 2]);
   }
 }
 
 void lc_part_host_prefix(const uint64_t *values, size_t n, uint64_t *out) {
+  if (out == nullptr || (n > 0 && values == nullptr)) {
+    return;
+  }
   out[0] = 0;
   for (size_t i = 0; i < n; ++i) {
     out[i + 1] = out[i] + values[i];
@@ -238,6 +250,20 @@ int lc_gpu_curve_split(const uint32_t *atom_bin, size_t natom,
   }
   if (coords == nullptr) {
     return 1;
+  }
+  if (natom > static_cast<size_t>(2147483647) ||
+      ncell > static_cast<size_t>(2147483647) ||
+      ncell > SIZE_MAX / sizeof(uint64_t) ||
+      ncell > SIZE_MAX / (3 * sizeof(uint32_t)) ||
+      (natom > 0 && natom > SIZE_MAX / sizeof(uint32_t))) {
+    return 1;
+  }
+  if (natom > 0) {
+    for (size_t i = 0; i < natom; ++i) {
+      if (static_cast<size_t>(atom_bin[i]) >= ncell) {
+        return 1;
+      }
+    }
   }
   auto &rt = CUDART::instance();
   auto fail = [](void *a, void *b, void *c, void *d) {
@@ -387,8 +413,9 @@ int lc_gpu_curve_split(const uint32_t *atom_bin, size_t natom,
   }
   uint64_t use_total = total == 0 ? ncell : total;
   for (size_t i = 0; i < ncell; ++i) {
+    uint64_t before = total == 0 ? i : prefix[i];
     uint64_t w = total == 0 ? 1 : ordered[i];
-    assign[order[i]] = owner_of(prefix[i], w, use_total, parts);
+    assign[order[i]] = owner_of(before, w, use_total, parts);
   }
   rt.cudaFree(d_ordered);
   rt.cudaFree(d_prefix);

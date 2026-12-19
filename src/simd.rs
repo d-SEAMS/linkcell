@@ -1,8 +1,9 @@
 //! Runtime SIMD path for the mesh fold, the k-nearest scan, and cutoff pairs.
 //!
 //! `LINKCELL_SIMD` forces `scalar`, `avx2`, `avx512`, or `neon`.
-//! An unknown name is ignored. A name this CPU cannot run selects
-//! the scalar path. Unset, the widest usable path is used: AVX-512,
+//! Names are ASCII case-insensitive. An unknown name is ignored.
+//! A name this CPU cannot run selects the scalar path. Unset, the
+//! widest usable path is used: AVX-512,
 //! then AVX2 with FMA, then NEON, then scalar.
 //!
 //! AVX-512 is taken only when AVX-512F, AVX-512VL, POPCNT, and FMA are
@@ -95,12 +96,17 @@ fn env_path() -> Option<Path> {
 }
 
 pub(crate) fn parse(name: &str) -> Option<Path> {
-    match name {
-        "scalar" | "0" => Some(Path::Scalar),
-        "avx2" | "avx2fma" => Some(Path::Avx2),
-        "avx512" | "avx512f" => Some(Path::Avx512),
-        "neon" => Some(Path::Neon),
-        _ => None,
+    let name = name.trim();
+    if name.eq_ignore_ascii_case("scalar") || name == "0" {
+        Some(Path::Scalar)
+    } else if name.eq_ignore_ascii_case("avx2") || name.eq_ignore_ascii_case("avx2fma") {
+        Some(Path::Avx2)
+    } else if name.eq_ignore_ascii_case("avx512") || name.eq_ignore_ascii_case("avx512f") {
+        Some(Path::Avx512)
+    } else if name.eq_ignore_ascii_case("neon") {
+        Some(Path::Neon)
+    } else {
+        None
     }
 }
 
@@ -270,6 +276,11 @@ mod tests {
         assert_eq!(parse("avx512"), Some(Path::Avx512));
         assert_eq!(parse("avx512f"), Some(Path::Avx512));
         assert_eq!(parse("neon"), Some(Path::Neon));
+        assert_eq!(parse("SCALAR"), Some(Path::Scalar));
+        assert_eq!(parse("AVX2"), Some(Path::Avx2));
+        assert_eq!(parse("Avx512"), Some(Path::Avx512));
+        assert_eq!(parse("NeOn"), Some(Path::Neon));
+        assert_eq!(parse("  avx2  "), Some(Path::Avx2));
         assert_eq!(parse("avx"), None);
         assert_eq!(parse(""), None);
     }

@@ -40,6 +40,9 @@ pub(crate) fn decode(bytes: &[u8], n: usize) -> Result<Decoded, String> {
     let mut slice = bytes;
     let message =
         serialize::read_message_from_flat_slice(&mut slice, ReaderOptions::new()).map_err(bad)?;
+    if !slice.is_empty() {
+        return Err("NeighborRequest has trailing bytes after the framed message".to_owned());
+    }
     let request = message
         .get_root::<neighbor_request::Reader<'_>>()
         .map_err(bad)?;
@@ -49,29 +52,58 @@ pub(crate) fn decode(bytes: &[u8], n: usize) -> Result<Decoded, String> {
     if request.get_mode() == crate::neighbor_capnp::NEIGHBOR_MODE_INVALID {
         return Err("NeighborRequest.mode 0 is not a neighbour mode".to_owned());
     }
-    let (cutoff, skin) = (request.get_cutoff(), request.get_skin());
+    let (raw_cutoff, skin) = (request.get_cutoff(), request.get_skin());
     if !skin.is_finite() || skin < 0.0 {
         return Err("NeighborRequest.skin must be finite and not negative".to_owned());
     }
+    if !raw_cutoff.is_finite() || raw_cutoff < 0.0 {
+        return Err("NeighborRequest.cutoff must be finite and not negative".to_owned());
+    }
     let (cutoff, closed) = match request.get_cut() {
-        crate::neighbor_capnp::NEIGHBOR_CUT_STRICT if skin == 0.0 => (cutoff, false),
+        crate::neighbor_capnp::NEIGHBOR_CUT_STRICT if skin == 0.0 => (raw_cutoff, false),
         crate::neighbor_capnp::NEIGHBOR_CUT_STRICT => {
             return Err("NeighborRequest.skin needs cut = 1 (loose)".to_owned())
         }
-        crate::neighbor_capnp::NEIGHBOR_CUT_LOOSE => (cutoff + skin, skin == 0.0),
+        crate::neighbor_capnp::NEIGHBOR_CUT_LOOSE => {
+            let radius = raw_cutoff + skin;
+            if skin > 0.0 && radius == raw_cutoff {
+                return Err("NeighborRequest.skin is too small to change the cutoff".to_owned());
+            }
+            (radius, skin == 0.0)
+        }
         _ => return Err("NeighborRequest.cut must be 0 (strict) or 1 (loose)".to_owned()),
     };
+    if !cutoff.is_finite() || !(cutoff * cutoff).is_finite() {
+        return Err(
+            "NeighborRequest.cutoff is too large to test as a squared distance".to_owned(),
+        );
+    }
     let half = match request.get_shell() {
         Ok(crate::neighbor_capnp::NeighborShell::Half) => true,
         Ok(crate::neighbor_capnp::NeighborShell::Full) => false,
         Err(_) => return Err("NeighborRequest.shell must be half or full".to_owned()),
     };
     let edge = request.get_bin_edge();
-    let cell_hint = (edge.is_finite() && edge > 0.0).then_some(edge);
+    let cell_hint = if edge == 0.0 {
+        None
+    } else if edge.is_finite() && edge > 0.0 {
+        Some(edge)
+    } else {
+        return Err(
+            "NeighborRequest.bin_edge must be finite and positive, or 0 for the builder default"
+                .to_owned(),
+        );
+    };
     let corner = request.get_origin().map_err(bad)?;
     let origin = match corner.len() {
         0 => [0.0; 3],
-        3 => [corner.get(0), corner.get(1), corner.get(2)],
+        3 => {
+            let coords = [corner.get(0), corner.get(1), corner.get(2)];
+            if coords.iter().any(|v| !v.is_finite()) {
+                return Err("NeighborRequest.origin coordinates must be finite".to_owned());
+            }
+            coords
+        }
         _ => return Err("NeighborRequest.origin must be empty or three coordinates".to_owned()),
     };
     let flags = request.get_periodic().map_err(bad)?;
@@ -95,7 +127,13 @@ pub(crate) fn decode(bytes: &[u8], n: usize) -> Result<Decoded, String> {
     match cell.len() {
         9 => {
             for (k, entry) in lattice.iter_mut().enumerate() {
-                *entry = cell.get(k as u32);
+                let value = cell.get(k as u32);
+                if !value.is_finite() {
+                    return Err(
+                        "NeighborRequest.systems[0].box entries must be finite".to_owned(),
+                    );
+                }
+                *entry = value;
             }
         }
         0 if periodic == [false, false, false] => {}
@@ -259,6 +297,16 @@ mod tests {
         assert!(decode(&[1, 2, 3], 5)
             .unwrap_err()
             .starts_with("NeighborRequest does not decode"));
+        assert!(refused(&|w| w.cutoff = f64::NAN, 5).contains("cutoff"));
+        assert!(refused(&|w| w.cutoff = f64::INFINITY, 5).contains("cutoff"));
+        assert!(refused(&|w| w.cutoff = -0.5, 5).contains("cutoff"));
+        assert!(refused(&|w| w.cutoff = 1.0e200, 5).contains("cutoff"));
+        assert!(refused(&|w| w.bin_edge = f64::NAN, 5).contains("bin_edge"));
+        assert!(refused(&|w| w.bin_edge = -1.0, 5).contains("bin_edge"));
+        assert!(refused(&|w| w.origin = vec![0.0, f64::NAN, 1.0], 5).contains("coordinates"));
+        let mut framed = Wire::new(3.0, 5, BOX).bytes();
+        framed.extend_from_slice(&[0u8; 8]);
+        assert!(decode(&framed, 5).unwrap_err().contains("trailing"));
     }
 
     /// The C entry builds the grid the plain build does for the same

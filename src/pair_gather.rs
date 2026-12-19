@@ -225,7 +225,9 @@ pub(super) fn stencil_steps(
     for a in 0..3 {
         let axis = &mut axes[a];
         axis.clear();
-        axis.extend((-r[a]..=r[a]).map(|d| fold(b[a] + d, n[a])));
+        for d in -r[a]..=r[a] {
+            axis.push(fold_at(b[a], d, n[a])?);
+        }
     }
     steps.clear();
     for dz in -r[2]..=r[2] {
@@ -264,13 +266,16 @@ pub(super) fn stencil_steps(
                 let source = d == [0, 0, 0] || keep_dir(dx, dy, dz);
                 // Neighbouring bins touch, so only a farther one can be
                 // out of reach.
-                if point.is_none() && (dx.abs() > 1 || dy.abs() > 1 || dz.abs() > 1) {
-                    let (src, dst) = if source {
-                        (b, [b[0] + dx, b[1] + dy, b[2] + dz])
+                if point.is_none() && (beyond_one(dx) || beyond_one(dy) || beyond_one(dz)) {
+                    let reject = if source {
+                        too_far_at(at, b, dx, dy, dz)
                     } else {
-                        (other, [wx - dx, wy - dy, wz - dz])
+                        match (dx.checked_neg(), dy.checked_neg(), dz.checked_neg()) {
+                            (Some(x), Some(y), Some(z)) => too_far_at(at, other, x, y, z),
+                            _ => false,
+                        }
                     };
-                    if bins_too_far(at.ortho, src, dst, at.width, at.cut2) {
+                    if reject {
                         continue;
                     }
                 }
@@ -278,7 +283,11 @@ pub(super) fn stencil_steps(
                 let s = if source {
                     [sx, sy, sz]
                 } else {
-                    [-sx, -sy, -sz]
+                    [
+                        sx.checked_neg().ok_or(Error::Overflow)?,
+                        sy.checked_neg().ok_or(Error::Overflow)?,
+                        sz.checked_neg().ok_or(Error::Overflow)?,
+                    ]
                 };
                 let kind = if s == [0, 0, 0] {
                     Kind::Plain
@@ -734,18 +743,50 @@ impl<'a> Walker<'a> {
 /// Entries past a row's candidates that the wide kernel may store.
 const SLACK: usize = 8;
 
+/// Chebyshev distance above 1. `i32::MIN.abs()` overflows.
+#[inline]
+fn beyond_one(d: i32) -> bool {
+    d <= -2 || d >= 2
+}
+
+/// `bins_too_far` of `src` and `src + (dx, dy, dz)`.
+/// An index that does not fit `i32` is not a reject.
+#[inline]
+fn too_far_at(at: &Reach<'_>, src: [i32; 3], dx: i32, dy: i32, dz: i32) -> bool {
+    let (Some(x), Some(y), Some(z)) = (
+        src[0].checked_add(dx),
+        src[1].checked_add(dy),
+        src[2].checked_add(dz),
+    ) else {
+        return false;
+    };
+    bins_too_far(at.ortho, src, [x, y, z], at.width, at.cut2)
+}
+
+/// Bin `b + d` folded into `0..n`, and the shift that takes it there.
+/// The sum is `i64`, so `b + reach > i32::MAX` still selects the right image.
+#[inline]
+fn fold_at(b: i32, d: i32, n: i32) -> Result<(i32, i32), Error> {
+    fold_i64(i64::from(b) + i64::from(d), n)
+}
+
 /// `v` folded into `0..n`, and the shift that takes it there.
 #[inline]
-fn fold(v: i32, n: i32) -> (i32, i32) {
-    if (0..n).contains(&v) {
+fn fold_i64(v: i64, n: i32) -> Result<(i32, i32), Error> {
+    let n64 = i64::from(n);
+    let (bin, shift) = if v >= 0 && v < n64 {
         (v, 0)
-    } else if (-n..0).contains(&v) {
-        (v + n, -1)
-    } else if (n..2 * n).contains(&v) {
-        (v - n, 1)
+    } else if v < 0 && v >= -n64 {
+        (v + n64, -1)
+    } else if v >= n64 && v < n64 * 2 {
+        (v - n64, 1)
     } else {
-        (v.rem_euclid(n), v.div_euclid(n))
-    }
+        (v.rem_euclid(n64), v.div_euclid(n64))
+    };
+    Ok((
+        i32::try_from(bin).map_err(|_| Error::Overflow)?,
+        i32::try_from(shift).map_err(|_| Error::Overflow)?,
+    ))
 }
 
 /// What every row of a bin reads: the runs read in place, the `k`

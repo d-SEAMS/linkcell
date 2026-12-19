@@ -13,8 +13,9 @@
 //! columns and uses the same test.
 //!
 //! A list with an open axis (see [`SkinList::with_periodic`]) measures raw
-//! displacement and applies the box-corner correction of Verlet
-//! (Phys. Rev. **159**, 98, 1967) instead of unwrapping.
+//! displacement. Fully open cells ignore the lattice. A mixed mask rebuilds
+//! when a periodic lattice jump is nonzero or when
+//! `|H' H0^-1 - I| (cutoff + skin)` spends the skin.
 
 use crate::cell::Cell;
 use crate::pairs::{pairs_within_columns, PairColumns};
@@ -51,12 +52,17 @@ impl SkinList {
     ///
     /// `cutoff` and `skin` use the cell's length unit. `cutoff` must be
     /// finite and strictly positive. `skin` must be finite and at least
-    /// zero. Otherwise the result is [`Error::BadCutoff`].
+    /// zero. `cutoff^2`, `skin^2`, and `cutoff + skin` must be finite.
+    /// Otherwise the result is [`Error::BadCutoff`].
     pub fn new(cell: Cell, cutoff: f64, skin: f64, half: bool) -> Result<Self, Error> {
-        if !cutoff.is_finite() || cutoff <= 0.0 {
+        if !cutoff.is_finite() || cutoff <= 0.0 || !(cutoff * cutoff).is_finite() {
             return Err(Error::BadCutoff);
         }
-        if !skin.is_finite() || skin < 0.0 {
+        if !skin.is_finite()
+            || skin < 0.0
+            || !(skin * skin).is_finite()
+            || !(cutoff + skin).is_finite()
+        {
             return Err(Error::BadCutoff);
         }
         Ok(Self {
@@ -210,22 +216,46 @@ impl SkinList {
     }
 
     fn open_needs_rebuild(&self, cell: &Cell, xyz: &[[f64; 3]]) -> bool {
-        let half = self.skin * 0.5;
-        let corner = if self.periodic == [false, false, false] {
-            0.0
+        let fully_open = self.periodic == [false, false, false];
+        let same = same_lattice(cell.h(), self.ref_cell.h());
+        let half = if fully_open || same {
+            self.skin * 0.5
         } else {
-            corner_span(cell.h(), self.ref_cell.h()) * 0.5
+            let margin = self.cutoff + self.skin;
+            let eff = self.skin - strain_bound(&self.ref_cell, cell) * margin;
+            if !eff.is_finite() || eff < 0.0 {
+                return true;
+            }
+            0.5 * eff
         };
-        if corner > half {
+        let room2 = half * half;
+        if !room2.is_finite() {
             return true;
         }
-        let room = half - corner;
-        let room2 = room * room;
         for (p, r) in xyz.iter().zip(self.reference.iter()) {
-            let dx = p[0] - r[0];
-            let dy = p[1] - r[1];
-            let dz = p[2] - r[2];
-            if dx * dx + dy * dy + dz * dz > room2 {
+            let origin = if fully_open || same {
+                *r
+            } else {
+                map_reference(&self.ref_cell, cell, *r)
+            };
+            let dx = p[0] - origin[0];
+            let dy = p[1] - origin[1];
+            let dz = p[2] - origin[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if !d2.is_finite() || d2 > room2 {
+                return true;
+            }
+            if fully_open {
+                continue;
+            }
+            let w = match step_wrap(cell, origin, *p) {
+                Ok(w) => w,
+                Err(_) => return true,
+            };
+            if (self.periodic[0] && w[0] != 0)
+                || (self.periodic[1] && w[1] != 0)
+                || (self.periodic[2] && w[2] != 0)
+            {
                 return true;
             }
         }
@@ -376,29 +406,37 @@ impl SkinList {
     }
 }
 
-fn canonicalize_half_columns(cols: &mut PairColumns) {
-    let mut rows: Vec<(i32, i32, [i32; 3], f64)> = (0..cols.len())
-        .map(|k| {
-            let i = cols.i[k];
-            let j = cols.j[k];
-            let s = cols.shift[k];
-            let d2 = cols.dist2[k];
-            let swap = if i != j {
-                i > j
-            } else if s[0] != 0 {
-                s[0] > 0
-            } else if s[1] != 0 {
-                s[1] > 0
-            } else {
-                s[2] > 0
-            };
-            if swap {
-                (j, i, [-s[0], -s[1], -s[2]], d2)
-            } else {
-                (i, j, s, d2)
-            }
-        })
-        .collect();
+fn canonicalize_half_columns(cols: &mut PairColumns) -> Result<(), Error> {
+    let mut rows: Vec<(i32, i32, [i32; 3], f64)> = Vec::with_capacity(cols.len());
+    for k in 0..cols.len() {
+        let i = cols.i[k];
+        let j = cols.j[k];
+        let s = cols.shift[k];
+        let d2 = cols.dist2[k];
+        let swap = if i != j {
+            i > j
+        } else if s[0] != 0 {
+            s[0] > 0
+        } else if s[1] != 0 {
+            s[1] > 0
+        } else {
+            s[2] > 0
+        };
+        if swap {
+            rows.push((
+                j,
+                i,
+                [
+                    s[0].checked_neg().ok_or(Error::Overflow)?,
+                    s[1].checked_neg().ok_or(Error::Overflow)?,
+                    s[2].checked_neg().ok_or(Error::Overflow)?,
+                ],
+                d2,
+            ));
+        } else {
+            rows.push((i, j, s, d2));
+        }
+    }
     rows.sort_unstable_by_key(|a| (a.0, a.1, a.2));
     for (k, (i, j, s, d2)) in rows.into_iter().enumerate() {
         cols.i[k] = i;
@@ -406,6 +444,7 @@ fn canonicalize_half_columns(cols: &mut PairColumns) {
         cols.shift[k] = s;
         cols.dist2[k] = d2;
     }
+    Ok(())
 }
 
 pub(crate) fn gather_candidates(
@@ -418,7 +457,7 @@ pub(crate) fn gather_candidates(
     let mut cols = PairColumns::default();
     pairs_within_columns(xyz, cell, reach, None, None, half, &mut cols)?;
     if half {
-        canonicalize_half_columns(&mut cols);
+        canonicalize_half_columns(&mut cols)?;
     }
     Soa::from_columns_ordered(&cols, xyz.len(), sorted)
 }
@@ -446,7 +485,7 @@ fn gather_candidates_pbc(
         cols.dist2.push(p.dist2);
     }
     if half {
-        canonicalize_half_columns(&mut cols);
+        canonicalize_half_columns(&mut cols)?;
     }
     Soa::from_columns_ordered(&cols, xyz.len(), sorted)
 }
@@ -589,6 +628,9 @@ pub(crate) fn moved_past_skin(
     }
     let half = 0.5 * skin;
     let room2 = half * half;
+    if !room2.is_finite() {
+        return true;
+    }
     for (r, p) in reference.iter().zip(xyz.iter()) {
         let d2 = cell.dist2(*r, *p);
         if !d2.is_finite() || d2 > room2 {
@@ -636,6 +678,9 @@ pub(crate) fn skin_spent(
     }
     let half = 0.5 * eff;
     let room2 = half * half;
+    if !room2.is_finite() {
+        return true;
+    }
     for (r, p) in reference.iter().zip(xyz.iter()) {
         let d2 = cell.dist2(map_reference(ref_cell, cell, *r), *p);
         if !d2.is_finite() || d2 > room2 {
@@ -668,8 +713,13 @@ pub(crate) fn step_wrap(cell: &Cell, from: [f64; 3], to: [f64; 3]) -> Result<[i6
     let hi = -(i64::MIN as f64);
     let mut out = [0i64; 3];
     for (a, slot) in out.iter_mut().enumerate() {
-        let s = (hinv[0][a] * jump[0] + hinv[1][a] * jump[1] + hinv[2][a] * jump[2]).round();
-        if !s.is_finite() || s < lo || s >= hi {
+        let raw_s = hinv[0][a] * jump[0] + hinv[1][a] * jump[1] + hinv[2][a] * jump[2];
+        if !raw_s.is_finite() {
+            return Err(Error::Overflow);
+        }
+        let s = raw_s.round();
+        let jump_mag = jump[0].abs().max(jump[1].abs()).max(jump[2].abs());
+        if s < lo || s >= hi || (jump_mag > (1u64 << 53) as f64 && (raw_s - s).abs() > 1.0e-3) {
             return Err(Error::Overflow);
         }
         *slot = s as i64;
@@ -690,9 +740,19 @@ pub(crate) fn lattice_shift_wide(cell: &Cell, w: [i64; 3]) -> [f64; 3] {
     let h = cell.h();
     let mut out = [0.0; 3];
     for (a, slot) in out.iter_mut().enumerate() {
-        *slot = w[0] as f64 * h[0][a] + w[1] as f64 * h[1][a] + w[2] as f64 * h[2][a];
+        *slot = mul_i64_f64(w[0], h[0][a])
+            + mul_i64_f64(w[1], h[1][a])
+            + mul_i64_f64(w[2], h[2][a]);
     }
     out
+}
+
+/// `n * x` with `n` split so the integer is not rounded before the multiply.
+fn mul_i64_f64(n: i64, x: f64) -> f64 {
+    const BASE: i64 = 1 << 32;
+    let hi = n / BASE;
+    let lo = n - hi * BASE;
+    (hi as f64) * (BASE as f64) * x + (lo as f64) * x
 }
 
 /// Per-atom lattice jumps of `xyz` relative to the unwrapped image of
@@ -744,7 +804,14 @@ pub(crate) fn lattice_wraps(
     let mut unwrapped = Vec::with_capacity(xyz.len());
     for (p, w) in xyz.iter().zip(wraps.iter()) {
         let shift = lattice_shift_wide(cell, *w);
-        unwrapped.push([p[0] - shift[0], p[1] - shift[1], p[2] - shift[2]]);
+        if !shift[0].is_finite() || !shift[1].is_finite() || !shift[2].is_finite() {
+            return Err(Error::Overflow);
+        }
+        let u = [p[0] - shift[0], p[1] - shift[1], p[2] - shift[2]];
+        if !u[0].is_finite() || !u[1].is_finite() || !u[2].is_finite() {
+            return Err(Error::Overflow);
+        }
+        unwrapped.push(u);
     }
     Ok(Some(UnwrappedFrame {
         wraps,
@@ -879,32 +946,6 @@ fn sort_columns_in_place(cols: &mut PairColumns, vectors: &mut [[f64; 3]], want_
             vectors[dst] = old_vec[src];
         }
     }
-}
-
-fn corner_span(h: [[f64; 3]; 3], href: [[f64; 3]; 3]) -> f64 {
-    let mut best1 = 0.0;
-    let mut best2 = 0.0;
-    for bits in 0..8 {
-        let b = [
-            f64::from(bits & 1),
-            f64::from((bits >> 1) & 1),
-            f64::from((bits >> 2) & 1),
-        ];
-        let mut d = [0.0; 3];
-        for (a, slot) in d.iter_mut().enumerate() {
-            let corner = b[0] * h[0][a] + b[1] * h[1][a] + b[2] * h[2][a];
-            let old = b[0] * href[0][a] + b[1] * href[1][a] + b[2] * href[2][a];
-            *slot = corner - old;
-        }
-        let n2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        if n2 > best1 {
-            best2 = best1;
-            best1 = n2;
-        } else if n2 > best2 {
-            best2 = n2;
-        }
-    }
-    best1.sqrt() + best2.sqrt()
 }
 
 #[cfg(test)]

@@ -159,17 +159,25 @@ extern "C" __global__ void invert_cell(
   if (w1 < wmin) wmin = w1;
   if (w2 < wmin) wmin = w2;
   if (edge > wmin) edge = wmin;
-  int nx = (int)floor(w0 / edge);
-  int ny = (int)floor(w1 / edge);
-  int nz = (int)floor(w2 / edge);
-  if (nx < 1) nx = 1;
-  if (ny < 1) ny = 1;
-  if (nz < 1) nz = 1;
-  const int nC = nx * ny * nz;
-  if (nC <= 0 || nC > 262144) {
+  double nx_d = floor(w0 / edge);
+  double ny_d = floor(w1 / edge);
+  double nz_d = floor(w2 / edge);
+  if (!(nx_d >= 1.0)) nx_d = 1.0;
+  if (!(ny_d >= 1.0)) ny_d = 1.0;
+  if (!(nz_d >= 1.0)) nz_d = 1.0;
+  if (nx_d > 262144.0 || ny_d > 262144.0 || nz_d > 262144.0) {
     plan[4] = 2;
     return;
   }
+  int nx = (int)nx_d;
+  int ny = (int)ny_d;
+  int nz = (int)nz_d;
+  long long nC64 = 1LL * nx * ny * nz;
+  if (nC64 <= 0 || nC64 > 262144LL) {
+    plan[4] = 2;
+    return;
+  }
+  const int nC = (int)nC64;
   const double cellMin =
       fmin(w0 / (double)nx, fmin(w1 / (double)ny, w2 / (double)nz));
   origin[0] = ox;
@@ -375,7 +383,6 @@ extern "C" __global__ void knearest_shells(const double* __restrict__ sorted,
           const double ry = sorted[s * 3 + 1] - iyp + sy;
           const double rz = sorted[s * 3 + 2] - izp + sz;
           const double r2 = rx * rx + ry * ry + rz * rz;
-          if (r2 <= 0.0) continue;
           heapPush(bestR2, bestJ, &found, k, r2, j);
         }
       }
@@ -469,8 +476,33 @@ struct DevPtr {
 };
 
 void growOne(DevPtr &d, std::size_t bytes, const char *what) {
+  void *fresh = nullptr;
+  checkCuda(CUDART::instance().cudaMalloc(&fresh, bytes), what);
   d.reset();
-  checkCuda(CUDART::instance().cudaMalloc(&d.p, bytes), what);
+  d.p = fresh;
+}
+
+void require_counts(std::size_t n, std::size_t nFrames, std::size_t k) {
+  constexpr std::size_t lim = 2147483647u;
+  if (n > lim || nFrames > lim || k > lim) {
+    throw Error("size overflow");
+  }
+  if (n != 0 && nFrames > lim / n) {
+    throw Error("size overflow");
+  }
+  const std::size_t frames = n * nFrames;
+  if (k != 0 && frames > lim / k) {
+    throw Error("size overflow");
+  }
+}
+
+void require_cells(int nC, int nF) {
+  if (nC < 1 || nF < 1 || nC >= 2147483647 / nF) {
+    throw Error("size overflow");
+  }
+  if (nC == 2147483647 || (nC + 1) > 2147483647 / nF) {
+    throw Error("size overflow");
+  }
 }
 
 bool cellIsOrtho(const Cell &cell) {
@@ -545,6 +577,10 @@ bool available() {
 
 void buildStencil(int maxReach, std::vector<int> &dx, std::vector<int> &dy,
                   std::vector<int> &dz, std::vector<int> &reachOff) {
+  // (2*644+1)^3 fits in a signed 32-bit stencil offset. 645 does not.
+  if (maxReach < 0 || maxReach > 644) {
+    throw Error("stencil too large");
+  }
   dx.clear();
   dy.clear();
   dz.clear();
@@ -571,6 +607,7 @@ void buildStencil(int maxReach, std::vector<int> &dx, std::vector<int> &dy,
 struct Workspace::Impl {
   int capN = 0;
   int capC = 0;
+  int capOff = 0;
   int capSt = 0;
   int capF = 0;
   int cachedReach = -1;
@@ -602,21 +639,26 @@ struct Workspace::Impl {
 
   void ensure(int nTot, int nCtot, int nOff) {
     if (nTot > capN) {
-      capN = nTot;
-      growOne(dcellOf, static_cast<std::size_t>(capN) * sizeof(int), "cellOf");
-      growOne(dorder, static_cast<std::size_t>(capN) * sizeof(int), "order");
-      growOne(dhome, static_cast<std::size_t>(capN) * sizeof(int), "home");
-      growOne(dfolded, static_cast<std::size_t>(capN) * 3 * sizeof(double),
+      const int want = nTot;
+      growOne(dcellOf, static_cast<std::size_t>(want) * sizeof(int), "cellOf");
+      growOne(dorder, static_cast<std::size_t>(want) * sizeof(int), "order");
+      growOne(dhome, static_cast<std::size_t>(want) * sizeof(int), "home");
+      growOne(dfolded, static_cast<std::size_t>(want) * 3 * sizeof(double),
               "folded");
-      growOne(dsorted, static_cast<std::size_t>(capN) * 3 * sizeof(double),
+      growOne(dsorted, static_cast<std::size_t>(want) * 3 * sizeof(double),
               "sorted");
+      capN = want;
     }
     if (nCtot > capC) {
-      capC = nCtot;
-      growOne(dcellCount, static_cast<std::size_t>(capC) * sizeof(int),
+      const int want = nCtot;
+      growOne(dcellCount, static_cast<std::size_t>(want) * sizeof(int),
               "cellCount");
-      growOne(dcellOff, static_cast<std::size_t>(nOff) * sizeof(int),
-              "cellOff");
+      capC = want;
+    }
+    if (nOff > capOff) {
+      const int want = nOff;
+      growOne(dcellOff, static_cast<std::size_t>(want) * sizeof(int), "cellOff");
+      capOff = want;
     }
   }
 
@@ -624,9 +666,9 @@ struct Workspace::Impl {
     if (nF <= capF && dH.p != nullptr) {
       return;
     }
-    capF = nF;
-    const std::size_t n9 = static_cast<std::size_t>(capF) * 9 * sizeof(double);
-    const std::size_t n1 = static_cast<std::size_t>(capF) * sizeof(double);
+    const int want = nF;
+    const std::size_t n9 = static_cast<std::size_t>(want) * 9 * sizeof(double);
+    const std::size_t n1 = static_cast<std::size_t>(want) * sizeof(double);
     growOne(dH, n9, "H");
     growOne(dHinv, n9, "Hinv");
     growOne(dcmin, n1, "cmin");
@@ -636,6 +678,7 @@ struct Workspace::Impl {
     if (dplan.p == nullptr) {
       growOne(dplan, 5 * sizeof(int), "plan");
     }
+    capF = want;
   }
 
   void ensureStencil(int maxReach) {
@@ -643,12 +686,16 @@ struct Workspace::Impl {
       return;
     }
     buildStencil(maxReach, hsdx, hsdy, hsdz, hsoff);
+    if (hsdx.size() > static_cast<std::size_t>(2147483647)) {
+      throw Error("stencil too large");
+    }
     const int nSt = static_cast<int>(hsdx.size());
     if (nSt > capSt) {
-      capSt = nSt;
-      growOne(dsdx, static_cast<std::size_t>(capSt) * sizeof(int), "sdx");
-      growOne(dsdy, static_cast<std::size_t>(capSt) * sizeof(int), "sdy");
-      growOne(dsdz, static_cast<std::size_t>(capSt) * sizeof(int), "sdz");
+      const int want = nSt;
+      growOne(dsdx, static_cast<std::size_t>(want) * sizeof(int), "sdx");
+      growOne(dsdy, static_cast<std::size_t>(want) * sizeof(int), "sdy");
+      growOne(dsdz, static_cast<std::size_t>(want) * sizeof(int), "sdz");
+      capSt = want;
     }
     growOne(dreachOff, hsoff.size() * sizeof(int), "reachOff");
     ensureStream();
@@ -720,6 +767,7 @@ void Workspace::knearest_into_many(const double *xyz, std::size_t n,
   if (k > static_cast<std::size_t>(kMaxK)) {
     throw Error("device k-nearest supports k <= 16");
   }
+  require_counts(n, nFrames, k);
   if (out_len != n * k * nFrames) {
     throw Error("out buffer length must be nFrames * n * k");
   }
@@ -739,22 +787,27 @@ void Workspace::knearest_into_many(const double *xyz, std::size_t n,
     edge = 3.0;
   }
   edge = (std::min)(edge, (std::min)(widths[0], (std::min)(widths[1], widths[2])));
-  int nx = static_cast<int>(std::floor(widths[0] / edge));
-  int ny = static_cast<int>(std::floor(widths[1] / edge));
-  int nz = static_cast<int>(std::floor(widths[2] / edge));
-  if (nx < 1) {
-    nx = 1;
-  }
-  if (ny < 1) {
-    ny = 1;
-  }
-  if (nz < 1) {
-    nz = 1;
-  }
-  const int nC = nx * ny * nz;
-  if (nC <= 0 || nC > kMaxCells) {
+  auto axis_bins = [](double width, double edge_len) {
+    const double d = std::floor(width / edge_len);
+    if (!std::isfinite(d) || d < 1.0) {
+      return 1;
+    }
+    if (d > static_cast<double>(kMaxCells)) {
+      return -1;
+    }
+    return static_cast<int>(d);
+  };
+  const int nx = axis_bins(widths[0], edge);
+  const int ny = axis_bins(widths[1], edge);
+  const int nz = axis_bins(widths[2], edge);
+  if (nx < 1 || ny < 1 || nz < 1) {
     throw Error("too many cells");
   }
+  const long long nC64 = 1LL * nx * ny * nz;
+  if (nC64 <= 0 || nC64 > kMaxCells) {
+    throw Error("too many cells");
+  }
+  const int nC = static_cast<int>(nC64);
   const double cellMin = (std::min)(
       widths[0] / static_cast<double>(nx),
       (std::min)(widths[1] / static_cast<double>(ny),
@@ -781,9 +834,18 @@ void Workspace::knearest_into_many(const double *xyz, std::size_t n,
       if (!(flx > 0.0 && fly > 0.0 && flz > 0.0)) {
         throw Error("bad frame box");
       }
-      const int fnx = (std::max)(1, static_cast<int>(std::floor(flx / edge)));
-      const int fny = (std::max)(1, static_cast<int>(std::floor(fly / edge)));
-      const int fnz = (std::max)(1, static_cast<int>(std::floor(flz / edge)));
+      const double fnx_d = std::floor(flx / edge);
+      const double fny_d = std::floor(fly / edge);
+      const double fnz_d = std::floor(flz / edge);
+      if (!std::isfinite(fnx_d) || !std::isfinite(fny_d) || !std::isfinite(fnz_d) ||
+          fnx_d > static_cast<double>(kMaxCells) ||
+          fny_d > static_cast<double>(kMaxCells) ||
+          fnz_d > static_cast<double>(kMaxCells)) {
+        throw Error("frame boxes need the same cell grid");
+      }
+      const int fnx = (std::max)(1, static_cast<int>(fnx_d));
+      const int fny = (std::max)(1, static_cast<int>(fny_d));
+      const int fnz = (std::max)(1, static_cast<int>(fnz_d));
       if (fnx != nx || fny != ny || fnz != nz) {
         throw Error("frame boxes need the same cell grid");
       }
@@ -831,6 +893,7 @@ void Workspace::knearest_into_many_dcell(
   if (k > static_cast<std::size_t>(kMaxK)) {
     throw Error("device k-nearest supports k <= 16");
   }
+  require_counts(n, nFrames, k);
   if (out_len != n * k * nFrames) {
     throw Error("out buffer length must be nFrames * n * k");
   }
@@ -881,6 +944,8 @@ void Workspace::launchWalk(const double *xyz, std::size_t n,
                            std::size_t nFrames, std::size_t k, int *out,
                            const int *mask, bool wait, double *out_d2, int nx,
                            int ny, int nz, int nC, int maxReach) {
+  require_counts(n, nFrames, k);
+  require_cells(nC, static_cast<int>(nFrames));
   int nI = static_cast<int>(n);
   int nF = static_cast<int>(nFrames);
   int kI = static_cast<int>(k);
@@ -947,7 +1012,8 @@ void Workspace::launchWalk(const double *xyz, std::size_t n,
   }
   if (const char *envTpp = std::getenv("LINKCELL_TPP")) {
     const int v = std::atoi(envTpp);
-    if (v >= 1 && v <= 32 && block % v == 0) {
+    if (v >= 1 && v <= 32 && (32 % v) == 0 && block % v == 0 &&
+        shBytes(block, v) <= kMaxSh) {
       tpp = v;
     }
   }

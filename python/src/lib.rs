@@ -107,6 +107,9 @@ fn shape_of(t: &DLTensor) -> PyResult<&[i64]> {
     if t.shape.is_null() {
         return Err(PyValueError::new_err("null shape"));
     }
+    if (t.shape as usize) % std::mem::align_of::<i64>() != 0 {
+        return Err(PyValueError::new_err("dlpack shape is misaligned"));
+    }
     Ok(unsafe { std::slice::from_raw_parts(t.shape, n) })
 }
 
@@ -124,13 +127,20 @@ pub(crate) fn numel(shape: &[i64]) -> PyResult<usize> {
 }
 
 fn require_c_contiguous(t: &DLTensor, shape: &[i64]) -> PyResult<()> {
-    if t.strides.is_null() {
+    if t.strides.is_null() || shape.is_empty() {
         return Ok(());
+    }
+    if (t.strides as usize) % std::mem::align_of::<i64>() != 0 {
+        return Err(PyValueError::new_err("dlpack strides are misaligned"));
     }
     let strides = unsafe { std::slice::from_raw_parts(t.strides, shape.len()) };
     let mut expect = 1i64;
     for (&dim, &st) in shape.iter().rev().zip(strides.iter().rev()) {
-        if dim <= 1 {
+        if dim == 0 {
+            expect = 0;
+            continue;
+        }
+        if dim == 1 {
             continue;
         }
         if st != expect {
@@ -167,9 +177,18 @@ pub(crate) fn take_f64(obj: &Bound<'_, PyAny>) -> PyResult<HostF64> {
         let n = numel(&shape)?;
         require_c_contiguous(t, &shape)?;
         if is_cuda(t) {
-            let ptr = data_ptr::<f64>(t);
-            if ptr.is_null() && n != 0 {
+            if n == 0 {
+                return Ok(HostF64 { data: Vec::new(), shape });
+            }
+            if t.data.is_null() {
                 return Err(PyValueError::new_err("null data pointer"));
+            }
+            let ptr = data_ptr::<f64>(t);
+            if (ptr as usize) % std::mem::align_of::<f64>() != 0 {
+                return Err(PyValueError::new_err("misaligned data pointer"));
+            }
+            if n > isize::MAX as usize / std::mem::size_of::<f64>() {
+                return Err(PyValueError::new_err("shape overflow"));
             }
             let mut data = vec![0.0f64; n];
             gpu::copy_dtoh(
@@ -182,9 +201,21 @@ pub(crate) fn take_f64(obj: &Bound<'_, PyAny>) -> PyResult<HostF64> {
         if !is_host(t) {
             return Err(PyValueError::new_err("unsupported dlpack device"));
         }
-        let ptr = data_ptr::<f64>(t);
-        if ptr.is_null() && n != 0 {
+        if n == 0 {
+            return Ok(HostF64 {
+                data: Vec::new(),
+                shape,
+            });
+        }
+        if t.data.is_null() {
             return Err(PyValueError::new_err("null data pointer"));
+        }
+        let ptr = data_ptr::<f64>(t);
+        if (ptr as usize) % std::mem::align_of::<f64>() != 0 {
+            return Err(PyValueError::new_err("misaligned data pointer"));
+        }
+        if n > isize::MAX as usize / std::mem::size_of::<f64>() {
+            return Err(PyValueError::new_err("shape overflow"));
         }
         let data = unsafe { std::slice::from_raw_parts(ptr, n) }.to_vec();
         Ok(HostF64 { data, shape })
@@ -202,13 +233,28 @@ fn take_mask(obj: &Bound<'_, PyAny>, n: usize) -> PyResult<Vec<bool>> {
             return Err(PyValueError::new_err("mask length must be n"));
         }
         require_c_contiguous(t, shape)?;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         if is_i32(t) {
+            if t.data.is_null() {
+                return Err(PyValueError::new_err("null data pointer"));
+            }
             let ptr = data_ptr::<i32>(t);
+            if (ptr as usize) % std::mem::align_of::<i32>() != 0 {
+                return Err(PyValueError::new_err("misaligned data pointer"));
+            }
             let s = unsafe { std::slice::from_raw_parts(ptr, n) };
             return Ok(s.iter().map(|&v| v != 0).collect());
         }
         if is_f64(t) {
+            if t.data.is_null() {
+                return Err(PyValueError::new_err("null data pointer"));
+            }
             let ptr = data_ptr::<f64>(t);
+            if (ptr as usize) % std::mem::align_of::<f64>() != 0 {
+                return Err(PyValueError::new_err("misaligned data pointer"));
+            }
             let s = unsafe { std::slice::from_raw_parts(ptr, n) };
             return Ok(s.iter().map(|&v| v != 0.0).collect());
         }
@@ -712,6 +758,9 @@ fn halo_py<'py>(
 ) -> PyResult<Py<PyAny>> {
     if nxyz.len() != 3 || width.len() != 3 {
         return Err(PyValueError::new_err("nxyz and width have length 3"));
+    }
+    if nxyz.iter().any(|&axis| axis <= 0) {
+        return Err(PyValueError::new_err("nxyz axes must be positive"));
     }
     let ncell = (nxyz[0] as usize)
         .checked_mul(nxyz[1] as usize)

@@ -60,7 +60,9 @@ fn bin_cannot_cut(
     }
     let nx = n[0] as usize;
     let ny = n[1] as usize;
-    let plane = nx * ny;
+    let Some(plane) = nx.checked_mul(ny) else {
+        return false;
+    };
     if plane == 0 || bin / plane >= n[2] as usize {
         return false;
     }
@@ -319,7 +321,7 @@ impl RowGrid {
     pub fn bins(&self) -> usize {
         match &self.kind {
             Rows::Empty => 0,
-            Rows::Periodic(rows) => rows.binned.grid.offsets.len() - 1,
+            Rows::Periodic(rows) => rows.binned.grid.offsets.len().saturating_sub(1),
             Rows::Mixed(rows) => rows.bins(),
         }
     }
@@ -802,6 +804,53 @@ struct PeriodicRows {
 
 /// The largest absolute row sum of the reciprocal unit normals' Gram
 /// matrix bounds the squared norm of the Cartesian projection.
+fn neg_shift(s: [i32; 3]) -> Result<[i32; 3], Error> {
+    Ok([
+        s[0].checked_neg().ok_or(Error::Overflow)?,
+        s[1].checked_neg().ok_or(Error::Overflow)?,
+        s[2].checked_neg().ok_or(Error::Overflow)?,
+    ])
+}
+
+fn bin_coords(c: usize, n: [i32; 3]) -> Result<[i32; 3], Error> {
+    if n[0] <= 0 || n[1] <= 0 || n[2] <= 0 {
+        return Err(Error::Degenerate);
+    }
+    let nx = n[0] as usize;
+    let ny = n[1] as usize;
+    let nz = n[2] as usize;
+    let plane = nx.checked_mul(ny).ok_or(Error::Overflow)?;
+    if plane == 0 || c / plane >= nz {
+        return Err(Error::Overflow);
+    }
+    Ok([
+        (c % nx) as i32,
+        ((c / nx) % ny) as i32,
+        (c / plane) as i32,
+    ])
+}
+
+/// `(first_bin, point_lo, point_hi)` for one partner run.
+fn partner_run(
+    off: &[usize],
+    c: usize,
+    rel: isize,
+    bins: usize,
+) -> Result<(usize, usize, usize), Error> {
+    let base = isize::try_from(c).map_err(|_| Error::Overflow)?;
+    let sum = base.checked_add(rel).ok_or(Error::Overflow)?;
+    let first = usize::try_from(sum).map_err(|_| Error::Overflow)?;
+    let last = first.checked_add(bins).ok_or(Error::TooManyImages)?;
+    if last >= off.len() {
+        return Err(Error::TooManyImages);
+    }
+    let (lo, hi) = (off[first], off[last]);
+    if hi < lo {
+        return Err(Error::Overflow);
+    }
+    Ok((first, lo, hi))
+}
+
 fn projection_bound(cell: &Cell) -> f64 {
     let inverse = cell.hinv();
     let widths = cell.widths();
@@ -854,14 +903,24 @@ impl PeriodicRows {
         slot_of.resize(n, MASKED);
         bin_of.resize(n, 0);
         let grid = &binned.grid;
-        for c in 0..grid.offsets.len() - 1 {
+        let n_off = grid.offsets.len();
+        if n_off == 0 {
+            return Err(Error::Overflow);
+        }
+        for c in 0..n_off - 1 {
             let start = grid.offsets[c];
             let end = grid.offsets[c + 1];
+            if end < start || end > grid.coords.id.len() {
+                return Err(Error::Overflow);
+            }
             for (offset, id) in grid.coords.id[start..end].iter().enumerate() {
-                let s = start + offset;
+                let s = start.checked_add(offset).ok_or(Error::Overflow)?;
                 let i = *id as usize;
-                slot_of[i] = s as u32;
-                bin_of[i] = c as u32;
+                if i >= n || s > u32::MAX as usize || c > u32::MAX as usize {
+                    return Err(Error::Overflow);
+                }
+                slot_of[i] = u32::try_from(s).map_err(|_| Error::Overflow)?;
+                bin_of[i] = u32::try_from(c).map_err(|_| Error::Overflow)?;
             }
         }
         Ok(Some(PeriodicRows {
@@ -883,23 +942,25 @@ impl PeriodicRows {
     fn candidates(&self) -> Result<u64, Error> {
         let grid = &self.binned.grid;
         let off = &grid.offsets;
-        let [nx, ny, _] = grid.n;
         let mut scratch = Scratch::default();
         let mut total = 0u64;
-        for c in 0..off.len() - 1 {
+        let nbin = off.len();
+        if nbin == 0 {
+            return Ok(0);
+        }
+        for c in 0..nbin - 1 {
+            if off[c + 1] < off[c] {
+                return Err(Error::Overflow);
+            }
             let here = (off[c + 1] - off[c]) as u64;
             if here == 0 {
                 continue;
             }
-            let b = [
-                (c % nx as usize) as i32,
-                ((c / nx as usize) % ny as usize) as i32,
-                (c / (nx as usize * ny as usize)) as i32,
-            ];
+            let b = bin_coords(c, grid.n)?;
             let mut around = 0u64;
             for step in self.steps_of(c, b, &mut scratch)? {
-                let first = (c as isize + step.rel) as usize;
-                around += (off[first + step.bins] - off[first]) as u64;
+                let (_first, lo, hi) = partner_run(off, c, step.rel, step.bins)?;
+                around = around.saturating_add((hi - lo) as u64);
             }
             total = total.saturating_add(here.saturating_mul(around.saturating_sub(1)));
         }
@@ -953,12 +1014,10 @@ impl PeriodicRows {
         let grid = &self.binned.grid;
         let off = &grid.offsets;
         let c = self.bin_of[i] as usize;
-        let [nx, ny, _] = grid.n;
-        let b = [
-            (c % nx as usize) as i32,
-            ((c / nx as usize) % ny as usize) as i32,
-            (c / (nx as usize * ny as usize)) as i32,
-        ];
+        if off.len() < 2 || c >= off.len() - 1 {
+            return Err(Error::Overflow);
+        }
+        let b = bin_coords(c, grid.n)?;
         let co = &grid.coords;
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
@@ -984,8 +1043,9 @@ impl PeriodicRows {
                 for a in 0..3 {
                     let squared = &mut scratch.squared[a];
                     squared.clear();
-                    squared.extend((-reach.reach[a]..=reach.reach[a]).map(|offset| {
-                        let delta = (f64::from(b[a] + offset) + 0.5 - centre[a]).abs();
+                    let lo = reach.reach[a].checked_neg().ok_or(Error::Overflow)?;
+                    squared.extend((lo..=reach.reach[a]).map(|offset| {
+                        let delta = (f64::from(b[a]) + f64::from(offset) + 0.5 - centre[a]).abs();
                         let gap = (delta - 0.5).max(0.0) * self.width[a];
                         let lower = crate::bins::certify(gap - rounding);
                         lower * lower
@@ -1005,8 +1065,7 @@ impl PeriodicRows {
             self.steps_of(c, b, scratch)?
         };
         for step in steps {
-            let first = (c as isize + step.rel) as usize;
-            let (lo, hi) = (off[first], off[first + step.bins]);
+            let (_first, lo, hi) = partner_run(off, c, step.rel, step.bins)?;
             if lo >= hi {
                 continue;
             }
@@ -1020,7 +1079,7 @@ impl PeriodicRows {
                     ],
                     step.s,
                 ),
-                Kind::Target => (p, [-step.s[0], -step.s[1], -step.s[2]]),
+                Kind::Target => (p, neg_shift(step.s)?),
             };
             for t in lo..hi {
                 let mut q = [co.x[t], co.y[t], co.z[t]];
@@ -1087,12 +1146,10 @@ impl PeriodicRows {
         let grid = &self.binned.grid;
         let off = &grid.offsets;
         let c = self.bin_of[i] as usize;
-        let [nx, ny, _] = grid.n;
-        let b = [
-            (c % nx as usize) as i32,
-            ((c / nx as usize) % ny as usize) as i32,
-            (c / (nx as usize * ny as usize)) as i32,
-        ];
+        if off.len() < 2 || c >= off.len() - 1 {
+            return Err(Error::Overflow);
+        }
+        let b = bin_coords(c, grid.n)?;
         let co = &grid.coords;
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
@@ -1122,8 +1179,9 @@ impl PeriodicRows {
                 for a in 0..3 {
                     let squared = &mut scratch.squared[a];
                     squared.clear();
-                    squared.extend((-reach.reach[a]..=reach.reach[a]).map(|offset| {
-                        let delta = (f64::from(b[a] + offset) + 0.5 - centre[a]).abs();
+                    let lo = reach.reach[a].checked_neg().ok_or(Error::Overflow)?;
+                    squared.extend((lo..=reach.reach[a]).map(|offset| {
+                        let delta = (f64::from(b[a]) + f64::from(offset) + 0.5 - centre[a]).abs();
                         let gap = (delta - 0.5).max(0.0) * self.width[a];
                         let lower = crate::bins::certify(gap - rounding);
                         lower * lower
@@ -1143,8 +1201,7 @@ impl PeriodicRows {
             self.steps_of(c, b, scratch)?
         };
         for step in steps {
-            let first = (c as isize + step.rel) as usize;
-            let (lo, hi) = (off[first], off[first + step.bins]);
+            let (first, lo, hi) = partner_run(off, c, step.rel, step.bins)?;
             if lo >= hi {
                 continue;
             }
@@ -1158,7 +1215,7 @@ impl PeriodicRows {
                     ],
                     step.s,
                 ),
-                Kind::Target => (p, [-step.s[0], -step.s[1], -step.s[2]]),
+                Kind::Target => (p, neg_shift(step.s)?),
             };
             // One bin at a time, so a bin that cannot cut the box is skipped.
             macro_rules! scan_points {

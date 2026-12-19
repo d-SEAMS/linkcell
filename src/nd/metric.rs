@@ -641,7 +641,8 @@ impl PeriodicSpace {
         n_points: usize,
     ) -> Result<(), Error> {
         let d = self.periods.len();
-        if points.len() != n_points * d || out.len() != points.len() {
+        let need = n_points.checked_mul(d).ok_or(Error::BadDimensions)?;
+        if points.len() != need || out.len() != points.len() {
             return Err(Error::BadDimensions);
         }
         for i in 0..n_points {
@@ -660,7 +661,8 @@ impl PeriodicSpace {
         n_points: usize,
     ) -> Result<(), Error> {
         let d = self.periods.len();
-        if deltas.len() != n_points * d || out.len() != deltas.len() {
+        let need = n_points.checked_mul(d).ok_or(Error::BadDimensions)?;
+        if deltas.len() != need || out.len() != deltas.len() {
             return Err(Error::BadDimensions);
         }
         for i in 0..n_points {
@@ -795,7 +797,8 @@ impl Metric<f64> for Euclidean {
     }
 
     fn dist2_batch(&self, a: &[f64], b: &[f64], out: &mut [f64]) -> Result<(), Error> {
-        if a.len() != b.len() || a.len() != out.len() * self.dims {
+        let need = out.len().checked_mul(self.dims).ok_or(Error::BadDimensions)?;
+        if a.len() != b.len() || a.len() != need {
             return Err(Error::BadDimensions);
         }
         for (i, slot) in out.iter_mut().enumerate() {
@@ -875,7 +878,11 @@ impl Metric<f64> for PeriodicSpace {
     }
 
     fn dist2_batch(&self, a: &[f64], b: &[f64], out: &mut [f64]) -> Result<(), Error> {
-        if a.len() != b.len() || a.len() != out.len() * self.periods.len() {
+        let need = out
+            .len()
+            .checked_mul(self.periods.len())
+            .ok_or(Error::BadDimensions)?;
+        if a.len() != b.len() || a.len() != need {
             return Err(Error::BadDimensions);
         }
         let d = self.periods.len();
