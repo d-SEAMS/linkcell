@@ -10,6 +10,19 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.7] - 2026-12-19
+
+### Changed
+
+- Pinned `packaging/linkcell-headers.wrap` revision to `v0.8.7` to match the release tag, and pinned CI workflow checks (`isa-audit` commit and staged-recipes conda install check).
+
+### Fixed
+
+- Removed remaining production `unwrap`/`expect` calls across `src/` and the C API (`src/capi.rs`, `src/vesin_abi.rs`, `src/knearest.rs`, `src/knn_fused.rs`, `src/pair_rows.rs`, `src/pairs.rs`, `src/place.rs`).
+- Fixed PyO3 `CastIntoError` conversion in Python bindings, `row_clip` filtering in `src/pair_rows.rs`, and regenerated `include/linkcell.h`.
+- Hardened overflow, bounds, non-finite coordinate/distance, OpenMP share/span, CSR, GPU, skin, partition, build-script, and DLPack guards across the Rust core, C/C++ headers, GPU/Kokkos backends, and Python bindings.
+
+
 ## [0.8.6] - 2026-12-17
 
 ### Added
