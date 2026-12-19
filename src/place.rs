@@ -79,19 +79,15 @@ fn bind_cpus(cpus: &[i32]) {
 }
 
 #[cfg(feature = "parallel")]
-pub(crate) fn build_pool(n: usize) -> rayon::ThreadPool {
+pub(crate) fn build_pool(n: usize) -> Option<rayon::ThreadPool> {
     let places = places_snapshot();
-    let fallback = || {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .build()
-            .expect("rayon")
-    };
+    let fallback = || rayon::ThreadPoolBuilder::new().num_threads(1).build().ok();
     if places.is_empty() {
         return rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .build()
-            .unwrap_or_else(|_| fallback());
+            .ok()
+            .or_else(fallback);
     }
     let places = std::sync::Arc::new(places);
     rayon::ThreadPoolBuilder::new()
@@ -109,11 +105,13 @@ pub(crate) fn build_pool(n: usize) -> rayon::ThreadPool {
             Ok(())
         })
         .build()
-        .unwrap_or_else(|_| fallback())
+        .ok()
+        .or_else(fallback)
 }
 
-#[cfg(all(test, feature = "parallel"))]
 mod tests {
+    #![cfg(test)]
+    #![cfg(feature = "parallel")]
     use super::*;
 
     #[cfg(target_os = "linux")]
@@ -142,7 +140,7 @@ mod tests {
         }
         let list: Vec<c_int> = cpus[..2].iter().map(|&cpu| cpu as c_int).collect();
         unsafe { lc_set_places(list.as_ptr(), 2) };
-        let seen = build_pool(3).broadcast(|_| allowed());
+        let seen = build_pool(3).expect("pool").broadcast(|_| allowed());
         assert!(seen.iter().all(|mask| mask == &cpus[..2]));
     }
 
@@ -155,7 +153,7 @@ mod tests {
     fn build_pool_runs_without_binding_cpus() {
         let list: [c_int; 2] = [0, 1];
         unsafe { lc_set_places(list.as_ptr(), 2) };
-        let sum: i32 = build_pool(2).broadcast(|_| 1).iter().sum();
+        let sum: i32 = build_pool(2).expect("pool").broadcast(|_| 1).iter().sum();
         assert_eq!(sum, 2);
     }
 }

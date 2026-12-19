@@ -106,15 +106,16 @@ thread_local! {
 /// The standing scratch, or a fresh pool when that slot is already gone.
 fn with_scratch<R>(body: impl FnOnce(&mut ScratchPool) -> R) -> R {
     let mut body = Some(body);
-    if let Ok(value) = SCRATCH.try_with(|slot| {
-        let run = body.take().expect("scratch body");
-        run(&mut slot.borrow_mut())
-    }) {
+    if let Ok(Some(value)) =
+        SCRATCH.try_with(|slot| body.take().map(|run| run(&mut slot.borrow_mut())))
+    {
         return value;
     }
     let mut local = empty_scratch();
-    let run = body.take().expect("scratch body");
-    run(&mut local)
+    if let Some(run) = body.take() {
+        return run(&mut local);
+    }
+    unreachable!("with_scratch body consumed without returning")
 }
 
 struct OmpCtx {

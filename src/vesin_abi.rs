@@ -215,10 +215,12 @@ impl NeighborCalc {
                     self.skin_list = None;
                     self.skin_tag = tag;
                 }
-                if self.skin_list.is_none() {
-                    self.skin_list = Some(SkinList::new(*cell, opt.cutoff, opt.skin, half)?);
-                }
-                let list = self.skin_list.as_mut().unwrap();
+                let list = match self.skin_list.as_mut() {
+                    Some(list) => list,
+                    None => self
+                        .skin_list
+                        .insert(SkinList::new(*cell, opt.cutoff, opt.skin, half)?),
+                };
                 list.set_cell(*cell);
                 list.update(xyz, want_vec)?;
                 list.columns().clone()
@@ -240,15 +242,11 @@ impl NeighborCalc {
         opt: VesinOptions,
     ) -> Result<(), Error> {
         let n_atoms = xyz.len();
-        let vectors_ready = opt.return_vectors
-            && self
-                .skin_list
-                .as_ref()
-                .is_some_and(|s| s.vectors().len() == cols.len());
-        let cached_vec = if vectors_ready {
-            self.skin_list.as_ref().unwrap().vectors().to_vec()
-        } else {
-            Vec::new()
+        let cached_vec = match self.skin_list.as_ref() {
+            Some(s) if opt.return_vectors && s.vectors().len() == cols.len() => {
+                s.vectors().to_vec()
+            }
+            _ => Vec::new(),
         };
         self.pairs.clear();
         self.shifts.clear();
@@ -374,11 +372,17 @@ fn with_threads<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
         static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
         let n = n.max(1);
         let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-        if slots.iter().all(|s| s.n != n) {
-            let pool = crate::place::build_pool(n);
+        let pos = if let Some(pos) = slots.iter().position(|s| s.n == n) {
+            pos
+        } else {
+            let Some(pool) = crate::place::build_pool(n) else {
+                drop(slots);
+                return f();
+            };
             slots.push(Slot { n, pool });
-        }
-        let slot = slots.iter().find(|s| s.n == n).unwrap();
+            slots.len() - 1
+        };
+        let slot = &slots[pos];
         // The pool outlives the mutex; install while the lock is held so
         // the slot cannot move.
         slot.pool.install(f)
@@ -391,11 +395,11 @@ fn with_threads<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
 }
 
 thread_local! {
-    static LAST: RefCell<CString> = RefCell::new(CString::new("").expect("empty"));
+    static LAST: RefCell<CString> = RefCell::new(CString::default());
 }
 
 fn set_last(msg: &str) -> *const c_char {
-    let c = CString::new(msg).unwrap_or_else(|_| CString::new("error").expect("plain"));
+    let c = CString::new(msg).unwrap_or_else(|_| c"error".to_owned());
     LAST.try_with(|slot| {
         *slot.borrow_mut() = c;
         slot.borrow().as_ptr()

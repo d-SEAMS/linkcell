@@ -325,8 +325,9 @@ mod tune;
 #[cfg(feature = "capi")]
 pub use capi::*;
 
-#[cfg(all(test, feature = "parallel"))]
 mod tls_teardown {
+    #![cfg(test)]
+    #![cfg(feature = "parallel")]
     use std::sync::mpsc::{self, Sender};
 
     struct Report {

@@ -48,17 +48,29 @@ fn with_threads<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     let mut guard = CACHE.lock().unwrap_or_else(|err| err.into_inner());
     if guard.as_ref().map(|slot| slot.n) != Some(n) {
         *guard = None;
-        let pool = crate::place::build_pool(n);
-        *guard = Some(Slot { n, pool });
+        match crate::place::build_pool(n) {
+            Some(pool) => *guard = Some(Slot { n, pool }),
+            None => {
+                drop(guard);
+                return work();
+            }
+        }
     }
+    let Some(slot) = guard.as_ref() else {
+        drop(guard);
+        return work();
+    };
     // The host can call while its Rayon thread-local latch is being destroyed.
     // Wait on the scope's latch and run the search on the selected pool.
-    let pool = &guard.as_ref().unwrap().pool;
+    let pool = &slot.pool;
     let mut result = None;
     pool.in_place_scope(|scope| {
         scope.spawn(|_| result = Some(work()));
     });
-    result.expect("scoped search returned")
+    match result {
+        Some(value) => value,
+        None => unreachable!("scoped search returned"),
+    }
 }
 
 /// Run a k-nearest search on the calling thread, with the workers of the
@@ -82,10 +94,19 @@ fn with_team<R>(work: impl FnOnce() -> R) -> R {
     let mut guard = CACHE.lock().unwrap_or_else(|err| err.into_inner());
     if guard.as_ref().map(|slot| slot.n) != Some(n) {
         *guard = None;
-        let pool = crate::place::build_pool(n);
-        *guard = Some(Slot { n, pool });
+        match crate::place::build_pool(n) {
+            Some(pool) => *guard = Some(Slot { n, pool }),
+            None => {
+                drop(guard);
+                return crate::run_on_caller(|| crate::team::install(1, &|job| job(), work));
+            }
+        }
     }
-    let pool = &guard.as_ref().unwrap().pool;
+    let Some(slot) = guard.as_ref() else {
+        drop(guard);
+        return crate::run_on_caller(|| crate::team::install(1, &|job| job(), work));
+    };
+    let pool = &slot.pool;
     crate::team::install(n, &|job| pool.spawn(job), work)
 }
 
@@ -328,9 +349,7 @@ thread_local! {
 // status then; only the message is lost.
 fn set_error(msg: &str) {
     let _ = LAST_ERROR.try_with(|slot| {
-        let cstr = CString::new(msg).unwrap_or_else(|_| {
-            CString::new("error message contained NUL").expect("fallback has no NUL")
-        });
+        let cstr = CString::new(msg).unwrap_or_else(|_| c"error message contained NUL".to_owned());
         *slot.borrow_mut() = Some(cstr);
     });
 }
@@ -1940,7 +1959,9 @@ unsafe extern "C" fn row_update(grid: *mut lc_row_grid, args: *const lc_row_buil
         });
         match binned {
             Ok(()) => {
-                let fresh = next.take().expect("a successful bin leaves a grid");
+                let Some(fresh) = next.take() else {
+                    unreachable!("a successful bin leaves a grid");
+                };
                 handle.spare = Some(std::mem::replace(&mut handle.grid, fresh));
                 handle.epoch = next_epoch();
                 handle.boundary = bound.boundary();

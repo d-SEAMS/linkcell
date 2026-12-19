@@ -1056,7 +1056,7 @@ impl PeriodicRows {
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
         let steps = if narrow_cut2.is_some() {
-            let widest = *self.binned.reach.iter().max().unwrap();
+            let widest = self.binned.reach.iter().copied().max().unwrap_or(0);
             let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
             let reach = Reach {
                 n: grid.n,
@@ -1188,7 +1188,7 @@ impl PeriodicRows {
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
         let steps = if narrow_cut2.is_some() {
-            let widest = *self.binned.reach.iter().max().unwrap();
+            let widest = self.binned.reach.iter().copied().max().unwrap_or(0);
             let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
             let reach = Reach {
                 n: grid.n,

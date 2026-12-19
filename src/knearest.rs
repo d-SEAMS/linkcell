@@ -2767,9 +2767,10 @@ mod scale_mesh_tests {
     }
 }
 
-/// The fused region against brute force and the rayon walk.
-#[cfg(all(test, feature = "parallel", linkcell_openmp))]
 mod fused_agree {
+    //! The fused region against brute force and the rayon walk.
+    #![cfg(test)]
+    #![cfg(all(feature = "parallel", linkcell_openmp))]
     use super::{knearest_brute, knearest_into_d2, FORCE_FUSED, FORCE_LEGACY};
     use crate::Cell;
 

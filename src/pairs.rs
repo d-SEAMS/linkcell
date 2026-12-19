@@ -439,7 +439,10 @@ pub(crate) fn in_pool<R: Send>(hits: usize, work: impl FnOnce() -> R + Send) -> 
         rayon::in_place_scope(|scope| {
             scope.spawn(|_| result = Some(work()));
         });
-        return result.expect("scoped row search returned");
+        let Some(value) = result else {
+            unreachable!("scoped row search returned");
+        };
+        return value;
     }
     let _ = hits;
     work()
