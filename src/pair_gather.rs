@@ -983,14 +983,15 @@ unsafe fn pack8(from: Cols, lo: usize, hi: usize, shift: [f64; 3], to: Cols, k: 
 }
 
 /// Lanes `0..left` of eight.
+///
+/// The mask is shifted in 32 bits. An 8-bit shift writes the low byte of a
+/// register and so waits for whatever that register held; in [`scan8`] that
+/// can be the hits of the step before, and the steps then run one after the
+/// other.
 #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
 #[inline(always)]
 fn lanes(left: usize) -> u8 {
-    if left >= 8 {
-        0xff
-    } else {
-        (1u8 << left) - 1
-    }
+    (0xffu32 >> (8 - left.min(8))) as u8
 }
 
 /// Lanes `0..left` of four, as 64-bit and as 32-bit lanes.
