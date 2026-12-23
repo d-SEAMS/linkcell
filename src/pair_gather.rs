@@ -1378,27 +1378,33 @@ pub(super) fn finish_row(
     if cols.windows(2).all(|w| w[0] < w[1]) {
         return len;
     }
-    if len > SHORT[usize::from(d2.is_some())] {
-        return finish_long_row(cols, d2, repeat, n, sort);
-    }
-    match (d2, repeat) {
-        (None, false) => {
-            insertion::<false, false, false>(cols, &mut []);
-            len
+    let kept = if len > SHORT[usize::from(d2.is_some())] {
+        finish_long_row(cols, d2, repeat, n, sort)
+    } else {
+        match (d2, repeat) {
+            (None, false) => {
+                insertion::<false, false, false>(cols, &mut []);
+                len
+            }
+            (None, true) => {
+                insertion::<false, false, false>(cols, &mut []);
+                dedup(cols, None)
+            }
+            (Some(d2), false) => {
+                insertion::<true, false, false>(cols, d2);
+                len
+            }
+            (Some(d2), true) => {
+                insertion::<true, true, false>(cols, d2);
+                dedup(cols, Some(d2))
+            }
         }
-        (None, true) => {
-            insertion::<false, false, false>(cols, &mut []);
-            dedup(cols, None)
-        }
-        (Some(d2), false) => {
-            insertion::<true, false, false>(cols, d2);
-            len
-        }
-        (Some(d2), true) => {
-            insertion::<true, true, false>(cols, d2);
-            dedup(cols, Some(d2))
-        }
-    }
+    };
+    debug_assert!(
+        cols[..kept].windows(2).all(|w| w[0] < w[1]),
+        "a column comes twice"
+    );
+    kept
 }
 
 /// [`finish_row`] of a row past [`SHORT`]: by insertion when it is close to
@@ -1673,17 +1679,27 @@ mod tests {
     #[test]
     fn a_row_is_sorted_by_column_then_distance() {
         let mut sort = RowSort::default();
-        for len in [0usize, 1, 5, 33, 34, 200] {
-            let cols: Vec<i32> = (0..len).map(|k| ((k * 7919) % 13) as i32).collect();
+        for len in [0usize, 1, 5, 33, 34, 64, 65, 128, 129, 200] {
             let d2: Vec<f64> = (0..len)
                 .map(|k| ((k * 104_729) % 17) as f64 * 0.25)
                 .collect();
+            // Without `repeat` no column comes twice: 211 is a prime past
+            // the longest row.
+            let cols: Vec<i32> = (0..len).map(|k| ((k * 7919) % 211) as i32).collect();
             let mut want = entries(&cols, &d2);
             want.sort_unstable();
             let (mut c, mut d) = (cols.clone(), d2.clone());
-            let kept = finish_row(&mut c, Some(&mut d), false, 13, &mut sort);
+            let kept = finish_row(&mut c, Some(&mut d), false, 211, &mut sort);
             assert_eq!(kept, len);
             assert_eq!(entries(&c, &d), want, "length {len}");
+            let mut c = cols;
+            assert_eq!(finish_row(&mut c, None, false, 211, &mut sort), len);
+            let columns: Vec<i32> = want.iter().map(|e| e.0).collect();
+            assert_eq!(c, columns, "length {len} without distances");
+
+            let cols: Vec<i32> = (0..len).map(|k| ((k * 7919) % 13) as i32).collect();
+            let mut want = entries(&cols, &d2);
+            want.sort_unstable();
             want.dedup_by_key(|e| e.0);
             // Among 13 atoms the longer rows have more entries than atoms.
             for n in [13, 1000] {
