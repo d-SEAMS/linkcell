@@ -8,7 +8,7 @@ The selector is =select=. It reads a test override on the calling thread. It the
 
 =LINKCELL_SIMD= accepts =scalar=, =avx2=, =avx512=, and =neon=. =avx2fma= is =avx2=. =avx512f= is =avx512=. =0= is =scalar=.
 
-AVX-512 requires AVX-512F, AVX-512VL, POPCNT, and fused multiply-add (FMA) together. A CPU with AVX-512F but not VL uses AVX2. AVX2 requires FMA as well, so Sandy Bridge stays on =scalar=. The Neon extension (NEON) is the aarch64 baseline. A build passes no =-C target-cpu= flag and no =target-feature= flag. Each kernel enables its own features and is called only after =select=.
+AVX-512 requires AVX-512F, AVX-512VL, POPCNT, and fused multiply-add (FMA) together. A CPU with AVX-512F but not VL uses AVX2. AVX2 requires FMA as well, so Sandy Bridge stays on =scalar=. The Neon extension (NEON) is the aarch64 baseline. A build for any other architecture, such as RISC-V, POWER or WebAssembly, contains no wide kernel and always takes =scalar=. A build passes no =-C target-cpu= flag and no =target-feature= flag. Each kernel enables its own features and is called only after =select=.
 
 * Bit identity
 The same input gives the same output bits on every path and every thread count, down to the sign of zero. Sums that are stored are separate multiplies and adds, in the scalar order =(dx * dx + dy * dy) + dz * dz=.
