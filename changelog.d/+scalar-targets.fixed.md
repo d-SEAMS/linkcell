@@ -1,1 +1,0 @@
-The crate compiles for targets that are neither x86-64 nor AArch64, such as RISC-V, POWER and WebAssembly. Every search takes the scalar path there. The module of the AVX2 and NEON pair tiles was compiled on every target and imported a type that exists only on those two.

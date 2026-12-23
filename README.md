@@ -77,7 +77,7 @@ As a wrap, Meson exposes `linkcell_dep`:
 ```
 [wrap-git]
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.8.7
+revision = v0.8.8
 depth = 1
 
 [provide]

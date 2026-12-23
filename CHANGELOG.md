@@ -10,6 +10,13 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.8] - 2026-12-23
+
+### Fixed
+
+- The crate compiles for targets that are neither x86-64 nor AArch64, such as RISC-V, POWER and WebAssembly. Every search takes the scalar path there. The module of the AVX2 and NEON pair tiles was compiled on every target and imported a type that exists only on those two.
+
+
 ## [0.8.7] - 2026-12-19
 
 ### Changed
