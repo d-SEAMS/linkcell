@@ -6,7 +6,10 @@ all-features = true
 
 [advisories]
 version = 2
-ignore = []
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2025-0143", reason = "StructSchema::new is called only in the code generated for neighbor.capnp, with the words the schema compiler wrote." },
+]
 
 [licenses]
 version = 2
