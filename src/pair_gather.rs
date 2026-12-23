@@ -1318,8 +1318,14 @@ unsafe fn scan8<const D2: bool, const HALF: bool>(
     len
 }
 
+/// Entries up to which a row sorts by insertion whatever its order, one of
+/// columns alone and one with distances. A row in no order moves a quarter
+/// of its length per entry. The other sort of a row with distances moves
+/// 16 bytes per entry instead of 4, so it pays off later.
+const SHORT: [usize; 2] = [64, 128];
+
 /// Entries an insertion sort may move for each one it places before
-/// [`insertion`] gives the row up.
+/// [`insertion`] gives a longer row up.
 const MOVES: usize = 16;
 
 /// Buffers [`finish_row`] keeps for the next row.
@@ -1335,11 +1341,8 @@ pub(super) struct RowSort {
 /// Sort a row by column and, when `repeat`, keep the nearest image of
 /// each column. Returns its length. Every column is below `n`.
 ///
-/// A row is sorted already when its atoms are numbered in bin order. A
-/// short one, or one close to that order, sorts by insertion, and any
-/// other of `m` entries in `m log m` steps. One of more entries than there
-/// are atoms meets some of them through many images, and takes one pass
-/// over its entries and one over the atoms.
+/// A row is sorted already when its atoms are numbered in bin order, and
+/// a short one sorts by insertion.
 ///
 /// Without `repeat` no column comes twice: one atom sits in one bin, and
 /// the bins around a bin are distinct bin-image pairs, of which at most
@@ -1356,8 +1359,44 @@ pub(super) fn finish_row(
     if cols.windows(2).all(|w| w[0] < w[1]) {
         return len;
     }
+    if len > SHORT[usize::from(d2.is_some())] {
+        return finish_long_row(cols, d2, repeat, n, sort);
+    }
+    match (d2, repeat) {
+        (None, false) => {
+            insertion::<false, false, false>(cols, &mut []);
+            len
+        }
+        (None, true) => {
+            insertion::<false, false, false>(cols, &mut []);
+            dedup(cols, None)
+        }
+        (Some(d2), false) => {
+            insertion::<true, false, false>(cols, d2);
+            len
+        }
+        (Some(d2), true) => {
+            insertion::<true, true, false>(cols, d2);
+            dedup(cols, Some(d2))
+        }
+    }
+}
+
+/// [`finish_row`] of a row past [`SHORT`]: by insertion when it is close to
+/// order, and otherwise, of `m` entries, in `m log m` steps. One of more
+/// entries than there are atoms meets some of them through many images,
+/// and takes one pass over its entries and one over the atoms.
+#[inline(never)]
+fn finish_long_row(
+    cols: &mut [i32],
+    d2: Option<&mut [f64]>,
+    repeat: bool,
+    n: usize,
+    sort: &mut RowSort,
+) -> usize {
+    let len = cols.len();
     let Some(d2) = d2 else {
-        if !insertion::<false>(cols, &mut []) {
+        if !insertion::<false, false, true>(cols, &mut []) {
             cols.sort_unstable();
         }
         return if repeat { dedup(cols, None) } else { len };
@@ -1365,7 +1404,7 @@ pub(super) fn finish_row(
     if repeat && len > n {
         return nearest_images(cols, d2, n, &mut sort.nearest);
     }
-    if !insertion::<true>(cols, d2) {
+    if !insertion::<true, true, true>(cols, d2) {
         let keyed = &mut sort.keyed;
         keyed.clear();
         keyed.extend(cols.iter().zip(&*d2).map(|(&c, d)| (c, d.to_bits())));
@@ -1382,34 +1421,40 @@ pub(super) fn finish_row(
     }
 }
 
-/// Sort a row by column, with `D2` ties by distance, one entry after the
-/// other. `false` as soon as it has moved more than [`MOVES`] entries for
-/// each one placed; the row then holds its entries in some order. Up to 33
-/// entries always finish: the `k` entries after the first move at most
-/// `k (k + 1) / 2`.
-#[inline]
-fn insertion<const D2: bool>(cols: &mut [i32], d2: &mut [f64]) -> bool {
-    // Ties on the column go to the nearer image; distances are not
-    // negative, so their bits sort as they do.
-    let bits = |d2: &[f64], k: usize| if D2 { d2[k].to_bits() } else { 0 };
+/// Sort a row by column, and with `TIES` equal columns by distance, one
+/// entry after the other; `D2` moves the distances along. With `BOUND` it
+/// returns `false` as soon as it has moved more than [`MOVES`] entries for
+/// each one placed; the row then holds its entries in some order.
+#[inline(always)]
+fn insertion<const D2: bool, const TIES: bool, const BOUND: bool>(
+    cols: &mut [i32],
+    d2: &mut [f64],
+) -> bool {
     let mut moved = 0usize;
     for k in 1..cols.len() {
-        let key = (cols[k], bits(d2, k));
+        let col = cols[k];
+        let d = if D2 { d2[k] } else { 0.0 };
         let mut at = k;
-        while at > 0 && (cols[at - 1], bits(d2, at - 1)) > key {
+        // Distances are not negative, so their bits sort as they do.
+        while at > 0
+            && (cols[at - 1] > col
+                || (TIES && cols[at - 1] == col && d2[at - 1].to_bits() > d.to_bits()))
+        {
             cols[at] = cols[at - 1];
             if D2 {
                 d2[at] = d2[at - 1];
             }
             at -= 1;
         }
-        cols[at] = key.0;
+        cols[at] = col;
         if D2 {
-            d2[at] = f64::from_bits(key.1);
+            d2[at] = d;
         }
-        moved += k - at;
-        if moved > MOVES * (k + 1) {
-            return false;
+        if BOUND {
+            moved += k - at;
+            if moved > MOVES * (k + 1) {
+                return false;
+            }
         }
     }
     true
@@ -1644,7 +1689,8 @@ mod tests {
             let mut d2: Vec<f64> = cols.iter().map(|&c| f64::from(c) * 0.5).collect();
             let mut want = entries(&cols, &d2);
             want.sort_unstable();
-            assert_eq!(insertion::<true>(&mut cols, &mut d2), done, "length {len}");
+            let sorted = insertion::<true, true, true>(&mut cols, &mut d2);
+            assert_eq!(sorted, done, "length {len}");
             let mut got = entries(&cols, &d2);
             if !done {
                 got.sort_unstable();
