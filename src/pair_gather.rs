@@ -265,17 +265,21 @@ pub(super) fn stencil_steps(
             .is_some_and(|off| off[first] == off[first + bins])
     };
     let (nx, ny) = (n[0] as usize, n[1] as usize);
+    let [xs, ys, zs] = &*axes;
+    // The rows and layers of a reach of one bin hold too few bins to be
+    // looked at as a whole first.
+    let wide = r != [1, 1, 1];
     steps.clear();
     for dz in -r[2]..=r[2] {
-        let z = axes[2][(dz + r[2]) as usize];
+        let z = &zs[(dz + r[2]) as usize];
         let layer = z.bin as usize * nx * ny;
-        if empty(layer, nx * ny) {
+        if wide && empty(layer, nx * ny) {
             continue;
         }
         for dy in -r[1]..=r[1] {
-            let y = axes[1][(dy + r[1]) as usize];
+            let y = &ys[(dy + r[1]) as usize];
             let row = layer + y.bin as usize * nx;
-            if empty(row, nx) {
+            if wide && empty(row, nx) {
                 continue;
             }
             let near = point.as_ref().map(|point| {
@@ -287,31 +291,46 @@ pub(super) fn stencil_steps(
             if near.is_some_and(|(remaining, _)| remaining < 0.0) {
                 continue;
             }
-            let kept = |dx: i32, source: bool| {
-                let col = (dx + r[0]) as usize;
-                if let Some((remaining, squared)) = near {
-                    let beyond = squared[col] > remaining;
-                    return !beyond;
-                }
-                // Neighbouring bins touch, so only a farther one can be
-                // out of reach.
-                if !(beyond_one(dx) || beyond_one(dy) || beyond_one(dz)) {
-                    return true;
-                }
-                let role = usize::from(!source);
-                let gap = [axes[0][col].gap[role], y.gap[role], z.gap[role]];
-                !gaps_too_far(at.ortho, gap, at.cut2)
-            };
             let home_source = (dy, dz) == (0, 0) || keep_dir(0, dy, dz);
+            // How far the row goes on below and above the home column, and
+            // whether that column is kept.
+            let (below, home, above) = if let Some((remaining, squared)) = near {
+                let kept = |dx: i32| {
+                    let beyond = squared[(dx + r[0]) as usize] > remaining;
+                    !beyond
+                };
+                (
+                    last_kept(r[0], |dx| kept(-dx)),
+                    kept(0),
+                    last_kept(r[0], kept),
+                )
+            } else {
+                let kept = |dx: i32, source: bool| {
+                    // Neighbouring bins touch, so only a farther one can be
+                    // out of reach.
+                    if !(beyond_one(dx) || beyond_one(dy) || beyond_one(dz)) {
+                        return true;
+                    }
+                    let role = usize::from(!source);
+                    let x = &xs[(dx + r[0]) as usize];
+                    let gap = [x.gap[role], y.gap[role], z.gap[role]];
+                    !gaps_too_far(at.ortho, gap, at.cut2)
+                };
+                (
+                    last_kept(r[0], |dx| kept(-dx, false)),
+                    kept(0, home_source),
+                    last_kept(r[0], |dx| kept(dx, true)),
+                )
+            };
             let spans = [
-                (-last_kept(r[0], |dx| kept(-dx, false)), -1, false),
-                (0, if kept(0, home_source) { 0 } else { -1 }, home_source),
-                (1, last_kept(r[0], |dx| kept(dx, true)), true),
+                (-below, -1, false),
+                (0, if home { 0 } else { -1 }, home_source),
+                (1, above, true),
             ];
             for (lo, hi, source) in spans {
                 let mut dx = lo;
                 while dx <= hi {
-                    let x = axes[0][(dx + r[0]) as usize];
+                    let x = &xs[(dx + r[0]) as usize];
                     // As far as the row of bins goes on one shift.
                     let bins = (hi - dx + 1).min(n[0] - x.bin);
                     dx += bins;
