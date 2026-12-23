@@ -228,7 +228,8 @@ jobs:
 
   # Targets without a wide kernel: the scalar path is the only one there.
   # `cargo check` needs no linker for the target. On glibc Linux build.rs
-  # compiles the k-nearest region, so those two need the target's own GCC.
+  # compiles the k-nearest region, so those three need the target's own GCC.
+  # s390x is the big-endian one.
   scalar-targets:
     name: cargo check (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -240,6 +241,8 @@ jobs:
             gcc: gcc-riscv64-linux-gnu
           - target: powerpc64le-unknown-linux-gnu
             gcc: gcc-powerpc64le-linux-gnu
+          - target: s390x-unknown-linux-gnu
+            gcc: gcc-s390x-linux-gnu
           - target: wasm32-unknown-emscripten
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
