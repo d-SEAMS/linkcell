@@ -38,6 +38,7 @@ struct Stage {
     pack: Pack,
     /// Per axis, the fold of each offset of that bin.
     axes: [Vec<(i32, i32)>; 3],
+    sort: RowSort,
 }
 
 /// Buffers one gather keeps for the next.
@@ -383,6 +384,7 @@ pub(super) fn gather(
             at,
             first,
             stage: (t as u64) << STAGE_BITS,
+            n,
         };
         let result = match (staged_d2, half) {
             (false, false) => walk.range_on::<false, false>(stage, lo, hi, repeat, rows),
@@ -418,6 +420,8 @@ struct RowOut {
     at: Shared<u64>,
     first: Shared<u32>,
     stage: u64,
+    /// Points of the search, which every column is below.
+    n: usize,
 }
 
 /// Where bin `b` of an `n` mesh sits on each axis (first, inner, last),
@@ -587,7 +591,13 @@ impl<'a> Walker<'a> {
                     k += b - a;
                 }
                 let packed = stage.pack.cols();
-                let Stage { cols, d2, runs, .. } = stage;
+                let Stage {
+                    cols,
+                    d2,
+                    runs,
+                    sort,
+                    ..
+                } = stage;
                 let bin = Bin {
                     runs: &runs[..],
                     packed,
@@ -595,7 +605,7 @@ impl<'a> Walker<'a> {
                     room,
                 };
                 for s in s_lo..s_hi {
-                    let out = (&mut *cols, &mut *d2);
+                    let out = (&mut *cols, &mut *d2, &mut *sort);
                     self.row::<D2, HALF, W>(out, bin, s, repeat, rows);
                 }
             }
@@ -672,7 +682,7 @@ impl<'a> Walker<'a> {
     #[inline(always)]
     fn row<const D2: bool, const HALF: bool, const W: usize>(
         &self,
-        (out_cols, out_d2): (&mut Vec<i32>, &mut Vec<f64>),
+        (out_cols, out_d2, sort): (&mut Vec<i32>, &mut Vec<f64>, &mut RowSort),
         bin: Bin,
         s: usize,
         repeat: bool,
@@ -728,7 +738,7 @@ impl<'a> Walker<'a> {
         // Safety: the scans wrote `len < room` entries.
         let row = unsafe { std::slice::from_raw_parts_mut(cols, len) };
         let d2 = D2.then(|| unsafe { std::slice::from_raw_parts_mut(d2s, len) });
-        let len = finish_row(row, d2, repeat);
+        let len = finish_row(row, d2, repeat, rows.n, sort);
         unsafe {
             out_cols.set_len(start + len);
             if D2 {
@@ -1256,71 +1266,99 @@ unsafe fn scan8<const D2: bool, const HALF: bool>(
     len
 }
 
-/// Sort a staged row by column and, when `repeat`, keep the nearest
-/// image of each column. Returns its length.
+/// Rows up to this length sort by insertion.
+const SHORT_ROW: usize = 24;
+
+/// Buffers [`finish_row`] keeps for the next row.
+#[derive(Default)]
+pub(super) struct RowSort {
+    /// The entries of a longer row: a column and the bits of its distance.
+    keyed: Vec<(i32, u64)>,
+    /// Per column, its least distance.
+    nearest: Vec<f64>,
+}
+
+/// Sort a row by column and, when `repeat`, keep the nearest image of
+/// each column. Returns its length. Every column is below `n`.
 ///
-/// A row is sorted already when its atoms are numbered in bin order;
-/// otherwise it is short, and sorts by insertion. Without `repeat` no
-/// column comes twice: one atom sits in one bin, and the bins around a
-/// bin are distinct bin-image pairs, of which at most one image is in
-/// reach.
+/// A row is sorted already when its atoms are numbered in bin order. A
+/// short one sorts by insertion, a longer one of `m` entries in
+/// `m log m` steps. One of more entries than there are atoms meets some
+/// of them through many images, and takes one pass over its entries and
+/// one over the atoms.
+///
+/// Without `repeat` no column comes twice: one atom sits in one bin, and
+/// the bins around a bin are distinct bin-image pairs, of which at most
+/// one image is in reach.
 #[inline]
-fn finish_row(cols: &mut [i32], d2: Option<&mut [f64]>, repeat: bool) -> usize {
+pub(super) fn finish_row(
+    cols: &mut [i32],
+    d2: Option<&mut [f64]>,
+    repeat: bool,
+    n: usize,
+    sort: &mut RowSort,
+) -> usize {
     let len = cols.len();
-    if len < 2 {
+    if cols.windows(2).all(|w| w[0] < w[1]) {
         return len;
     }
-    let sorted = cols.windows(2).all(|w| w[0] < w[1]);
-    if sorted {
-        return len;
+    let Some(d2) = d2 else {
+        cols.sort_unstable();
+        return if repeat { dedup(cols, None) } else { len };
+    };
+    if repeat && len > n {
+        return nearest_images(cols, d2, n, &mut sort.nearest);
     }
-    match d2 {
-        None => {
-            for k in 1..len {
-                let col = cols[k];
-                let mut at = k;
-                while at > 0 && cols[at - 1] > col {
-                    cols[at] = cols[at - 1];
-                    at -= 1;
-                }
-                cols[at] = col;
+    // Ties on the column go to the nearer image; distances are not
+    // negative, so their bits sort as they do.
+    if len <= SHORT_ROW {
+        for k in 1..len {
+            let key = (cols[k], d2[k].to_bits());
+            let mut at = k;
+            while at > 0 && (cols[at - 1], d2[at - 1].to_bits()) > key {
+                cols[at] = cols[at - 1];
+                d2[at] = d2[at - 1];
+                at -= 1;
             }
-            if repeat {
-                return dedup(cols, None);
-            }
-            len
+            cols[at] = key.0;
+            d2[at] = f64::from_bits(key.1);
         }
-        Some(d2) => {
-            if repeat {
-                // Ties on the column go to the nearer image; distances are
-                // not negative, so their bits sort as they do.
-                for k in 1..len {
-                    let key = (cols[k], d2[k].to_bits());
-                    let mut at = k;
-                    while at > 0 && (cols[at - 1], d2[at - 1].to_bits()) > key {
-                        cols[at] = cols[at - 1];
-                        d2[at] = d2[at - 1];
-                        at -= 1;
-                    }
-                    cols[at] = key.0;
-                    d2[at] = f64::from_bits(key.1);
-                }
-                return dedup(cols, Some(d2));
-            }
-            for k in 1..len {
-                let (col, d) = (cols[k], d2[k]);
-                let mut at = k;
-                while at > 0 && cols[at - 1] > col {
-                    cols[at] = cols[at - 1];
-                    d2[at] = d2[at - 1];
-                    at -= 1;
-                }
-                cols[at] = col;
-                d2[at] = d;
-            }
-            len
+    } else {
+        let keyed = &mut sort.keyed;
+        keyed.clear();
+        keyed.extend(cols.iter().zip(&*d2).map(|(&c, d)| (c, d.to_bits())));
+        keyed.sort_unstable();
+        for (k, &(c, d)) in keyed.iter().enumerate() {
+            cols[k] = c;
+            d2[k] = f64::from_bits(d);
         }
     }
+    if repeat {
+        dedup(cols, Some(d2))
+    } else {
+        len
+    }
+}
+
+/// The nearest image of each column of a row, in column order at its
+/// front. Returns how many columns there are, all of them below `n`.
+fn nearest_images(cols: &mut [i32], d2: &mut [f64], n: usize, nearest: &mut Vec<f64>) -> usize {
+    nearest.clear();
+    nearest.resize(n, f64::INFINITY);
+    for (&c, &d) in cols.iter().zip(&*d2) {
+        let least = &mut nearest[c as usize];
+        *least = least.min(d);
+    }
+    let mut kept = 0usize;
+    for (c, &d) in nearest.iter().enumerate() {
+        // Every stored distance is below a squared cutoff, so finite.
+        if d < f64::INFINITY {
+            cols[kept] = c as i32;
+            d2[kept] = d;
+            kept += 1;
+        }
+    }
+    kept
 }
 
 /// Keep the first entry of each column of a sorted row; return how many.
@@ -1484,6 +1522,67 @@ mod tests {
         (xyz, Cell::from_vectors(a, b, c, [0.0; 3]).unwrap())
     }
 
+    /// The entries of a row, distances as bits.
+    fn entries(cols: &[i32], d2: &[f64]) -> Vec<(i32, u64)> {
+        cols.iter()
+            .zip(d2)
+            .map(|(&c, d)| (c, d.to_bits()))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_is_sorted_by_column_then_distance() {
+        let mut sort = RowSort::default();
+        for len in [0usize, 1, 5, SHORT_ROW, SHORT_ROW + 1, 200] {
+            let cols: Vec<i32> = (0..len).map(|k| ((k * 7919) % 13) as i32).collect();
+            let d2: Vec<f64> = (0..len)
+                .map(|k| ((k * 104_729) % 17) as f64 * 0.25)
+                .collect();
+            let mut want = entries(&cols, &d2);
+            want.sort_unstable();
+            let (mut c, mut d) = (cols.clone(), d2.clone());
+            let kept = finish_row(&mut c, Some(&mut d), false, 13, &mut sort);
+            assert_eq!(kept, len);
+            assert_eq!(entries(&c, &d), want, "length {len}");
+            want.dedup_by_key(|e| e.0);
+            // Among 13 atoms the longer rows have more entries than atoms.
+            for n in [13, 1000] {
+                let (mut c, mut d) = (cols.clone(), d2.clone());
+                let kept = finish_row(&mut c, Some(&mut d), true, n, &mut sort);
+                let got = entries(&c[..kept], &d[..kept]);
+                assert_eq!(got, want, "length {len} among {n} atoms");
+                let mut c = cols.clone();
+                let kept = finish_row(&mut c, None, true, n, &mut sort);
+                let columns: Vec<i32> = want.iter().map(|e| e.0).collect();
+                assert_eq!(c[..kept], columns, "length {len} without distances");
+            }
+        }
+    }
+
+    /// Four atoms met through 2^20 images, the row a long thin cell gives
+    /// at a cutoff of many widths. By insertion it takes a quarter of the
+    /// square of its length, about 2.7e11 steps.
+    #[test]
+    fn a_row_of_many_images_is_sorted_in_proportion_to_its_length() {
+        let len = 1usize << 20;
+        let cols: Vec<i32> = (0..len).map(|k| [5, 2, 7, 3][k % 4]).collect();
+        let d2: Vec<f64> = (0..len)
+            .map(|k| (k.wrapping_mul(0x9e37_79b9) % 1_000_003) as f64)
+            .collect();
+        let mut want = std::collections::BTreeMap::<i32, f64>::new();
+        for (&c, &d) in cols.iter().zip(&d2) {
+            let least = want.entry(c).or_insert(d);
+            *least = least.min(d);
+        }
+        let want: Vec<(i32, u64)> = want.iter().map(|(&c, d)| (c, d.to_bits())).collect();
+        let mut sort = RowSort::default();
+        for n in [8, 2 * len] {
+            let (mut c, mut d) = (cols.clone(), d2.clone());
+            let kept = finish_row(&mut c, Some(&mut d), true, n, &mut sort);
+            assert_eq!(entries(&c[..kept], &d[..kept]), want, "among {n} atoms");
+        }
+    }
+
     /// The rows `walk` stages into one fresh stage: per point, its
     /// columns and distance bits.
     fn staged(n: usize, walk: impl FnOnce(&mut Stage, RowOut)) -> Vec<(Vec<i32>, Vec<u64>)> {
@@ -1496,6 +1595,7 @@ mod tests {
                 at: Shared(at.as_mut_ptr()),
                 first: Shared(first.as_mut_ptr()),
                 stage: 0,
+                n,
             },
         );
         (0..n)

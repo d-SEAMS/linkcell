@@ -14,7 +14,7 @@
 //! least half the narrowest periodic width. Those rows keep the nearest
 //! image of each column.
 
-use super::gather::{gather, Gathered};
+use super::gather::{finish_row, gather, Gathered, RowSort};
 use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold, Pair};
 #[cfg(test)]
 use super::{plan_unshifted, Found, Scratch};
@@ -742,18 +742,16 @@ impl<'a> Rows<'a> {
         let lens = map_index(blocks, |b| {
             let (lo, hi) = span(n, blocks, b);
             let mut lens = Vec::with_capacity(if unique { hi - lo } else { 0 });
-            let mut scratch = Vec::new();
+            let mut sort = RowSort::default();
             for i in lo..hi {
                 let (s, e) = (start[i], start[i + 1]);
                 // Row `i` is `s..e`, which only this block touches.
                 let row = unsafe { std::slice::from_raw_parts_mut(cols.at(s), e - s) };
                 let d2 = (!dist2.is_null())
                     .then(|| unsafe { std::slice::from_raw_parts_mut(dist2.at(s), e - s) });
-                sort_row(row, d2, &mut scratch);
+                let len = finish_row(row, d2, unique, n, &mut sort);
                 if unique {
-                    let d2 = (!dist2.is_null())
-                        .then(|| unsafe { std::slice::from_raw_parts_mut(dist2.at(s), e - s) });
-                    lens.push(dedup_row(row, d2) as u32);
+                    lens.push(len as u32);
                 }
             }
             lens
@@ -903,58 +901,6 @@ fn write_offsets(offsets: Shared<i32>, start: &[usize], blocks: usize) {
         }
     });
     unsafe { *offsets.at(n) = start[n] as i32 };
-}
-
-/// Rows up to this length sort by insertion.
-const SHORT_ROW: usize = 24;
-
-/// Sort `cols` ascending, carrying `dist2` along and breaking a tie on
-/// the distance (a repeated column is one atom through two images).
-fn sort_row(cols: &mut [i32], dist2: Option<&mut [f64]>, scratch: &mut Vec<(i32, u64)>) {
-    let Some(d2) = dist2 else {
-        cols.sort_unstable();
-        return;
-    };
-    // Distances are not negative, so their bits sort as the values do.
-    if cols.len() <= SHORT_ROW {
-        for k in 1..cols.len() {
-            let key = (cols[k], d2[k].to_bits());
-            let d = d2[k];
-            let mut at = k;
-            while at > 0 && (cols[at - 1], d2[at - 1].to_bits()) > key {
-                cols[at] = cols[at - 1];
-                d2[at] = d2[at - 1];
-                at -= 1;
-            }
-            cols[at] = key.0;
-            d2[at] = d;
-        }
-        return;
-    }
-    scratch.clear();
-    scratch.extend(cols.iter().zip(d2.iter()).map(|(&c, &d)| (c, d.to_bits())));
-    scratch.sort_unstable();
-    for (k, &(c, d)) in scratch.iter().enumerate() {
-        cols[k] = c;
-        d2[k] = f64::from_bits(d);
-    }
-}
-
-/// Keep the first entry of each column of a sorted row at its front, and
-/// return how many there are.
-fn dedup_row(cols: &mut [i32], mut dist2: Option<&mut [f64]>) -> usize {
-    let mut kept = 0usize;
-    for k in 0..cols.len() {
-        if kept > 0 && cols[kept - 1] == cols[k] {
-            continue;
-        }
-        cols[kept] = cols[k];
-        if let Some(d2) = dist2.as_deref_mut() {
-            d2[kept] = d2[k];
-        }
-        kept += 1;
-    }
-    kept
 }
 
 #[cfg(test)]
@@ -1113,38 +1059,6 @@ mod tests {
             .unwrap();
             assert_eq!(out.offsets, [0, 0], "{periodic:?}");
             assert!(out.cols.is_empty() && out.dist2.is_empty(), "{periodic:?}");
-        }
-    }
-
-    #[test]
-    fn sort_row_orders_by_column_then_distance() {
-        let mut scratch = Vec::new();
-        for len in [0usize, 1, 5, SHORT_ROW, SHORT_ROW + 1, 200] {
-            let mut cols: Vec<i32> = (0..len).map(|k| ((k * 7919) % 13) as i32).collect();
-            let mut d2: Vec<f64> = (0..len)
-                .map(|k| ((k * 104_729) % 17) as f64 * 0.25)
-                .collect();
-            let mut want: Vec<(i32, u64)> = cols
-                .iter()
-                .zip(&d2)
-                .map(|(&c, d)| (c, d.to_bits()))
-                .collect();
-            want.sort_unstable();
-            sort_row(&mut cols, Some(&mut d2), &mut scratch);
-            let got: Vec<(i32, u64)> = cols
-                .iter()
-                .zip(&d2)
-                .map(|(&c, d)| (c, d.to_bits()))
-                .collect();
-            assert_eq!(got, want, "length {len}");
-            let kept = dedup_row(&mut cols, Some(&mut d2));
-            want.dedup_by_key(|e| e.0);
-            let got: Vec<(i32, u64)> = cols[..kept]
-                .iter()
-                .zip(&d2[..kept])
-                .map(|(&c, d)| (c, d.to_bits()))
-                .collect();
-            assert_eq!(got, want, "length {len} after dedup");
         }
     }
 
