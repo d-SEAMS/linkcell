@@ -18,7 +18,7 @@
 use std::ops::{ControlFlow, Range};
 
 use super::gather::{
-    bin_class, bin_steps, stencil_steps, Kind, PointStencil, Reach, Shifts, Step, Walker,
+    bin_class, bin_steps, stencil_steps, AxisBin, Kind, PointStencil, Reach, Shifts, Step, Walker,
 };
 use super::{
     bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, ImageOffsets,
@@ -815,7 +815,7 @@ fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error> {
 #[derive(Default)]
 struct Scratch {
     bin: Option<usize>,
-    axes: [Vec<(i32, i32)>; 3],
+    axes: [Vec<AxisBin>; 3],
     squared: [Vec<f64>; 3],
     steps: Vec<Step>,
 }
@@ -1022,6 +1022,7 @@ impl PeriodicRows {
                 cut2: self.binned.cut2,
                 shifts: &self.shifts,
                 cell: &self.cell,
+                offsets: Some(&grid.offsets),
             };
             bin_steps(&reach, c, b, &mut scratch.axes, &mut scratch.steps)?;
             scratch.bin = Some(c);
@@ -1051,6 +1052,7 @@ impl PeriodicRows {
             cut2,
             shifts: &self.shifts,
             cell: &self.cell,
+            offsets: Some(&grid.offsets),
         };
         scratch.bin = None;
         let folded = self.cell.fractional(p);
@@ -1077,7 +1079,6 @@ impl PeriodicRows {
             Some(PointStencil {
                 squared: &scratch.squared,
                 limit: cut2 * self.projection_bound * (1.0 + 32.0 * f64::EPSILON),
-                offsets: &grid.offsets,
             })
         } else {
             None

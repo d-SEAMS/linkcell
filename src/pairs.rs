@@ -1064,11 +1064,13 @@ fn partners_for(
     Ok(built)
 }
 
-fn bin_gap(src: i32, dst: i32, width: f64) -> f64 {
-    let lo_s = f64::from(src) * width;
-    let hi_s = f64::from(src + 1) * width;
-    let lo_d = f64::from(dst) * width;
-    let hi_d = f64::from(dst + 1) * width;
+/// Gap between bins `src` and `dst` of an axis. It does not shrink as
+/// `dst` moves away from `src`: products and differences round monotonically.
+fn bin_gap(src: i64, dst: i64, width: f64) -> f64 {
+    let lo_s = src as f64 * width;
+    let hi_s = (src + 1) as f64 * width;
+    let lo_d = dst as f64 * width;
+    let hi_d = (dst + 1) as f64 * width;
     if hi_s <= lo_d {
         lo_d - hi_s
     } else if hi_d <= lo_s {
@@ -1079,11 +1081,13 @@ fn bin_gap(src: i32, dst: i32, width: f64) -> f64 {
 }
 
 fn bins_too_far(ortho: bool, src: [i32; 3], dst: [i32; 3], width: [f64; 3], cut2: f64) -> bool {
-    let gap = [
-        bin_gap(src[0], dst[0], width[0]),
-        bin_gap(src[1], dst[1], width[1]),
-        bin_gap(src[2], dst[2], width[2]),
-    ];
+    let gap = std::array::from_fn(|a| bin_gap(i64::from(src[a]), i64::from(dst[a]), width[a]));
+    gaps_too_far(ortho, gap, cut2)
+}
+
+/// No point of one bin is within the cutoff of a point of another that
+/// lies `gap` away along each axis.
+fn gaps_too_far(ortho: bool, gap: [f64; 3], cut2: f64) -> bool {
     let bound = if ortho {
         let d = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
         let d = bins::certify(d);

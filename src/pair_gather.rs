@@ -18,7 +18,7 @@
 //! bins around an inner bin are nine runs of three bins, read with one
 //! expression.
 
-use super::{bins_too_far, keep_dir, Binned, Coords, Grid};
+use super::{bin_gap, gaps_too_far, keep_dir, Binned, Coords, Grid};
 use crate::bins;
 use crate::cell::Cell;
 #[cfg(target_arch = "x86_64")]
@@ -37,7 +37,7 @@ struct Stage {
     /// The bin's other candidates, packed.
     pack: Pack,
     /// Per axis, the fold of each offset of that bin.
-    axes: [Vec<(i32, i32)>; 3],
+    axes: [Vec<AxisBin>; 3],
     sort: RowSort,
 }
 
@@ -187,6 +187,21 @@ pub(super) struct Reach<'a> {
     pub(super) cut2: f64,
     pub(super) shifts: &'a Shifts,
     pub(super) cell: &'a Cell,
+    /// Slot offsets of the bins, to leave out runs that hold no slot.
+    /// `None` for runs several bins share.
+    pub(super) offsets: Option<&'a [usize]>,
+}
+
+/// One bin offset along one axis of the reach box.
+#[derive(Clone, Copy)]
+pub(super) struct AxisBin {
+    /// The bin it folds into.
+    bin: i32,
+    /// The shift that takes it there, in cells.
+    shift: i32,
+    /// Gap to that bin as the walk forms it, with the row's bin as the
+    /// source and as the target.
+    gap: [f64; 2],
 }
 
 /// Point-to-bin projected distances. Cartesian distance is at least
@@ -194,7 +209,6 @@ pub(super) struct Reach<'a> {
 pub(super) struct PointStencil<'a> {
     pub(super) squared: &'a [Vec<f64>; 3],
     pub(super) limit: f64,
-    pub(super) offsets: &'a [usize],
 }
 
 /// Runs of bin `c` at `b`, as flat offsets: every bin offset in reach,
@@ -204,124 +218,167 @@ pub(super) fn bin_steps(
     at: &Reach<'_>,
     c: usize,
     b: [i32; 3],
-    axes: &mut [Vec<(i32, i32)>; 3],
+    axes: &mut [Vec<AxisBin>; 3],
     steps: &mut Vec<Step>,
 ) -> Result<(), Error> {
     stencil_steps(at, c, b, None, axes, steps)
 }
 
+/// [`bin_steps`], or with `point` the runs around that point of the bin.
+///
+/// The reach box is cut row by row along the first axis. On either side
+/// of the home column one role holds and the gap grows with the offset,
+/// so what the stencil keeps of a row is found by bisection. A layer, a
+/// row, or a run with no slot is passed over whole. A cutoff of many bins
+/// then costs the rows of the box and the occupied runs, not its volume.
 pub(super) fn stencil_steps(
     at: &Reach<'_>,
     c: usize,
     b: [i32; 3],
     point: Option<PointStencil<'_>>,
-    axes: &mut [Vec<(i32, i32)>; 3],
+    axes: &mut [Vec<AxisBin>; 3],
     steps: &mut Vec<Step>,
 ) -> Result<(), Error> {
     let n = at.n;
     let r = at.reach;
-    // Per axis and offset `d`: the bin `b + d` folds into and its
-    // shift. The walk sees an offset `keep_dir` drops from that bin,
-    // at `-d`, with the opposite shift.
     for a in 0..3 {
         let axis = &mut axes[a];
         axis.clear();
         for d in -r[a]..=r[a] {
-            axis.push(fold_at(b[a], d, n[a])?);
+            let (bin, shift) = fold_at(b[a], d, n[a])?;
+            // The walk sees an offset `keep_dir` drops from the other
+            // bin, at `-d`. A point is cut by its own distances.
+            let gap = if point.is_some() {
+                [0.0; 2]
+            } else {
+                let (home, d, other) = (i64::from(b[a]), i64::from(d), i64::from(bin));
+                [
+                    bin_gap(home, home + d, at.width[a]),
+                    bin_gap(other, other - d, at.width[a]),
+                ]
+            };
+            axis.push(AxisBin { bin, shift, gap });
         }
     }
+    let empty = |first: usize, bins: usize| {
+        at.offsets
+            .is_some_and(|off| off[first] == off[first + bins])
+    };
+    let (nx, ny) = (n[0] as usize, n[1] as usize);
     steps.clear();
     for dz in -r[2]..=r[2] {
-        let (wz, sz) = axes[2][(dz + r[2]) as usize];
+        let z = axes[2][(dz + r[2]) as usize];
+        let layer = z.bin as usize * nx * ny;
+        if empty(layer, nx * ny) {
+            continue;
+        }
         for dy in -r[1]..=r[1] {
-            let (wy, sy) = axes[1][(dy + r[1]) as usize];
-            let remaining = if let Some(point) = &point {
+            let y = axes[1][(dy + r[1]) as usize];
+            let row = layer + y.bin as usize * nx;
+            if empty(row, nx) {
+                continue;
+            }
+            let near = point.as_ref().map(|point| {
                 let remaining = point.limit
                     - point.squared[2][(dz + r[2]) as usize]
                     - point.squared[1][(dy + r[1]) as usize];
-                if remaining < 0.0 {
-                    continue;
-                }
-                remaining
-            } else {
-                f64::INFINITY
-            };
-            for dx in -r[0]..=r[0] {
+                (remaining, &point.squared[0])
+            });
+            if near.is_some_and(|(remaining, _)| remaining < 0.0) {
+                continue;
+            }
+            let kept = |dx: i32, source: bool| {
                 let col = (dx + r[0]) as usize;
-                if point
-                    .as_ref()
-                    .is_some_and(|p| p.squared[0][col] > remaining)
-                {
-                    continue;
+                if let Some((remaining, squared)) = near {
+                    let beyond = squared[col] > remaining;
+                    return !beyond;
                 }
-                let (wx, sx) = axes[0][col];
-                let d = [dx, dy, dz];
-                let other = [wx, wy, wz];
-                let flat = bins::flat_cell(other, n);
-                if point
-                    .as_ref()
-                    .is_some_and(|p| p.offsets[flat] == p.offsets[flat + 1])
-                {
-                    continue;
-                }
-                let source = d == [0, 0, 0] || keep_dir(dx, dy, dz);
                 // Neighbouring bins touch, so only a farther one can be
                 // out of reach.
-                if point.is_none() && (beyond_one(dx) || beyond_one(dy) || beyond_one(dz)) {
-                    let reject = if source {
-                        too_far_at(at, b, dx, dy, dz)
+                if !(beyond_one(dx) || beyond_one(dy) || beyond_one(dz)) {
+                    return true;
+                }
+                let role = usize::from(!source);
+                let gap = [axes[0][col].gap[role], y.gap[role], z.gap[role]];
+                !gaps_too_far(at.ortho, gap, at.cut2)
+            };
+            let home_source = (dy, dz) == (0, 0) || keep_dir(0, dy, dz);
+            let spans = [
+                (-last_kept(r[0], |dx| kept(-dx, false)), -1, false),
+                (0, if kept(0, home_source) { 0 } else { -1 }, home_source),
+                (1, last_kept(r[0], |dx| kept(dx, true)), true),
+            ];
+            for (lo, hi, source) in spans {
+                let mut dx = lo;
+                while dx <= hi {
+                    let x = axes[0][(dx + r[0]) as usize];
+                    // As far as the row of bins goes on one shift.
+                    let bins = (hi - dx + 1).min(n[0] - x.bin);
+                    dx += bins;
+                    let (first, bins) = (row + x.bin as usize, bins as usize);
+                    if empty(first, bins) {
+                        continue;
+                    }
+                    let s = if source {
+                        [x.shift, y.shift, z.shift]
                     } else {
-                        match (dx.checked_neg(), dy.checked_neg(), dz.checked_neg()) {
-                            (Some(x), Some(y), Some(z)) => too_far_at(at, other, x, y, z),
-                            _ => false,
-                        }
+                        [
+                            x.shift.checked_neg().ok_or(Error::Overflow)?,
+                            y.shift.checked_neg().ok_or(Error::Overflow)?,
+                            z.shift.checked_neg().ok_or(Error::Overflow)?,
+                        ]
                     };
-                    if reject {
-                        continue;
-                    }
-                }
-                let rel = flat as isize - c as isize;
-                let s = if source {
-                    [sx, sy, sz]
-                } else {
-                    [
-                        sx.checked_neg().ok_or(Error::Overflow)?,
-                        sy.checked_neg().ok_or(Error::Overflow)?,
-                        sz.checked_neg().ok_or(Error::Overflow)?,
-                    ]
-                };
-                let kind = if s == [0, 0, 0] {
-                    Kind::Plain
-                } else if source {
-                    Kind::Source
-                } else {
-                    Kind::Target
-                };
-                if let Some(last) = steps.last_mut() {
-                    if last.rel + last.bins as isize == rel && last.kind == kind && last.s == s {
-                        last.bins += 1;
-                        continue;
-                    }
-                }
-                if steps.len() == steps.capacity() {
-                    let extra = steps.capacity().max(64);
-                    super::try_hold(steps, extra)?;
-                }
-                steps.push(Step {
-                    rel,
-                    bins: 1,
-                    kind,
-                    s,
-                    shift: if kind == Kind::Plain {
-                        [0.0; 3]
+                    let kind = if s == [0, 0, 0] {
+                        Kind::Plain
+                    } else if source {
+                        Kind::Source
                     } else {
-                        at.shifts.get(at.cell, s)
-                    },
-                });
+                        Kind::Target
+                    };
+                    let rel = first as isize - c as isize;
+                    if let Some(last) = steps.last_mut() {
+                        if last.rel + last.bins as isize == rel && last.kind == kind && last.s == s
+                        {
+                            last.bins += bins;
+                            continue;
+                        }
+                    }
+                    if steps.len() == steps.capacity() {
+                        let extra = steps.capacity().max(64);
+                        super::try_hold(steps, extra)?;
+                    }
+                    steps.push(Step {
+                        rel,
+                        bins,
+                        kind,
+                        s,
+                        shift: if kind == Kind::Plain {
+                            [0.0; 3]
+                        } else {
+                            at.shifts.get(at.cell, s)
+                        },
+                    });
+                }
             }
         }
     }
     Ok(())
+}
+
+/// The last of the offsets `1..=most` that `kept` keeps, or 0. One it
+/// drops drops every farther one.
+#[inline]
+fn last_kept(most: i32, kept: impl Fn(i32) -> bool) -> i32 {
+    let (mut lo, mut hi) = (0, most);
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if kept(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 /// The rows of one gather, staged, before they are laid out.
@@ -485,7 +542,7 @@ impl<'a> Walker<'a> {
                 let at = |k: i32, n: i32| [0, 1, n - 1][k as usize];
                 let b = [at(class % 3, nx), at(class / 3 % 3, ny), at(class / 9, nz)];
                 let c = bins::flat_cell(b, grid.n);
-                walk.steps_of(c, b, &mut stage)?;
+                walk.steps_of(c, b, None, &mut stage)?;
                 walk.steps.push(stage.steps.clone());
             }
         }
@@ -504,8 +561,15 @@ impl<'a> Walker<'a> {
         (self.width, self.shifts, self.steps)
     }
 
-    /// [`bin_steps`] of bin `c` at `b`, into `stage.steps`.
-    fn steps_of(&self, c: usize, b: [i32; 3], stage: &mut Stage) -> Result<(), Error> {
+    /// [`bin_steps`] of bin `c` at `b`, into `stage.steps`; with
+    /// `offsets`, those of the runs that hold a slot.
+    fn steps_of(
+        &self,
+        c: usize,
+        b: [i32; 3],
+        offsets: Option<&[usize]>,
+        stage: &mut Stage,
+    ) -> Result<(), Error> {
         let reach = Reach {
             n: self.grid.n,
             reach: self.reach,
@@ -514,6 +578,7 @@ impl<'a> Walker<'a> {
             cut2: self.cut2,
             shifts: &self.shifts,
             cell: self.cell,
+            offsets,
         };
         bin_steps(&reach, c, b, &mut stage.axes, &mut stage.steps)
     }
@@ -544,7 +609,7 @@ impl<'a> Walker<'a> {
             let (s_lo, s_hi) = (off[c], off[c + 1]);
             if s_lo < s_hi {
                 let steps = if self.steps.is_empty() {
-                    self.steps_of(c, [bx, by, bz], stage)?;
+                    self.steps_of(c, [bx, by, bz], Some(off), stage)?;
                     &stage.steps[..]
                 } else {
                     &self.steps[self.class([bx, by, bz])][..]
@@ -757,20 +822,6 @@ const SLACK: usize = 8;
 #[inline]
 fn beyond_one(d: i32) -> bool {
     d <= -2 || d >= 2
-}
-
-/// `bins_too_far` of `src` and `src + (dx, dy, dz)`.
-/// An index that does not fit `i32` is not a reject.
-#[inline]
-fn too_far_at(at: &Reach<'_>, src: [i32; 3], dx: i32, dy: i32, dz: i32) -> bool {
-    let (Some(x), Some(y), Some(z)) = (
-        src[0].checked_add(dx),
-        src[1].checked_add(dy),
-        src[2].checked_add(dz),
-    ) else {
-        return false;
-    };
-    bins_too_far(at.ortho, src, [x, y, z], at.width, at.cut2)
 }
 
 /// Bin `b + d` folded into `0..n`, and the shift that takes it there.
@@ -1700,7 +1751,7 @@ mod tests {
             let grows = (0..off.len() - 1).any(|c| {
                 let b = [c % nx, c / nx % ny, c / (nx * ny)].map(|v| v as i32);
                 let steps = if walk.steps.is_empty() {
-                    walk.steps_of(c, b, &mut stage).unwrap();
+                    walk.steps_of(c, b, Some(off), &mut stage).unwrap();
                     stage.steps.clone()
                 } else {
                     walk.steps[walk.class(b)].clone()
