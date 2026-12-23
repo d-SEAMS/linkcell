@@ -16,6 +16,7 @@ use crate::cell::{periodic_face_collapsed, Cell};
 use crate::simd::Path;
 use crate::Error;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[path = "pair_wide.rs"]
 mod wide;
 
