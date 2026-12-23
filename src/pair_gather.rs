@@ -92,7 +92,7 @@ struct Run {
 }
 
 /// How a row reads a run.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     /// No shift: `q - p`, which squares to the same bits in either role.
     Plain,
@@ -1569,6 +1569,7 @@ impl Gathered {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{bins_too_far, uniform_reach};
     use super::*;
 
     /// `n` points in a cell of edge `edge` sheared by `tilt`, the first
@@ -1673,6 +1674,147 @@ mod tests {
             let kept = finish_row(&mut c, Some(&mut d), true, n, &mut sort);
             assert_eq!(entries(&c[..kept], &d[..kept]), want, "among {n} atoms");
         }
+    }
+
+    /// The bins of the reach box around bin `b` that a test of each
+    /// offset on its own keeps: flat bin, role, and shift in cells.
+    fn each_kept_bin(
+        at: &Reach<'_>,
+        b: [i32; 3],
+        point: Option<&PointStencil<'_>>,
+    ) -> Vec<(usize, Kind, [i32; 3])> {
+        let (n, r) = (at.n, at.reach);
+        let mut kept = Vec::new();
+        for dz in -r[2]..=r[2] {
+            for dy in -r[1]..=r[1] {
+                for dx in -r[0]..=r[0] {
+                    let d = [dx, dy, dz];
+                    let to: [i32; 3] = std::array::from_fn(|a| b[a] + d[a]);
+                    let bin: [i32; 3] = std::array::from_fn(|a| to[a].rem_euclid(n[a]));
+                    let shift: [i32; 3] = std::array::from_fn(|a| to[a].div_euclid(n[a]));
+                    let source = d == [0; 3] || keep_dir(dx, dy, dz);
+                    let dropped = if let Some(point) = point {
+                        let [x, y, z]: [f64; 3] =
+                            std::array::from_fn(|a| point.squared[a][(d[a] + r[a]) as usize]);
+                        x > point.limit - z - y
+                    } else if d.iter().all(|v| v.abs() <= 1) {
+                        false
+                    } else if source {
+                        bins_too_far(at.ortho, b, to, at.width, at.cut2)
+                    } else {
+                        let back = std::array::from_fn(|a| bin[a] - d[a]);
+                        bins_too_far(at.ortho, bin, back, at.width, at.cut2)
+                    };
+                    if dropped {
+                        continue;
+                    }
+                    let s = if source { shift } else { shift.map(|v| -v) };
+                    let kind = match (s == [0; 3], source) {
+                        (true, _) => Kind::Plain,
+                        (false, true) => Kind::Source,
+                        (false, false) => Kind::Target,
+                    };
+                    kept.push((bins::flat_cell(bin, n), kind, s));
+                }
+            }
+        }
+        kept
+    }
+
+    /// A reach box cut row by row keeps the bins, roles, and shifts that a
+    /// test of each offset keeps, around a bin and around a point of it.
+    /// With the occupancy given, every run holds a slot and none that
+    /// holds one is missing.
+    #[test]
+    fn a_stencil_keeps_the_bins_a_test_of_each_offset_keeps() {
+        let cells = [
+            ([0.0, 5.0, 0.0], [0.0, 0.0, 3.0]),
+            ([2.0, 5.0, 0.0], [-1.5, 1.0, 3.0]),
+        ]
+        .map(|(b, c)| Cell::from_vectors([7.0, 0.0, 0.0], b, c, [0.0; 3]).unwrap());
+        let meshes = [[1, 1, 1], [7, 5, 3], [1, 1, 9], [9, 1, 1], [2, 3, 5]];
+        let mut axes: [Vec<AxisBin>; 3] = Default::default();
+        let mut steps = Vec::new();
+        // Bins the two kinds of stencil drop from their reach boxes.
+        let mut dropped = [0usize; 2];
+        for (cell, n) in cells.iter().flat_map(|cell| meshes.map(|n| (cell, n))) {
+            let widths = cell.widths();
+            let width: [f64; 3] = std::array::from_fn(|a| widths[a] / f64::from(n[a]));
+            // The last two end on the edge of a bin: a whole number, and
+            // the gap of two widths, which rounds differently per bin.
+            let edge = bins::certify(bin_gap(0, 3, width[0]));
+            for cutoff in [0.9, 2.6, 5.0, edge] {
+                let cut2 = cutoff * cutoff;
+                let reach = uniform_reach(n, widths, cut2, 64);
+                let volume: usize = reach.iter().map(|&r| 2 * r as usize + 1).product();
+                let shifts = Shifts::new(cell, n, reach);
+                let bins: usize = n.iter().map(|&v| v as usize).product();
+                // Two bins of five hold slots, one or two of them.
+                let mut off = vec![0usize];
+                off.extend((0..bins).scan(0, |sum, c| {
+                    *sum += [2, 0, 0, 1, 0][c * 7 % 5];
+                    Some(*sum)
+                }));
+                for (c, offsets, at_point) in (0..bins).flat_map(|c| {
+                    [None, Some(off.as_slice())]
+                        .into_iter()
+                        .flat_map(move |offsets| [false, true].map(|p| (c, offsets, p)))
+                }) {
+                    let label = format!(
+                        "mesh {n:?} cutoff {cutoff} ortho {} bin {c} occupancy {} point {at_point}",
+                        cell.is_ortho(),
+                        offsets.is_some()
+                    );
+                    let at = Reach {
+                        n,
+                        reach,
+                        ortho: cell.is_ortho(),
+                        width,
+                        cut2,
+                        shifts: &shifts,
+                        cell,
+                        offsets,
+                    };
+                    let flat = c as i32;
+                    let b = [flat % n[0], flat / n[0] % n[1], flat / (n[0] * n[1])];
+                    let squared: [Vec<f64>; 3] = std::array::from_fn(|a| {
+                        let inside = [0.0, 0.25, 0.9][a];
+                        (-reach[a]..=reach[a])
+                            .map(|d| {
+                                let apart = (f64::from(d) + 0.5 - inside).abs() - 0.5;
+                                (apart.max(0.0) * width[a]).powi(2)
+                            })
+                            .collect()
+                    });
+                    let point = || {
+                        at_point.then_some(PointStencil {
+                            squared: &squared,
+                            limit: cut2,
+                        })
+                    };
+                    let mut want = each_kept_bin(&at, b, point().as_ref());
+                    dropped[usize::from(at_point)] += volume - want.len();
+                    stencil_steps(&at, c, b, point(), &mut axes, &mut steps).unwrap();
+                    let mut got = Vec::new();
+                    for step in &steps {
+                        let first = (c as isize + step.rel) as usize;
+                        let run = first..first + step.bins;
+                        let shift = cell.lattice_shift(step.s[0], step.s[1], step.s[2]);
+                        assert_eq!(step.shift, shift, "{label}");
+                        if let Some(off) = offsets {
+                            assert!(off[run.start] < off[run.end], "{label}: an empty run");
+                        }
+                        got.extend(run.map(|bin| (bin, step.kind, step.s)));
+                    }
+                    if let Some(off) = offsets {
+                        want.retain(|&(bin, ..)| off[bin] < off[bin + 1]);
+                        got.retain(|&(bin, ..)| off[bin] < off[bin + 1]);
+                    }
+                    assert_eq!(got, want, "{label}");
+                }
+            }
+        }
+        assert!(dropped.iter().all(|&count| count > 0), "{dropped:?}");
     }
 
     /// The rows `walk` stages into one fresh stage: per point, its

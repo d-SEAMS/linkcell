@@ -1065,7 +1065,9 @@ fn partners_for(
 }
 
 /// Gap between bins `src` and `dst` of an axis. It does not shrink as
-/// `dst` moves away from `src`: products and differences round monotonically.
+/// `dst` moves away from one `src`: products and differences round
+/// monotonically. Where both move, a bin farther apart adds a whole bin
+/// width, far more than the rounding of the two products.
 fn bin_gap(src: i64, dst: i64, width: f64) -> f64 {
     let lo_s = src as f64 * width;
     let hi_s = (src + 1) as f64 * width;
