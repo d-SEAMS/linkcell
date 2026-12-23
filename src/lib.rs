@@ -69,7 +69,8 @@
 //! product of `2 * ceil(cutoff / width) + 1` over the three axes, and
 //! a count above 2^24 is [`Error::TooManyImages`]. Those caps, and a
 //! checked reservation of the estimated rows, run before any buffer is
-//! reserved. A face width that is zero or non-finite is
+//! reserved. Rows that do not fit in memory are
+//! [`Error::OutOfMemory`]. A face width that is zero or non-finite is
 //! [`Error::Degenerate`]. A positive finite width is not rejected by
 //! its ratio to the longest edge. The image count depends on the
 //! cutoff. The mesh edge is clamped to the shortest width, so a face

@@ -1239,6 +1239,9 @@ pub const LC_STATUS_EMPTY: i32 = 7;
 /// The cutoff is not finite and positive, or the skin is not finite and
 /// non-negative.
 pub const LC_STATUS_BAD_CUTOFF: i32 = 8;
+/// A buffer the call needs does not fit in memory. The geometry is
+/// valid.
+pub const LC_STATUS_OUT_OF_MEMORY: i32 = 9;
 /// A required pointer is null.
 pub const LC_STATUS_NULL: i32 = -1;
 /// A size-prefixed struct is smaller than the members the call reads.
@@ -1285,6 +1288,7 @@ fn row_fail(err: Error) -> i32 {
         Error::TooManyCells => LC_STATUS_TOO_MANY_CELLS,
         Error::Overflow => LC_STATUS_OVERFLOW,
         Error::TooManyImages => LC_STATUS_TOO_MANY_IMAGES,
+        Error::OutOfMemory => LC_STATUS_OUT_OF_MEMORY,
         Error::NonFinite => LC_STATUS_NON_FINITE,
         Error::BadBox | Error::Degenerate => LC_STATUS_BAD_CELL,
         Error::Empty => LC_STATUS_EMPTY,
@@ -2500,10 +2504,11 @@ unsafe extern "C" fn row_fill(
 /// Every operation but `free` and `last_error` returns an `int32_t`:
 /// `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows` and `point` only,
 /// when the visitor stopped the walk; a larger positive `LC_STATUS_*`
-/// for a geometry the call cannot serve, which leaves every grid as it
-/// was; or a negative `LC_STATUS_*` for a call that breaks this
-/// contract. A host decides on the code. `last_error` is a sentence for
-/// a person, and its wording is not part of the ABI.
+/// for a geometry the call cannot serve or a buffer that does not fit,
+/// which leaves every grid as it was; or a negative `LC_STATUS_*` for a
+/// call that breaks this contract. A host decides on the code.
+/// `last_error` is a sentence for a person, and its wording is not part
+/// of the ABI.
 ///
 /// # The message
 ///
@@ -2544,7 +2549,8 @@ pub struct lc_row_ops {
     /// bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
     /// `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
     /// `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
-    /// `LC_STATUS_NULL`, `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
+    /// `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NULL`,
+    /// `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
     /// `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a
     /// boundary or an open axis [`lc_caps`] reports as 0.
     pub build:
@@ -2780,11 +2786,11 @@ pub unsafe extern "C" fn lc_pairs_open(
 /// cell whose face width is zero or non-finite returns nonzero;
 /// `lc_last_error` is
 /// "periodic cell is degenerate: a face width is zero or non-finite".
-/// A positive finite width that needs more than 2^24 images, a partner
-/// stencil of more than 2^31 slots, or a row buffer that does not
-/// fit, returns nonzero with
-/// "periodic image count exceeds 2^24". A mesh past the bin cap returns
-/// "linked-cell mesh is too fine". `closed`
+/// A positive finite width that needs more than 2^24 images, or a
+/// partner stencil of more than 2^31 slots, returns nonzero with
+/// "periodic image count exceeds 2^24". Rows that do not fit in memory
+/// return "a buffer of the search does not fit in memory". A mesh past
+/// the bin cap returns "linked-cell mesh is too fine". `closed`
 /// nonzero keeps `dist2 <= cutoff²`, on a periodic cell too.
 /// `exclude_self_images` nonzero drops `i == j`.
 ///
@@ -2981,7 +2987,7 @@ fn open_rows(
     let found = with_threads(|| crate::pairs_within_pbc(pts, &cell, &query)).map_err(fail)?;
     let mut rows = Vec::new();
     rows.try_reserve(found.len())
-        .map_err(|_| fail(Error::TooManyImages))?;
+        .map_err(|_| fail(Error::OutOfMemory))?;
     for pair in found {
         if pair.i > c_int::MAX as usize || pair.j > c_int::MAX as usize {
             return Err(fail(Error::Overflow));
@@ -4205,6 +4211,25 @@ mod tests {
         assert_ne!(
             unsafe { lc_team_run(1, [1].as_ptr(), None, ptr::null_mut()) },
             0
+        );
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use std::ffi::CStr;
+
+    /// A host that sees this code can retry with less, which a code for
+    /// the geometry would not tell it.
+    #[test]
+    fn a_refused_allocation_has_its_own_status() {
+        assert_eq!(row_fail(Error::OutOfMemory), 9);
+        // Safety: the failure above set this thread's message.
+        let text = unsafe { CStr::from_ptr(lc_last_error()) };
+        assert_eq!(
+            text.to_str(),
+            Ok("a buffer of the search does not fit in memory")
         );
     }
 }

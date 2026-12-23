@@ -31,6 +31,8 @@ use crate::Error;
 struct Stage {
     cols: Vec<i32>,
     d2: Vec<f64>,
+    /// What stopped the last walk into this stage.
+    failed: Option<Error>,
     /// Runs of the bin being walked that its rows read in place.
     runs: Vec<Run>,
     /// The same, as offsets from that bin.
@@ -432,7 +434,6 @@ pub(super) fn gather(
     bufs.first.clear();
     bufs.first.resize(n + 1, 0);
     let walk = Walker::new(binned, cell)?;
-    let failed = std::sync::atomic::AtomicBool::new(false);
     let stages = Shared(bufs.stages.as_mut_ptr());
     let at = Shared(bufs.at.as_mut_ptr());
     let first = Shared(bufs.first.as_mut_ptr());
@@ -456,12 +457,10 @@ pub(super) fn gather(
             (true, false) => walk.range_on::<true, false>(stage, lo, hi, repeat, rows),
             (true, true) => walk.range_on::<true, true>(stage, lo, hi, repeat, rows),
         };
-        if result.is_err() {
-            failed.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        stage.failed = result.err();
     });
-    if failed.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(Error::TooManyImages);
+    if let Some(err) = bufs.stages.iter().find_map(|stage| stage.failed) {
+        return Err(err);
     }
     Ok(Gathered {
         bufs,
