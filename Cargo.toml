@@ -49,7 +49,7 @@ ptscotch = []
 # 0.3 stores a diagonal cell with positive edges; 0.3.6 filters under
 # every cell shift, through `minimage_filter_shifted` with `minimage-capi`.
 minimage = { version = "0.3.6", default-features = false }
-capnp = { version = "0.21", optional = true }
+capnp = { version = "0.27", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [build-dependencies]
