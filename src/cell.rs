@@ -47,6 +47,7 @@ pub(crate) fn periodic_face_collapsed(cell: &Cell, periodic: [bool; 3]) -> bool 
         }
     }
     false
+}
 
 /// Squared MIC distances for packed pair lists ps and qs.
 ///

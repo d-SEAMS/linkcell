@@ -12,6 +12,7 @@ defaults:
   run:
     shell: bash
 
+# Sibling checkouts: the sibling changes used here must land on those remotes first.
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -31,10 +32,12 @@ jobs:
           repository: OmniPotentRPC/rgsafemath
           ref: develop
           path: rgsafemath
-      - name: Overlay the rgsafemath snapshot this checkout was built against
-        shell: bash
-        working-directory: .
-        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: main
+          path: minimage
       - name: The tag names the version
         if: github.ref_type == 'tag'
         run: python3 scripts/check-versions.py --tag "$GITHUB_REF_NAME"
