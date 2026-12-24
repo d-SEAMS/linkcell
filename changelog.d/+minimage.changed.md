@@ -1,0 +1,1 @@
+linkcell requires minimage 0.3.6. With the feature `minimage-capi` the library exports the repaired `minimage_filter_shifted`, which ended the program for a cell shift of -2^31 in a box that is not orthorhombic. The mesh stores `+0` for the fraction of a coordinate of `-0` on every SIMD path and architecture; since minimage 0.3.4 `Cell::fractional` keeps `-0` on x86-64 only.
