@@ -2239,6 +2239,7 @@ const DEFAULT_SPLIT_PAIRS: usize = usize::MAX;
 
 /// Hits for the whole chunk. The distance loop appends here, then one
 /// pass writes the rows. Runs share a shift so the inner loop does not.
+#[derive(Default)]
 struct Scratch {
     atom: Vec<u32>,
     js: Vec<u32>,
@@ -2248,14 +2249,18 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new() -> Self {
-        Self {
-            atom: Vec::new(),
-            js: Vec::new(),
-            d2: Vec::new(),
-            run_shift: Vec::new(),
-            run_end: Vec::new(),
+    /// No hits, and room for `hits`. Columns that are too short are dropped
+    /// first, so growing them copies nothing.
+    fn clear_for(&mut self, hits: usize) {
+        if self.js.capacity() < hits {
+            *self = Self::default();
         }
+        self.atom.clear();
+        self.js.clear();
+        self.d2.clear();
+        self.run_shift.clear();
+        self.run_end.clear();
+        self.reserve_more(hits);
     }
 
     fn reserve_more(&mut self, extra: usize) {
@@ -2292,11 +2297,51 @@ impl Scratch {
     }
 }
 
+static HIT_POOL: Spare<Vec<Scratch>> = Spare::new();
+
+/// The hit buffers of one search, one for each cell range. They go back to
+/// [`HIT_POOL`] when the search is done with them.
+struct Hits {
+    bufs: Vec<Scratch>,
+    /// Buffers this search fills. Any behind them wait for one on more
+    /// threads.
+    used: usize,
+}
+
+impl Hits {
+    fn take(used: usize) -> Self {
+        let mut bufs = HIT_POOL.take();
+        if bufs.len() < used {
+            bufs.resize_with(used, Scratch::default);
+        }
+        Self { bufs, used }
+    }
+}
+
+impl std::ops::Deref for Hits {
+    type Target = [Scratch];
+
+    fn deref(&self) -> &[Scratch] {
+        &self.bufs[..self.used]
+    }
+}
+
+impl Drop for Hits {
+    fn drop(&mut self) {
+        // 64 MB, at 16 bytes a hit.
+        const MAX_KEEP: usize = 1 << 22;
+        let room: usize = self.bufs.iter().map(|b| b.js.capacity()).sum();
+        if room <= MAX_KEEP {
+            HIT_POOL.give(std::mem::take(&mut self.bufs));
+        }
+    }
+}
+
 /// Every hit of one search, by cell range. Nothing is a row yet: each
 /// caller expands these once into its own layout.
 pub(crate) struct Found {
     images: ImageOffsets,
-    chunks: Vec<Scratch>,
+    chunks: Hits,
     half: bool,
     /// [`Path`] of the search. The AVX-512 writers use the same path.
     #[cfg_attr(not(all(target_arch = "x86_64", linkcell_avx512)), allow(dead_code))]
@@ -2320,7 +2365,7 @@ impl Found {
     fn offsets(&self) -> Vec<usize> {
         let mut off = Vec::with_capacity(self.chunks.len() + 1);
         off.push(0usize);
-        for chunk in &self.chunks {
+        for chunk in self.chunks.iter() {
             off.push(off.last().copied().unwrap_or(0) + self.rows_of(chunk));
         }
         off
@@ -4780,42 +4825,55 @@ impl Walk<'_> {
         (span[0] * span[1] * span[2]).clamp(1.0 / ncell as f64, 1.0)
     }
 
-    fn fill_range(&self, start: usize, end: usize) -> Scratch {
+    /// Search the bins `start..end` into `hits`.
+    fn fill_range(&self, hits: &mut Scratch, start: usize, end: usize) {
         let _timer = crate::pop::JobTimer::new();
-        let mut scratch = Scratch::new();
+        // Every block changes the lengths of the columns. On this thread's
+        // stack they share no cache line with another thread's.
+        let mut scratch = std::mem::take(hits);
         let n_src = self.grid.offsets[end] - self.grid.offsets[start];
-        scratch.reserve_more(self.guess_hits(n_src));
+        scratch.clear_for(self.guess_hits(n_src));
         for cell in start..end {
             self.append_cell(&mut scratch, cell);
         }
-        scratch
+        *hits = scratch;
     }
 
     /// Hits by cell range: with several threads, thread `k` searches
     /// range `k`, so the writer on that thread reads its own cache.
-    fn collect(&self, threads: usize) -> Vec<Scratch> {
+    fn collect(&self, threads: usize) -> Hits {
         let ncell = self.grid.offsets.len() - 1;
         #[cfg(feature = "parallel")]
         if threads > 1 && ncell > 1 {
             let ranges = cell_ranges(&self.grid.offsets, threads * knobs::chunks());
-            if ranges.len() > 1 && ranges.len() <= crate::pool_width() {
-                let found: Vec<Option<Scratch>> = rayon::broadcast(|ctx| {
-                    ranges
-                        .get(ctx.index())
-                        .map(|&(start, end)| self.fill_range(start, end))
-                });
-                return found.into_iter().flatten().collect();
-            }
             if ranges.len() > 1 {
-                use rayon::prelude::*;
-                return ranges
-                    .par_iter()
-                    .map(|&(start, end)| self.fill_range(start, end))
-                    .collect();
+                let mut hits = Hits::take(ranges.len());
+                if ranges.len() <= crate::pool_width() {
+                    let bufs =
+                        RowPtr(hits.bufs.as_mut_ptr() as *mut std::mem::MaybeUninit<Scratch>);
+                    rayon::broadcast(|ctx| {
+                        let t = ctx.index();
+                        if let Some(&(start, end)) = ranges.get(t) {
+                            // Safety: every range has a buffer, and thread
+                            // `t` alone touches buffer `t`.
+                            let hits = unsafe { &mut *bufs.ptr().add(t) };
+                            self.fill_range(hits, start, end);
+                        }
+                    });
+                } else {
+                    use rayon::prelude::*;
+                    hits.bufs
+                        .par_iter_mut()
+                        .zip(&ranges)
+                        .for_each(|(hits, &(start, end))| self.fill_range(hits, start, end));
+                }
+                return hits;
             }
         }
         let _ = threads;
-        vec![self.fill_range(0, ncell)]
+        let mut hits = Hits::take(1);
+        self.fill_range(&mut hits.bufs[0], 0, ncell);
+        hits
     }
 }
 
