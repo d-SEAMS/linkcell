@@ -2,7 +2,7 @@
 name = "linkcell"
 version = "0.9.1"
 edition = "2021"
-rust-version = "1.81"
+rust-version = "1.91.1"
 description = "Periodic linked-cell cutoff pairs and k-nearest neighbour search"
 license = "MIT"
 repository = "https://github.com/d-SEAMS/linkcell"
@@ -21,7 +21,9 @@ name = "linkcell"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
-default = ["capi", "parallel", "request"]
+default = ["capi", "parallel", "request", "rgsafemath"]
+# Batch distance and wrap kernels call rgsafemath-core.
+rgsafemath = ["dep:rgsafemath-core"]
 capi = []
 # minimage's C ABI (minimage_*). Off by default so static consumers can
 # link minimage separately without duplicate symbols (for example
@@ -50,6 +52,7 @@ ptscotch = []
 # every cell shift, through `minimage_filter_shifted` with `minimage-capi`.
 minimage = { version = "0.3.6", default-features = false }
 capnp = { version = "0.27", optional = true }
+rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = "0.12.0", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [build-dependencies]

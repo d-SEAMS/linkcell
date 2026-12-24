@@ -27,8 +27,23 @@ defaults:
 jobs:
   fmt:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: rustfmt
@@ -46,8 +61,23 @@ jobs:
   # as errors. pages.yml deploys from main only.
   docs:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -92,8 +122,23 @@ jobs:
 
   header-check:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       # Pin matches the version comment cbindgen writes into include/linkcell.h.
       - run: cargo install cbindgen --version 0.29.4
@@ -101,8 +146,23 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -146,6 +206,9 @@ jobs:
             flags: --no-default-features --features cpp
     name: cargo (${{ matrix.os }}, ${{ matrix.crate.name }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - name: CPU flags
         shell: bash
@@ -174,6 +237,18 @@ jobs:
               ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: clippy
@@ -364,8 +439,23 @@ jobs:
     env:
       CC: clang-21
       CXX: clang++-21
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: clippy
@@ -447,8 +537,23 @@ jobs:
     env:
       CC: clang
       CXX: clang++
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -490,8 +595,23 @@ jobs:
     env:
       CC: clang
       CXX: clang++
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -573,8 +693,23 @@ jobs:
   libomp-alias:
     name: cargo (gcc build, libgomp.so.1 -> libomp)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -614,8 +749,23 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CC: clang
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -653,8 +803,23 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: meson (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Configure MSVC
         if: runner.os == 'Windows'
@@ -764,8 +929,23 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: cmake (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Configure MSVC
         if: runner.os == 'Windows'
@@ -855,8 +1035,23 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -882,8 +1077,23 @@ jobs:
 
   static-minimage:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
@@ -896,8 +1106,23 @@ jobs:
 
   isa-build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Overlay the rgsafemath snapshot this checkout was built against
+        shell: bash
+        working-directory: .
+        run: cp -a linkcell/.ci/siblings/rgsafemath/. rgsafemath/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: CPU flags
         run: |

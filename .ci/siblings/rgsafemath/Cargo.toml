@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rgsafemath-core",
+    "crates/rgsafemath-capi",
+]
+exclude = [
+    "crates/rgsafemath-python",
+]
+
+[workspace.package]
+version = "0.10.1"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+authors = ["Rohit Goswami <rgoswami@ieee.org>"]
+repository = "https://github.com/OmniPotentRPC/rgsafemath"
+homepage = "https://rgsafemath.rgoswami.me"
+readme = "README.md"
+keywords = ["floating-point", "compensated", "ozaki", "eft", "numerics"]
+categories = ["science", "mathematics", "algorithms"]
+
+[workspace.dependencies]
+rgsafemath-core = { path = "crates/rgsafemath-core", version = "0.10.1" }
+ndarray = "0.17"
+rayon = "1.12"
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+proptest = "1.6"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.test.package.rgsafemath-core]
+opt-level = 3
+debug = "line-tables-only"
