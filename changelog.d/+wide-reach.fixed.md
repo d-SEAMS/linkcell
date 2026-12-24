@@ -1,0 +1,1 @@
+`pairs_within_csr`, `lc_pairs_within_csr`, and the rows of a `RowGrid` pass over the empty bins of a cutoff that spans many bins, instead of testing each. Four points in a cell of edges 1000, 1, 1 at cutoff 210 take 0.15 s on one thread; they took 11.5 s.

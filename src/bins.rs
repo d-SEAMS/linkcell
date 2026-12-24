@@ -7,9 +7,8 @@
 //! lower bound on the unvisited distance, and it is safe to stop once the
 //! k-th neighbour is inside it.
 
-use std::sync::Mutex;
-
 use crate::cell::Cell;
+use crate::spare::Spare;
 use crate::Error;
 
 /// Below this many active points the mesh stays serial. The cubic hot
@@ -37,17 +36,10 @@ pub(crate) struct Recycled {
     pub(crate) hist: Vec<std::sync::atomic::AtomicUsize>,
 }
 
-/// One set of buffers for the process. A search inside a thread pool
-/// builds its mesh on whichever worker took the job, so a pool per
-/// thread missed on most calls and the next mesh paged in new buffers.
-static MESH_POOL: Mutex<Option<Recycled>> = Mutex::new(None);
+static MESH_POOL: Spare<Recycled> = Spare::new();
 
 pub(crate) fn take_recycled() -> Recycled {
-    MESH_POOL
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .take()
-        .unwrap_or_default()
+    MESH_POOL.take()
 }
 
 fn recycle(buf: Recycled) {
@@ -55,10 +47,7 @@ fn recycle(buf: Recycled) {
     if buf.frac.capacity() > MAX_KEEP || buf.offsets.capacity() > MAX_KEEP {
         return;
     }
-    let mut guard = MESH_POOL.lock().unwrap_or_else(|err| err.into_inner());
-    if guard.is_none() {
-        *guard = Some(buf);
-    }
+    MESH_POOL.give(buf);
 }
 
 /// Fractional bins with cell-major occupants.
@@ -171,7 +160,7 @@ impl Mesh {
         }
         for slot in start..n_active {
             let i = ids.get(slot);
-            let s = simbox.fractional(xyz[i]);
+            let s = fraction(simbox, xyz[i]);
             let b = [
                 bin_coord(s[0], nx),
                 bin_coord(s[1], ny),
@@ -427,7 +416,7 @@ impl<'a> MeshStages<'a> {
                     add,
                 );
                 for t in start..len {
-                    let s = simbox.fractional(p[t]);
+                    let s = fraction(simbox, p[t]);
                     let cell = flat_cell(
                         [
                             bin_coord(s[0], nx),
@@ -444,7 +433,7 @@ impl<'a> MeshStages<'a> {
             }
             Active::List(list) => {
                 for &i in &list[lo..hi] {
-                    let s = simbox.fractional(self.xyz[i]);
+                    let s = fraction(simbox, self.xyz[i]);
                     let cell = flat_cell(
                         [
                             bin_coord(s[0], nx),
@@ -708,7 +697,7 @@ impl Fold8 {
 }
 
 /// Fractional coordinates, folded positions, and bins of the eight
-/// packed `x y z` rows at `base`, with [`Cell::fractional`],
+/// packed `x y z` rows at `base`, with [`fraction`],
 /// [`Cell::cartesian`], and the bin truncation of [`Mesh::build`] done
 /// lane by lane in the same order (a division, or the `Hinv` product,
 /// then `wrap01`; `H` then the origin), so every value is the same bits.
@@ -757,28 +746,17 @@ pub(crate) unsafe fn fold8_regs(
         _mm512_add_pd, _mm512_cmp_pd_mask, _mm512_cvttpd_epi32, _mm512_div_pd, _mm512_loadu_pd,
         _mm512_mask_blend_pd, _mm512_mask_permutex2var_pd, _mm512_mul_pd, _mm512_permutex2var_pd,
         _mm512_roundscale_pd, _mm512_set1_pd, _mm512_setr_epi64, _mm512_setzero_pd, _mm512_sub_pd,
-        _CMP_EQ_OQ, _CMP_GE_OQ, _CMP_GT_OQ,
+        _CMP_GE_OQ,
     };
     let bc = |v: f64| _mm512_set1_pd(v);
     let one = bc(1.0);
     let (o, w, h, hinv, n) = (f.origin, f.widths, f.h, f.hinv, f.n);
-    // `wrap01` follows minimage `floor_fast` on x86_64: trunc toward
-    // zero, `-0` becomes `+0`, then one less when that trunc is above
-    // the input. A result that rounds to one is zero. The previous
-    // round-toward-minus-infinity floor mapped an input of `-0` to a
-    // fraction of `+0`. Scalar `floor_fast` keeps that input as `-0`.
+    // `s - floor(s)`, which is `+0` for `-0` like [`fraction`]. A result
+    // that rounds to one is zero.
     let wrap01 = |s: __m512d| {
-        let zero = _mm512_setzero_pd();
-        let trunc = _mm512_roundscale_pd::<0x0b>(s);
-        let trunc =
-            _mm512_mask_blend_pd(_mm512_cmp_pd_mask::<_CMP_EQ_OQ>(trunc, zero), trunc, zero);
-        let floor = _mm512_mask_blend_pd(
-            _mm512_cmp_pd_mask::<_CMP_GT_OQ>(trunc, s),
-            trunc,
-            _mm512_sub_pd(trunc, one),
-        );
-        let t = _mm512_sub_pd(s, floor);
-        _mm512_mask_blend_pd(_mm512_cmp_pd_mask::<_CMP_GE_OQ>(t, one), t, zero)
+        let t = _mm512_sub_pd(s, _mm512_roundscale_pd::<0x09>(s));
+        let one_up = _mm512_cmp_pd_mask::<_CMP_GE_OQ>(t, one);
+        _mm512_mask_blend_pd(one_up, t, _mm512_setzero_pd())
     };
     let a = _mm512_loadu_pd(base);
     let b = _mm512_loadu_pd(base.add(8));
@@ -869,7 +847,7 @@ pub(crate) fn fold_chunk(
         hist[c] += 1
     });
     for i in start..n {
-        let s = simbox.fractional(xyz[i]);
+        let s = fraction(simbox, xyz[i]);
         let b = [
             bin_coord(s[0], nx),
             bin_coord(s[1], ny),
@@ -977,28 +955,20 @@ fn fold_mesh_avx512(
 unsafe fn fold4(f: &Fold8, base: *const f64) -> ([[f64; 4]; 3], [[f64; 4]; 3], [[i32; 4]; 3]) {
     use std::arch::x86_64::{
         __m256d, _mm256_add_pd, _mm256_blend_pd, _mm256_blendv_pd, _mm256_cmp_pd,
-        _mm256_cvttpd_epi32, _mm256_div_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_permute4x64_pd,
-        _mm256_round_pd, _mm256_set1_pd, _mm256_setzero_pd, _mm256_storeu_pd, _mm256_sub_pd,
+        _mm256_cvttpd_epi32, _mm256_div_pd, _mm256_floor_pd, _mm256_loadu_pd, _mm256_mul_pd,
+        _mm256_permute4x64_pd, _mm256_set1_pd, _mm256_setzero_pd, _mm256_storeu_pd, _mm256_sub_pd,
         _mm_max_epi32, _mm_min_epi32, _mm_set1_epi32, _mm_setzero_si128, _mm_storeu_si128,
-        _CMP_EQ_OQ, _CMP_GE_OQ, _CMP_GT_OQ,
+        _CMP_GE_OQ,
     };
     let bc = |v: f64| _mm256_set1_pd(v);
     let one = bc(1.0);
     let (o, w, h, hinv, n) = (f.origin, f.widths, f.h, f.hinv, f.n);
-    // `wrap01` follows minimage `floor_fast` on x86_64: trunc toward
-    // zero, `-0` becomes `+0`, then one less when that trunc is above
-    // the input. A result that rounds to one is zero.
+    // `s - floor(s)`, which is `+0` for `-0` like [`fraction`]. A result
+    // that rounds to one is zero.
     let wrap01 = |s: __m256d| {
-        let zero = _mm256_setzero_pd();
-        let trunc = _mm256_round_pd::<0x0b>(s);
-        let trunc = _mm256_blendv_pd(trunc, zero, _mm256_cmp_pd::<_CMP_EQ_OQ>(trunc, zero));
-        let floor = _mm256_blendv_pd(
-            trunc,
-            _mm256_sub_pd(trunc, one),
-            _mm256_cmp_pd::<_CMP_GT_OQ>(trunc, s),
-        );
-        let t = _mm256_sub_pd(s, floor);
-        _mm256_blendv_pd(t, zero, _mm256_cmp_pd::<_CMP_GE_OQ>(t, one))
+        let t = _mm256_sub_pd(s, _mm256_floor_pd(s));
+        let one_up = _mm256_cmp_pd::<_CMP_GE_OQ>(t, one);
+        _mm256_blendv_pd(t, _mm256_setzero_pd(), one_up)
     };
     let a = _mm256_loadu_pd(base);
     let b = _mm256_loadu_pd(base.add(4));
@@ -1125,9 +1095,9 @@ fn fold_mesh_avx2(
 #[inline]
 unsafe fn fold2(f: &Fold8, base: *const f64) -> ([[f64; 2]; 3], [[f64; 2]; 3], [[i32; 2]; 3]) {
     use std::arch::aarch64::{
-        float64x2_t, vaddq_f64, vbslq_f64, vceqq_f64, vcgeq_f64, vcgtq_f64, vcombine_f64,
-        vcvtq_s64_f64, vdivq_f64, vdupq_n_f64, vget_high_f64, vget_low_f64, vgetq_lane_s64,
-        vld1q_f64, vmulq_f64, vrndq_f64, vst1q_f64, vsubq_f64,
+        float64x2_t, vaddq_f64, vbslq_f64, vcgeq_f64, vcombine_f64, vcvtq_s64_f64, vdivq_f64,
+        vdupq_n_f64, vget_high_f64, vget_low_f64, vgetq_lane_s64, vld1q_f64, vmulq_f64, vrndmq_f64,
+        vst1q_f64, vsubq_f64,
     };
     let a = vld1q_f64(base);
     let b = vld1q_f64(base.add(2));
@@ -1137,18 +1107,12 @@ unsafe fn fold2(f: &Fold8, base: *const f64) -> ([[f64; 2]; 3], [[f64; 2]; 3], [
     let z = vcombine_f64(vget_low_f64(b), vget_high_f64(c));
     let bc = |v: f64| vdupq_n_f64(v);
     let one = bc(1.0);
-    let zero = vdupq_n_f64(0.0);
     let (o, w, h, hinv, nbin) = (f.origin, f.widths, f.h, f.hinv, f.n);
-    // `wrap01` follows minimage `floor_fast`, which truncates on every
-    // architecture: trunc toward zero (`vrndq`), `-0` becomes `+0`, then
-    // one less when that trunc is above the input. An input of `-0`
-    // keeps a fraction of `-0`. A result that rounds to one is zero.
+    // `s - floor(s)`, which is `+0` for `-0` like [`fraction`]. A result
+    // that rounds to one is zero.
     let wrap01 = |s: float64x2_t| {
-        let trunc = vrndq_f64(s);
-        let trunc = vbslq_f64(vceqq_f64(trunc, zero), zero, trunc);
-        let floor = vbslq_f64(vcgtq_f64(trunc, s), vsubq_f64(trunc, one), trunc);
-        let t = vsubq_f64(s, floor);
-        vbslq_f64(vcgeq_f64(t, one), zero, t)
+        let t = vsubq_f64(s, vrndmq_f64(s));
+        vbslq_f64(vcgeq_f64(t, one), vdupq_n_f64(0.0), t)
     };
     let d = [
         vsubq_f64(x, bc(o[0])),
@@ -1266,11 +1230,19 @@ pub(crate) fn grid_dims(simbox: &Cell, edge: f64) -> Result<[i32; 3], Error> {
     Ok(n)
 }
 
+/// [`Cell::fractional`] with `+0` for every fraction of zero. The sign that
+/// method leaves on the fraction of a coordinate `-0` depends on the
+/// architecture.
+#[inline(always)]
+fn fraction(simbox: &Cell, r: [f64; 3]) -> [f64; 3] {
+    simbox.fractional(r).map(|s| s + 0.0)
+}
+
 /// Folded Cartesian position and bin of `r`, the values [`Mesh::build`]
 /// stores, so a cutoff row sees the same coordinates.
 #[inline]
 pub(crate) fn fold_point(simbox: &Cell, r: [f64; 3], n: [i32; 3]) -> ([f64; 3], [i32; 3]) {
-    let s = simbox.fractional(r);
+    let s = fraction(simbox, r);
     let b = [
         bin_coord(s[0], n[0]),
         bin_coord(s[1], n[1]),
@@ -1557,14 +1529,14 @@ mod tests {
         }
     }
 
-    /// `s = -0`, a tiny negative, one ulp below 1, `2^52`, and NaN.
-    /// Each wide path must match scalar `floor_fast`.
+    /// `s = -0`, a tiny negative, one ulp below 1, `2^52`, and NaN. The
+    /// fraction of `-0` is `+0`, and each wide path matches the scalar fold.
     #[test]
     fn fold_edges_match_scalar_on_every_path() {
         let cell = crate::Cell::ortho(1.0, 1.0, 1.0).unwrap();
         let neg0 = -0.0f64;
-        let frac = cell.fractional([neg0, 0.0, 0.0]);
-        assert_eq!(frac[0].to_bits(), neg0.to_bits());
+        let frac = fraction(&cell, [neg0, 0.0, 0.0]);
+        assert_eq!(frac[0].to_bits(), 0.0f64.to_bits());
         let tiny = -1.0e-20;
         let below1 = f64::from_bits(1.0f64.to_bits() - 1);
         let big = 4_503_599_627_370_496.0;

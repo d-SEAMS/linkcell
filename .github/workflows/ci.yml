@@ -142,8 +142,9 @@ jobs:
             flags: ""
           - name: parallel
             flags: --no-default-features --features parallel
+          # `cpp` is `capi` with the error class of linkcell.hpp.
           - name: serial
-            flags: --no-default-features --features capi
+            flags: --no-default-features --features cpp
     name: cargo (${{ matrix.os }}, ${{ matrix.crate.name }})
     runs-on: ${{ matrix.os }}
     steps:
@@ -228,7 +229,8 @@ jobs:
 
   # Targets without a wide kernel: the scalar path is the only one there.
   # `cargo check` needs no linker for the target. On glibc Linux build.rs
-  # compiles the k-nearest region, so those two need the target's own GCC.
+  # compiles the k-nearest region, so those three need the target's own GCC.
+  # s390x is the big-endian one.
   scalar-targets:
     name: cargo check (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -240,6 +242,8 @@ jobs:
             gcc: gcc-riscv64-linux-gnu
           - target: powerpc64le-unknown-linux-gnu
             gcc: gcc-powerpc64le-linux-gnu
+          - target: s390x-unknown-linux-gnu
+            gcc: gcc-s390x-linux-gnu
           - target: wasm32-unknown-emscripten
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -279,7 +283,7 @@ jobs:
           - name: bare
             flags: --no-default-features
           - name: tune-timing-minimage-capi
-            flags: --features tune,timing,minimage-capi
+            flags: --features tune,timing,minimage-capi,cpp
           - name: scotch
             flags: --features scotch,ptscotch
     steps:

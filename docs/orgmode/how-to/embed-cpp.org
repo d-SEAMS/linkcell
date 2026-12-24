@@ -26,6 +26,21 @@ target_link_libraries(app PRIVATE linkcell::cpp)
 
 =linkcell::cpp= links the C ABI and the shared library =linkcell_eh=, and requires C++17. =linkcell::linkcell= has no C++ language requirement and remains usable by C-only projects. =linkcell_eh= owns =linkcell::Error='s typeinfo. It stays shared when linkcell is a Meson subproject or when =default_library= is static, so a hidden-visibility DSO and its caller catch the exception by type. Meson =eh_shared=false= and CMake =LINKCELL_EH_STATIC=ON= link that object into each final image instead. That copy is unique only inside one final link; two DSOs that each link the static archive each get a typeinfo, and libc++ then misses the handler. =tests/cmake-consumer/= exercises both patterns against an installed prefix, including a catch of =linkcell::Error= thrown from a second shared library.
 
+* Static archive from Cargo
+The key function of =linkcell::Error= is in =src/error.cpp=. A build by Cargo has no C++ object unless the feature =cpp= asks for that file:
+
+#+begin_src bash
+cargo rustc --release --lib --crate-type staticlib --features cpp -- --print native-static-libs
+#+end_src
+
+=rustc= prints the system libraries that =target/release/liblinkcell.a= needs as =native-static-libs=. Put them after the archive, and define =LINKCELL_EH_STATIC= for every source that includes =linkcell.hpp=:
+
+#+begin_src bash
+c++ -std=c++17 -DLINKCELL_EH_STATIC -Iinclude app.cpp target/release/liblinkcell.a $LIBRARIES -o app
+#+end_src
+
+With the default feature =parallel= the list has the OpenMP runtime of the C compiler, =-lgomp= or =-lomp=. =LINKCELL_OPENMP=0= in the environment of the build leaves that library out and keeps the thread pool. A crate with C++ sources of its own enables =cpp= on its linkcell dependency and compiles those sources with =LINKCELL_EH_STATIC=.
+
 * Call
 #+begin_src cpp
 #include "linkcell.hpp"

@@ -27,6 +27,9 @@ capi = []
 # link minimage separately without duplicate symbols (for example
 # mimalloc).
 minimage-capi = ["minimage/capi"]
+# `linkcell::Error` of include/linkcell.hpp, for a C++ program that links
+# the static archive. Off by default: a build then needs no C++ compiler.
+cpp = ["capi"]
 parallel = ["dep:rayon"]
 # Autotuner hooks (`lc_tune_set`, `lc_tune_pairs`) for scripts/tune-pairs.py.
 tune = ["capi"]
@@ -43,8 +46,9 @@ scotch = []
 ptscotch = []
 
 [dependencies]
-# 0.3 stores a diagonal cell with positive edges.
-minimage = { version = "0.3", default-features = false }
+# 0.3 stores a diagonal cell with positive edges; 0.3.6 filters under
+# every cell shift, through `minimage_filter_shifted` with `minimage-capi`.
+minimage = { version = "0.3.6", default-features = false }
 capnp = { version = "0.21", optional = true }
 rayon = { version = "1.10", optional = true }
 
@@ -61,6 +65,11 @@ rand = "0.9.2"
 [[test]]
 name = "abi"
 required-features = ["capi"]
+
+# Runs on the main thread.
+[[test]]
+name = "allocator"
+harness = false
 
 [[test]]
 name = "one_thread"

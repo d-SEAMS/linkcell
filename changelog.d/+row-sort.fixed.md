@@ -1,0 +1,1 @@
+`pairs_within_csr` and `lc_pairs_within_csr` sort a row of `m` entries in `m log m` steps, and in one pass when it holds more entries than there are points. Such a row meets one partner through many images, as a cutoff of many widths gives. It took a quarter of `m^2` steps.

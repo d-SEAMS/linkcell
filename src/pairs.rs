@@ -14,6 +14,7 @@
 use crate::bins::{self, axis_gap};
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::simd::Path;
+use crate::spare::Spare;
 use crate::Error;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -118,72 +119,8 @@ pub fn pairs_within(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<Vec<Pair>, Error> {
-    let n_act = prepare_pairs(xyz, simbox, cutoff, mask, cell_hint)?;
-    if n_act == 0 {
-        return Ok(Vec::new());
-    }
-    let est = hit_estimate(xyz.len(), simbox, cutoff);
-    let rows_guess = row_guess(est, half);
-    // Image and bin caps have already run. A guess that does not fit,
-    // or that the allocator refuses, is TooManyImages and does not search.
-    if !reservation_fits::<Pair>(rows_guess) {
-        return Err(Error::TooManyImages);
-    }
-    if walk_threads(est) == 1 {
-        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
-        #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
-        if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
-            return plan.fused_rows(&words);
-        }
-        return plan.search().into_pairs();
-    }
-    // The buffer is reserved here, on the caller's thread, from the
-    // ideal-gas estimate; search and write then run in one pool entry.
-    let mut out: Vec<Pair> = Vec::new();
-    try_hold(&mut out, rows_guess)?;
-    advise_huge(&mut out);
-    let base = RowPtr(out.as_mut_ptr() as *mut std::mem::MaybeUninit<Pair>);
-    let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
-        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
-        // A full list on AVX-512 with each thread's rows past L2: each
-        // thread counts its bins' rows, then writes them from the tile
-        // kernel at their offset, so no hit is buffered. A short estimate
-        // falls back to buffered hits.
-        #[cfg(all(target_arch = "x86_64", linkcell_avx512, feature = "parallel"))]
-        if let Some(words) = plan.fused_split().filter(|_| knobs::fused()) {
-            let ranges = cell_ranges(&plan.grid.offsets, plan.threads);
-            // The count costs a second search; it pays once each thread's
-            // rows outgrow L2 and their stores can run behind the tile.
-            let per = rows_guess / ranges.len().max(1);
-            if ranges.len() > 1
-                && ranges.len() <= crate::pool_width()
-                && ahead(per, std::mem::size_of::<Pair>())
-            {
-                let off = plan.fused_offsets(&words, &ranges);
-                let rows = off[ranges.len()];
-                if rows <= rows_guess {
-                    // Safety: `out` holds `rows_guess >= rows` rows.
-                    unsafe { plan.fused_fill(&words, base, &ranges, &off) };
-                    return Ok((rows, None));
-                }
-            }
-        }
-        let found = plan.search();
-        let rows = found.rows();
-        if rows > rows_guess {
-            return Ok((rows, Some(found)));
-        }
-        // Safety: `out` holds `rows_guess >= rows` rows.
-        unsafe { found.write_pairs(base.ptr()) };
-        Ok((rows, None))
-    })?;
-    if let Some(found) = rest {
-        try_hold(&mut out, rows)?;
-        // Safety: `out` now holds `rows` rows.
-        unsafe { found.write_pairs(out.as_mut_ptr()) };
-    }
-    // Safety: every row below `rows` is written.
-    unsafe { out.set_len(rows) };
+    let mut out = Vec::new();
+    pairs_within_into(xyz, simbox, cutoff, mask, cell_hint, half, &mut out)?;
     Ok(out)
 }
 
@@ -211,9 +148,10 @@ pub fn pairs_within_count(
 
 /// Write [`pairs_within`] into `out`, keeping its allocation.
 ///
-/// A rank that calls this twice reuses the pages from the first call.
-/// A fresh `Vec` on every call is unmapped and faulted again, which on
-/// a half-frame list costs more than walking the pairs.
+/// The rows go into the memory `out` has when it is large enough, so a
+/// rank that calls this again reuses the pages of the first call. A new
+/// `Vec` above 32 MiB is mapped and returned to the system on every call,
+/// which adds about half the time of the search.
 pub fn pairs_within_into(
     xyz: &[[f64; 3]],
     simbox: &Cell,
@@ -228,16 +166,65 @@ pub fn pairs_within_into(
         out.clear();
         return Ok(());
     }
-    let rows_guess = row_guess(hit_estimate(xyz.len(), simbox, cutoff), half);
+    let est = hit_estimate(n_act, simbox, cutoff);
+    let rows_guess = rows_to_hold(n_act, xyz.len(), simbox, cutoff, half);
+    // Image and bin caps have already run. A guess that does not fit is
+    // TooManyImages and does not search.
     if !reservation_fits::<Pair>(rows_guess) {
         return Err(Error::TooManyImages);
     }
-    let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
-    #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
-    if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
-        return plan.fused_into_vec(&words, out);
+    if walk_threads(est) == 1 {
+        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
+        #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
+        if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
+            return plan.fused_pairs(&words, out);
+        }
+        return plan.search().fill_pairs(out);
     }
-    *out = plan.search().into_pairs()?;
+    // The buffer is reserved here, on the caller's thread, from the
+    // ideal-gas estimate; search and write then run in one pool entry.
+    room_for(out, pairs_to_hold(rows_guess))?;
+    let room = out.capacity();
+    let base = RowPtr(out.as_mut_ptr() as *mut std::mem::MaybeUninit<Pair>);
+    let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
+        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
+        // A full list on AVX-512 with each thread's rows past L2: each
+        // thread counts its bins' rows, then writes them from the tile
+        // kernel at their offset, so no hit is buffered. A short estimate
+        // falls back to buffered hits.
+        #[cfg(all(target_arch = "x86_64", linkcell_avx512, feature = "parallel"))]
+        if let Some(words) = plan.fused_split().filter(|_| knobs::fused()) {
+            let ranges = cell_ranges(&plan.grid.offsets, plan.threads);
+            // The count costs a second search; it pays once each thread's
+            // rows outgrow L2 and their stores can run behind the tile.
+            let per = rows_guess / ranges.len().max(1);
+            if ranges.len() > 1
+                && ranges.len() <= crate::pool_width()
+                && ahead(per, std::mem::size_of::<Pair>())
+            {
+                let off = plan.fused_offsets(&words, &ranges);
+                let rows = off[ranges.len()];
+                if rows <= room {
+                    // Safety: `out` has room for `room >= rows` rows.
+                    unsafe { plan.fused_fill(&words, base, &ranges, &off) };
+                    return Ok((rows, None));
+                }
+            }
+        }
+        let found = plan.search();
+        let rows = found.rows();
+        if rows > room {
+            return Ok((rows, Some(found)));
+        }
+        // Safety: `out` has room for `room >= rows` rows.
+        unsafe { found.write_pairs(base.ptr()) };
+        Ok((rows, None))
+    })?;
+    if let Some(found) = rest {
+        return found.fill_pairs(out);
+    }
+    // Safety: every row below `rows` is written.
+    unsafe { out.set_len(rows) };
     Ok(())
 }
 
@@ -287,6 +274,68 @@ fn row_guess(hits: usize, half: bool) -> usize {
     rows.saturating_add(rows / 4).saturating_add(64)
 }
 
+/// Rows to reserve for a list of `n_act` active points out of `n`. The
+/// points a rank keeps lie together, so each meets the density of all `n`.
+fn rows_to_hold(n_act: usize, n: usize, simbox: &Cell, cutoff: f64, half: bool) -> usize {
+    let share = n_act as f64 / n as f64;
+    row_guess(
+        (hit_estimate(n, simbox, cutoff) as f64 * share) as usize,
+        half,
+    )
+}
+
+/// The largest block glibc takes from its heap. A larger one is a mapping
+/// that ends when it is freed, so that the next list starts on new pages.
+/// The limit is 32 MiB on 64-bit systems (`M_MMAP_THRESHOLD` in `mallopt(3)`)
+/// and holds for the block and its header in whole pages; glibc 2.39 takes
+/// only what stays below it. A page of 64 KiB, the largest of these systems,
+/// and 32 bytes for the header satisfy every version and page size. Other
+/// allocators have rules of their own.
+const HEAP_BLOCK: Option<usize> = if cfg!(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+)) {
+    Some((32 << 20) - (64 << 10) - 32)
+} else {
+    None
+};
+
+/// Rows to reserve in a `Pair` buffer for a guess of `rows`, a quarter more
+/// than the estimate. Where the estimate and a twentieth fit
+/// [`HEAP_BLOCK`], the buffer is no longer than that. A list that turns out
+/// longer moves to a larger one.
+fn pairs_to_hold(rows: usize) -> usize {
+    let estimate = rows / 5 * 4;
+    HEAP_BLOCK
+        .map(|block| block / std::mem::size_of::<Pair>())
+        .filter(|&most| estimate + estimate / 20 <= most)
+        .map_or(rows, |most| rows.min(most))
+}
+
+/// Rows to reserve in a new shift column for a list of `rows`.
+///
+/// glibc returns the free end of its heap to the system when it is longer
+/// than twice the largest block freed so far, and keeps 128 KiB of it
+/// (`M_TRIM_THRESHOLD` and `M_TOP_PAD` in `mallopt(3)`). A row takes 28 bytes
+/// in the four columns and 12 in the longest, so every freed list went back
+/// and the next one started on new pages. With a shift column as long as the
+/// other three together, those 128 KiB, and 64 KiB for small blocks behind
+/// the list, it stays. Nothing is written past `rows`, so the length costs
+/// addresses and no memory.
+fn shifts_to_hold(rows: usize) -> usize {
+    const TOP_PAD: usize = 128 << 10;
+    const SHIFT: usize = std::mem::size_of::<[i32; 3]>();
+    let list = rows.saturating_mul(COLUMN_BYTES);
+    let bytes = (list - rows.saturating_mul(SHIFT)).saturating_add(TOP_PAD + (64 << 10));
+    let fits = HEAP_BLOCK.is_some_and(|block| bytes <= block);
+    if fits && list > TOP_PAD {
+        bytes / SHIFT
+    } else {
+        rows
+    }
+}
+
 /// `true` when `count` elements of `T` fit in `isize::MAX` bytes.
 fn reservation_fits<T>(count: usize) -> bool {
     count
@@ -313,6 +362,17 @@ fn try_hold<T>(buf: &mut Vec<T>, additional: usize) -> Result<(), Error> {
     }
     buf.try_reserve(additional)
         .map_err(|_| Error::TooManyImages)
+}
+
+/// Clear `buf` and make room for `rows` rows. An allocation that has the
+/// room stays as it is.
+fn room_for<T>(buf: &mut Vec<T>, rows: usize) -> Result<(), Error> {
+    buf.clear();
+    if buf.capacity() < rows {
+        try_hold(buf, rows)?;
+        advise_huge(buf);
+    }
+    Ok(())
 }
 
 /// The same rows as [`pairs_within`], as four columns.
@@ -358,15 +418,7 @@ pub fn pairs_within_columns(
     }
     // Columns are reserved on the caller's thread; search and write run
     // in one pool entry.
-    out.i.clear();
-    out.j.clear();
-    out.shift.clear();
-    out.dist2.clear();
-    try_hold(&mut out.i, rows_guess)?;
-    try_hold(&mut out.j, rows_guess)?;
-    try_hold(&mut out.shift, rows_guess)?;
-    try_hold(&mut out.dist2, rows_guess)?;
-    out.advise_huge();
+    out.room_for(rows_guess)?;
     let ptrs = ColumnPtrs {
         i: RowPtr(out.i.as_mut_ptr() as *mut std::mem::MaybeUninit<i32>),
         j: RowPtr(out.j.as_mut_ptr() as *mut std::mem::MaybeUninit<i32>),
@@ -427,9 +479,9 @@ pub fn pairs_within_columns(
 /// A caller outside the pool would otherwise run the serial steps while
 /// every worker spins, one thread more than the pool has cores. Inside
 /// the pool the caller sleeps on the join instead. Output buffers are
-/// still allocated on the caller's thread: glibc gives a large block on
-/// a worker its own heap and unmaps it when the block is freed, so the
-/// next call would fault every page again.
+/// still allocated on the caller's thread: glibc keeps a heap per thread,
+/// and a freed block goes back to the one it came from, where the next
+/// call of the same thread finds it.
 ///
 /// An in-place scope waits on its own latch. A host thread can therefore
 /// call from a destructor after its Rayon thread-local latch is gone.
@@ -564,12 +616,18 @@ impl PairColumns {
         Ok(())
     }
 
-    /// [`advise_huge`] for every column.
-    fn advise_huge(&mut self) {
-        advise_huge(&mut self.i);
-        advise_huge(&mut self.j);
-        advise_huge(&mut self.shift);
-        advise_huge(&mut self.dist2);
+    /// [`room_for`] for every column. A new shift column is longer than the
+    /// others, by [`shifts_to_hold`].
+    fn room_for(&mut self, rows: usize) -> Result<(), Error> {
+        room_for(&mut self.i, rows)?;
+        room_for(&mut self.j, rows)?;
+        let shifts = if self.shift.capacity() < rows {
+            shifts_to_hold(rows)
+        } else {
+            rows
+        };
+        room_for(&mut self.shift, shifts)?;
+        room_for(&mut self.dist2, rows)
     }
 }
 
@@ -925,7 +983,6 @@ fn bin_atoms(
     if n_act == 0 {
         return Ok(None);
     }
-    retain_pair_pages();
 
     let (repeats, dims, max_reach) = stencil_limits(simbox, cutoff, cell_hint, n_act)?;
     let w = simbox.widths();
@@ -975,32 +1032,6 @@ fn walk_threads(hits: usize) -> usize {
     }
     let _ = hits;
     1
-}
-
-/// glibc drops a large free buffer (`MADV_DONTNEED`) and the next cutoff
-/// list faults every page. Keep those pages on the heap. The knobs are
-/// `M_TRIM_THRESHOLD` and `M_MMAP_THRESHOLD`. musl has no `mallopt`.
-fn retain_pair_pages() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        use std::sync::Once;
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            // Safety: mallopt is process-wide and these two knobs are integers.
-            unsafe {
-                extern "C" {
-                    fn mallopt(param: i32, value: i32) -> i32;
-                }
-                // M_TRIM_THRESHOLD: keep a freed pair buffer on the heap.
-                // M_MMAP_MAX: a large row buffer otherwise comes from mmap
-                // and disappears on free, so the next call faults every
-                // page. Zero mmap slots keeps the buffer in the arena,
-                // including a rank thread that allocates its own.
-                let _ = mallopt(-1, -1);
-                let _ = mallopt(-4, 0);
-            }
-        });
-    }
 }
 
 struct Partner {
@@ -1064,11 +1095,15 @@ fn partners_for(
     Ok(built)
 }
 
-fn bin_gap(src: i32, dst: i32, width: f64) -> f64 {
-    let lo_s = f64::from(src) * width;
-    let hi_s = f64::from(src + 1) * width;
-    let lo_d = f64::from(dst) * width;
-    let hi_d = f64::from(dst + 1) * width;
+/// Gap between bins `src` and `dst` of an axis. It does not shrink as
+/// `dst` moves away from one `src`: products and differences round
+/// monotonically. Where both move, a bin farther apart adds a whole bin
+/// width, far more than the rounding of the two products.
+fn bin_gap(src: i64, dst: i64, width: f64) -> f64 {
+    let lo_s = src as f64 * width;
+    let hi_s = (src + 1) as f64 * width;
+    let lo_d = dst as f64 * width;
+    let hi_d = (dst + 1) as f64 * width;
     if hi_s <= lo_d {
         lo_d - hi_s
     } else if hi_d <= lo_s {
@@ -1079,11 +1114,13 @@ fn bin_gap(src: i32, dst: i32, width: f64) -> f64 {
 }
 
 fn bins_too_far(ortho: bool, src: [i32; 3], dst: [i32; 3], width: [f64; 3], cut2: f64) -> bool {
-    let gap = [
-        bin_gap(src[0], dst[0], width[0]),
-        bin_gap(src[1], dst[1], width[1]),
-        bin_gap(src[2], dst[2], width[2]),
-    ];
+    let gap = std::array::from_fn(|a| bin_gap(i64::from(src[a]), i64::from(dst[a]), width[a]));
+    gaps_too_far(ortho, gap, cut2)
+}
+
+/// No point of one bin is within the cutoff of a point of another that
+/// lies `gap` away along each axis.
+fn gaps_too_far(ortho: bool, gap: [f64; 3], cut2: f64) -> bool {
     let bound = if ortho {
         let d = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
         let d = bins::certify(d);
@@ -1377,25 +1414,12 @@ impl BoxPtrs {
     }
 }
 
-static GRID_POOL: std::sync::Mutex<Option<GridBufs>> = std::sync::Mutex::new(None);
-
-fn take_grid_bufs() -> GridBufs {
-    GRID_POOL
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.take())
-        .unwrap_or_default()
-}
+static GRID_POOL: Spare<GridBufs> = Spare::new();
 
 fn give_grid_bufs(bufs: GridBufs) {
     const MAX_KEEP: usize = 1 << 20;
-    if bufs.coords.x.capacity() > MAX_KEEP || bufs.offsets.capacity() > MAX_KEEP {
-        return;
-    }
-    if let Ok(mut slot) = GRID_POOL.lock() {
-        if slot.is_none() {
-            *slot = Some(bufs);
-        }
+    if bufs.coords.x.capacity() <= MAX_KEEP && bufs.offsets.capacity() <= MAX_KEEP {
+        GRID_POOL.give(bufs);
     }
 }
 
@@ -1775,7 +1799,7 @@ impl Grid {
             mut tally,
             mut order,
             mut boxes,
-        } = take_grid_bufs();
+        } = GRID_POOL.take();
         offsets.clear();
         offsets.reserve(ncell + 1);
         corners.clear();
@@ -2246,6 +2270,7 @@ const DEFAULT_SPLIT_PAIRS: usize = usize::MAX;
 
 /// Hits for the whole chunk. The distance loop appends here, then one
 /// pass writes the rows. Runs share a shift so the inner loop does not.
+#[derive(Default)]
 struct Scratch {
     atom: Vec<u32>,
     js: Vec<u32>,
@@ -2255,14 +2280,18 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new() -> Self {
-        Self {
-            atom: Vec::new(),
-            js: Vec::new(),
-            d2: Vec::new(),
-            run_shift: Vec::new(),
-            run_end: Vec::new(),
+    /// No hits, and room for `hits`. Columns that are too short are dropped
+    /// first, so growing them copies nothing.
+    fn clear_for(&mut self, hits: usize) {
+        if self.js.capacity() < hits {
+            *self = Self::default();
         }
+        self.atom.clear();
+        self.js.clear();
+        self.d2.clear();
+        self.run_shift.clear();
+        self.run_end.clear();
+        self.reserve_more(hits);
     }
 
     fn reserve_more(&mut self, extra: usize) {
@@ -2299,11 +2328,51 @@ impl Scratch {
     }
 }
 
+static HIT_POOL: Spare<Vec<Scratch>> = Spare::new();
+
+/// The hit buffers of one search, one for each cell range. They go back to
+/// [`HIT_POOL`] when the search is done with them.
+struct Hits {
+    bufs: Vec<Scratch>,
+    /// Buffers this search fills. Any behind them wait for one on more
+    /// threads.
+    used: usize,
+}
+
+impl Hits {
+    fn take(used: usize) -> Self {
+        let mut bufs = HIT_POOL.take();
+        if bufs.len() < used {
+            bufs.resize_with(used, Scratch::default);
+        }
+        Self { bufs, used }
+    }
+}
+
+impl std::ops::Deref for Hits {
+    type Target = [Scratch];
+
+    fn deref(&self) -> &[Scratch] {
+        &self.bufs[..self.used]
+    }
+}
+
+impl Drop for Hits {
+    fn drop(&mut self) {
+        // 64 MB, at 16 bytes a hit.
+        const MAX_KEEP: usize = 1 << 22;
+        let room: usize = self.bufs.iter().map(|b| b.js.capacity()).sum();
+        if room <= MAX_KEEP {
+            HIT_POOL.give(std::mem::take(&mut self.bufs));
+        }
+    }
+}
+
 /// Every hit of one search, by cell range. Nothing is a row yet: each
 /// caller expands these once into its own layout.
 pub(crate) struct Found {
     images: ImageOffsets,
-    chunks: Vec<Scratch>,
+    chunks: Hits,
     half: bool,
     /// [`Path`] of the search. The AVX-512 writers use the same path.
     #[cfg_attr(not(all(target_arch = "x86_64", linkcell_avx512)), allow(dead_code))]
@@ -2327,22 +2396,22 @@ impl Found {
     fn offsets(&self) -> Vec<usize> {
         let mut off = Vec::with_capacity(self.chunks.len() + 1);
         off.push(0usize);
-        for chunk in &self.chunks {
+        for chunk in self.chunks.iter() {
             off.push(off.last().copied().unwrap_or(0) + self.rows_of(chunk));
         }
         off
     }
 
-    fn into_pairs(self) -> Result<Vec<Pair>, Error> {
+    /// Clear `out`, then write every row into it.
+    fn fill_pairs(&self, out: &mut Vec<Pair>) -> Result<(), Error> {
         let total = self.rows();
-        let mut found: Vec<Pair> = Vec::new();
-        try_hold(&mut found, total)?;
-        // Safety: `total` slots are allocated.
+        room_for(out, total)?;
+        // Safety: `out` has room for `total` rows, and every one is written.
         unsafe {
-            self.write_pairs(found.as_mut_ptr());
-            found.set_len(total);
+            self.write_pairs(out.as_mut_ptr());
+            out.set_len(total);
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Every row, written at `out`.
@@ -2420,14 +2489,7 @@ impl Found {
     /// Clear `out`, then write every row into its four columns.
     pub(crate) fn fill_columns(&self, out: &mut PairColumns) -> Result<(), Error> {
         let total = self.rows();
-        out.i.clear();
-        out.j.clear();
-        out.shift.clear();
-        out.dist2.clear();
-        try_hold(&mut out.i, total)?;
-        try_hold(&mut out.j, total)?;
-        try_hold(&mut out.shift, total)?;
-        try_hold(&mut out.dist2, total)?;
+        out.room_for(total)?;
         // Safety: each column has room for `total` rows.
         unsafe {
             self.write_columns(
@@ -4260,33 +4322,13 @@ impl Plan {
         }
     }
 
-    /// [`Plan::fused`]: every row appended from the tile kernel.
-    fn fused_rows(&self, words: &RowWords) -> Result<Vec<Pair>, Error> {
+    /// [`Plan::fused`]: clear `out`, then write every row into it from the
+    /// tile kernel.
+    fn fused_pairs(&self, words: &RowWords, out: &mut Vec<Pair>) -> Result<(), Error> {
         let _timer = crate::pop::JobTimer::new();
         let guess = self.fused_guess();
-        let mut out: Vec<Pair> = Vec::new();
-        try_hold(&mut out, guess)?;
-        advise_huge(&mut out);
+        room_for(out, pairs_to_hold(guess))?;
         let ahead = ahead(guess, std::mem::size_of::<Pair>());
-        let n = self.fused_sink::<false, _>(words, &mut out, ahead);
-        // Safety: every row below `n` is written.
-        unsafe { out.set_len(n) };
-        Ok(out)
-    }
-
-    /// [`pairs_within_into`]: fill `out`, growing it only when it is short.
-    fn fused_into_vec(&self, words: &RowWords, out: &mut Vec<Pair>) -> Result<(), Error> {
-        let _timer = crate::pop::JobTimer::new();
-        let guess = self.fused_guess();
-        if !reservation_fits::<Pair>(guess) {
-            return Err(Error::TooManyImages);
-        }
-        out.clear();
-        if out.capacity() < guess {
-            try_hold(out, guess - out.len())?;
-        }
-        advise_huge(out);
-        let ahead = ahead(out.capacity(), std::mem::size_of::<Pair>());
         let n = self.fused_sink::<false, _>(words, out, ahead);
         // Safety: every row below `n` is written.
         unsafe { out.set_len(n) };
@@ -4610,15 +4652,7 @@ impl Plan {
         if !columns_fit(guess) {
             return self.search().fill_columns(out);
         }
-        out.i.clear();
-        out.j.clear();
-        out.shift.clear();
-        out.dist2.clear();
-        try_hold(&mut out.i, guess)?;
-        try_hold(&mut out.j, guess)?;
-        try_hold(&mut out.shift, guess)?;
-        try_hold(&mut out.dist2, guess)?;
-        out.advise_huge();
+        out.room_for(guess)?;
         let n = self.fused_sink::<true, _>(&words, out, ahead(guess, COLUMN_BYTES));
         // Safety: every row below `n` is written in every column.
         unsafe {
@@ -4822,42 +4856,55 @@ impl Walk<'_> {
         (span[0] * span[1] * span[2]).clamp(1.0 / ncell as f64, 1.0)
     }
 
-    fn fill_range(&self, start: usize, end: usize) -> Scratch {
+    /// Search the bins `start..end` into `hits`.
+    fn fill_range(&self, hits: &mut Scratch, start: usize, end: usize) {
         let _timer = crate::pop::JobTimer::new();
-        let mut scratch = Scratch::new();
+        // Every block changes the lengths of the columns. On this thread's
+        // stack they share no cache line with another thread's.
+        let mut scratch = std::mem::take(hits);
         let n_src = self.grid.offsets[end] - self.grid.offsets[start];
-        scratch.reserve_more(self.guess_hits(n_src));
+        scratch.clear_for(self.guess_hits(n_src));
         for cell in start..end {
             self.append_cell(&mut scratch, cell);
         }
-        scratch
+        *hits = scratch;
     }
 
     /// Hits by cell range: with several threads, thread `k` searches
     /// range `k`, so the writer on that thread reads its own cache.
-    fn collect(&self, threads: usize) -> Vec<Scratch> {
+    fn collect(&self, threads: usize) -> Hits {
         let ncell = self.grid.offsets.len() - 1;
         #[cfg(feature = "parallel")]
         if threads > 1 && ncell > 1 {
             let ranges = cell_ranges(&self.grid.offsets, threads * knobs::chunks());
-            if ranges.len() > 1 && ranges.len() <= crate::pool_width() {
-                let found: Vec<Option<Scratch>> = rayon::broadcast(|ctx| {
-                    ranges
-                        .get(ctx.index())
-                        .map(|&(start, end)| self.fill_range(start, end))
-                });
-                return found.into_iter().flatten().collect();
-            }
             if ranges.len() > 1 {
-                use rayon::prelude::*;
-                return ranges
-                    .par_iter()
-                    .map(|&(start, end)| self.fill_range(start, end))
-                    .collect();
+                let mut hits = Hits::take(ranges.len());
+                if ranges.len() <= crate::pool_width() {
+                    let bufs =
+                        RowPtr(hits.bufs.as_mut_ptr() as *mut std::mem::MaybeUninit<Scratch>);
+                    rayon::broadcast(|ctx| {
+                        let t = ctx.index();
+                        if let Some(&(start, end)) = ranges.get(t) {
+                            // Safety: every range has a buffer, and thread
+                            // `t` alone touches buffer `t`.
+                            let hits = unsafe { &mut *bufs.ptr().add(t) };
+                            self.fill_range(hits, start, end);
+                        }
+                    });
+                } else {
+                    use rayon::prelude::*;
+                    hits.bufs
+                        .par_iter_mut()
+                        .zip(&ranges)
+                        .for_each(|(hits, &(start, end))| self.fill_range(hits, start, end));
+                }
+                return hits;
             }
         }
         let _ = threads;
-        vec![self.fill_range(0, ncell)]
+        let mut hits = Hits::take(1);
+        self.fill_range(&mut hits.bufs[0], 0, ncell);
+        hits
     }
 }
 
@@ -5920,6 +5967,138 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_later_call_writes_into_the_same_memory() {
+        // Every kernel and writer, on one thread and on several: a call that
+        // finds room for its rows leaves the caller's allocations in place.
+        let mut state = 0x3c6e_f372_fe94_f82bu64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let sim = Cell::ortho(18.0, 17.0, 19.0).unwrap();
+        let xyz: Vec<[f64; 3]> = (0..2000)
+            .map(|_| sim.cartesian([unit(), unit(), unit()]))
+            .collect();
+        for path in crate::simd::paths_to_compare() {
+            for threads in [1, 4] {
+                for half in [false, true] {
+                    let what = format!("{path:?} threads={threads} half={half}");
+                    on_threads(threads, || {
+                        let _guard = crate::simd::force(path);
+                        let want = pairs_within(&xyz, &sim, 4.0, None, None, half).unwrap();
+                        let (mut rows, mut cols) = (Vec::new(), PairColumns::default());
+                        let mut first = None;
+                        for _ in 0..3 {
+                            pairs_within_into(&xyz, &sim, 4.0, None, None, half, &mut rows)
+                                .unwrap();
+                            pairs_within_columns(&xyz, &sim, 4.0, None, None, half, &mut cols)
+                                .unwrap();
+                            assert!(rows == want, "{what}: rows differ");
+                            assert_eq!(cols.len(), want.len(), "{what}");
+                            let held = (
+                                (rows.as_ptr(), rows.capacity()),
+                                (cols.i.as_ptr(), cols.i.capacity()),
+                                (cols.j.as_ptr(), cols.j.capacity()),
+                                (cols.shift.as_ptr(), cols.shift.capacity()),
+                                (cols.dist2.as_ptr(), cols.dist2.capacity()),
+                            );
+                            assert_eq!(*first.get_or_insert(held), held, "{what}");
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rank_reserves_rows_for_the_points_it_keeps() {
+        // A 16 x 16 x 16 lattice in a box of four bins a side, and a rank
+        // that keeps the eighth of it in the lower corner, two bins a side.
+        // Both buffers are below the heap's largest block, so each is as
+        // long as its guess.
+        let sim = Cell::ortho(18.0, 18.0, 18.0).unwrap();
+        let at = |k: usize| (k as f64 + 0.5) * 1.125;
+        let xyz: Vec<[f64; 3]> = (0..4096)
+            .map(|k| [at(k % 16), at(k / 16 % 16), at(k / 256)])
+            .collect();
+        let mask: Vec<bool> = xyz.iter().map(|p| p.iter().all(|&x| x < 9.0)).collect();
+        assert_eq!(mask.iter().filter(|&&on| on).count(), 512);
+        for threads in [1, 4] {
+            for half in [false, true] {
+                let what = format!("threads={threads} half={half}");
+                let rows = |mask: Option<&[bool]>| {
+                    on_threads(threads, || {
+                        pairs_within(&xyz, &sim, 3.5, mask, Some(4.5), half).unwrap()
+                    })
+                };
+                let (all, own) = (rows(None), rows(Some(&mask)));
+                let kept: Vec<Pair> = all
+                    .iter()
+                    .filter(|p| mask[p.i] && mask[p.j])
+                    .copied()
+                    .collect();
+                assert_eq!(row_keys(&own), row_keys(&kept), "{what}");
+                // An eighth, and the constant slack of a guess (64 rows).
+                assert!(
+                    own.capacity() <= all.capacity() / 8 + 64 + 1,
+                    "{what}: room for {} rows of {}",
+                    own.capacity(),
+                    all.capacity()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_list_fits_the_heap_when_its_estimate_does() {
+        // 4096 points expect 771 thousand rows, 29.4 MiB of `Pair`. With a
+        // quarter more the buffer would be above the heap's largest block.
+        let mut state = 0x71c9_5f0e_2d13_a6b7u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let sim = Cell::ortho(18.0, 18.0, 18.0).unwrap();
+        let xyz: Vec<[f64; 3]> = (0..4096)
+            .map(|_| sim.cartesian([unit(), unit(), unit()]))
+            .collect();
+        for path in crate::simd::paths_to_compare() {
+            for threads in [1, 4] {
+                let what = format!("{path:?} threads={threads}");
+                let (rows, cols) = on_threads(threads, || {
+                    let _guard = crate::simd::force(path);
+                    let rows = pairs_within(&xyz, &sim, 4.0, None, None, false).unwrap();
+                    let mut cols = PairColumns::default();
+                    pairs_within_columns(&xyz, &sim, 4.0, None, None, false, &mut cols).unwrap();
+                    (rows, cols)
+                });
+                assert_eq!(rows.len(), cols.len(), "{what}");
+                let Some(block) = HEAP_BLOCK else { continue };
+                let bytes = rows.capacity() * std::mem::size_of::<Pair>();
+                assert!(bytes <= block, "{what}: {bytes} bytes of rows");
+                // The free end of the heap stays up to twice the longest block.
+                let shifts = 12 * cols.shift.capacity();
+                let list = 4 * (cols.i.capacity() + cols.j.capacity())
+                    + shifts
+                    + 8 * cols.dist2.capacity();
+                assert!(shifts <= block, "{what}: {shifts} bytes of shifts");
+                assert!(2 * shifts > list, "{what}: {shifts} of {list} bytes");
+            }
+        }
+        // An estimate above the block keeps the whole guess, and so does a
+        // small one. A short list needs no longer column.
+        let large = (32 << 20) / 12;
+        for rows in [0, 1, 1000, 4000, large] {
+            assert_eq!(pairs_to_hold(rows), rows);
+            assert_eq!(shifts_to_hold(rows), rows);
         }
     }
 

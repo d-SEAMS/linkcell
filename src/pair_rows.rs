@@ -18,7 +18,7 @@
 use std::ops::{ControlFlow, Range};
 
 use super::gather::{
-    bin_class, bin_steps, stencil_steps, Kind, PointStencil, Reach, Shifts, Step, Walker,
+    bin_class, bin_steps, stencil_steps, AxisBin, Kind, PointStencil, Reach, Shifts, Step, Walker,
 };
 use super::{
     bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, ImageOffsets,
@@ -815,7 +815,7 @@ fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error> {
 #[derive(Default)]
 struct Scratch {
     bin: Option<usize>,
-    axes: [Vec<(i32, i32)>; 3],
+    axes: [Vec<AxisBin>; 3],
     squared: [Vec<f64>; 3],
     steps: Vec<Step>,
 }
@@ -840,8 +840,6 @@ struct PeriodicRows {
     projection_bound: f64,
 }
 
-/// The largest absolute row sum of the reciprocal unit normals' Gram
-/// matrix bounds the squared norm of the Cartesian projection.
 fn neg_shift(s: [i32; 3]) -> Result<[i32; 3], Error> {
     Ok([
         s[0].checked_neg().ok_or(Error::Overflow)?,
@@ -885,6 +883,8 @@ fn partner_run(
     Ok((first, lo, hi))
 }
 
+/// The largest absolute row sum of the reciprocal unit normals' Gram
+/// matrix bounds the squared norm of the Cartesian projection.
 fn projection_bound(cell: &Cell) -> f64 {
     let inverse = cell.hinv();
     let widths = cell.widths();
@@ -1022,10 +1022,68 @@ impl PeriodicRows {
                 cut2: self.binned.cut2,
                 shifts: &self.shifts,
                 cell: &self.cell,
+                offsets: Some(&grid.offsets),
             };
             bin_steps(&reach, c, b, &mut scratch.axes, &mut scratch.steps)?;
             scratch.bin = Some(c);
         }
+        Ok(&scratch.steps)
+    }
+
+    /// The runs of bin `c` at `b` that can hold a point within `cut2` of
+    /// `p`, built into `scratch`: the reach of that radius, less the bins
+    /// farther than it from `p` itself.
+    fn narrow_steps<'s>(
+        &'s self,
+        c: usize,
+        b: [i32; 3],
+        p: [f64; 3],
+        cut2: f64,
+        scratch: &'s mut Scratch,
+    ) -> Result<&'s [Step], Error> {
+        let grid = &self.binned.grid;
+        let widest = self.binned.reach.iter().copied().max().unwrap_or(0);
+        let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
+        let reach = Reach {
+            n: grid.n,
+            reach: std::array::from_fn(|a| reduced[a].min(self.binned.reach[a])),
+            ortho: self.cell.is_ortho(),
+            width: self.width,
+            cut2,
+            shifts: &self.shifts,
+            cell: &self.cell,
+            offsets: Some(&grid.offsets),
+        };
+        scratch.bin = None;
+        let folded = self.cell.fractional(p);
+        let centre: [f64; 3] = std::array::from_fn(|a| folded[a] * f64::from(grid.n[a]));
+        // A re-folded coordinate near a boundary can round into the
+        // neighbouring bin. Bound it by the known home bin instead.
+        let in_bin =
+            (0..3).all(|a| centre[a] >= f64::from(b[a]) && centre[a] <= f64::from(b[a] + 1));
+        let point = if in_bin && self.projection_bound.is_finite() {
+            // Account for the Cartesian fold and subtraction before
+            // projecting, including positions in cells far from zero.
+            let rounding = grid.max_abs * (32.0 * f64::EPSILON);
+            for a in 0..3 {
+                let squared = &mut scratch.squared[a];
+                squared.clear();
+                let lo = reach.reach[a].checked_neg().ok_or(Error::Overflow)?;
+                squared.extend((lo..=reach.reach[a]).map(|offset| {
+                    let delta = (f64::from(b[a]) + f64::from(offset) + 0.5 - centre[a]).abs();
+                    let gap = (delta - 0.5).max(0.0) * self.width[a];
+                    let lower = crate::bins::certify(gap - rounding);
+                    lower * lower
+                }));
+            }
+            Some(PointStencil {
+                squared: &scratch.squared,
+                limit: cut2 * self.projection_bound * (1.0 + 32.0 * f64::EPSILON),
+            })
+        } else {
+            None
+        };
+        stencil_steps(&reach, c, b, point, &mut scratch.axes, &mut scratch.steps)?;
         Ok(&scratch.steps)
     }
 
@@ -1056,45 +1114,7 @@ impl PeriodicRows {
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
         let steps = if narrow_cut2.is_some() {
-            let widest = self.binned.reach.iter().copied().max().unwrap_or(0);
-            let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
-            let reach = Reach {
-                n: grid.n,
-                reach: std::array::from_fn(|a| reduced[a].min(self.binned.reach[a])),
-                ortho: self.cell.is_ortho(),
-                width: self.width,
-                cut2,
-                shifts: &self.shifts,
-                cell: &self.cell,
-            };
-            scratch.bin = None;
-            let folded = self.cell.fractional(p);
-            let centre: [f64; 3] = std::array::from_fn(|a| folded[a] * f64::from(grid.n[a]));
-            let in_bin =
-                (0..3).all(|a| centre[a] >= f64::from(b[a]) && centre[a] <= f64::from(b[a] + 1));
-            let point = if in_bin && self.projection_bound.is_finite() {
-                let rounding = grid.max_abs * (32.0 * f64::EPSILON);
-                for a in 0..3 {
-                    let squared = &mut scratch.squared[a];
-                    squared.clear();
-                    let lo = reach.reach[a].checked_neg().ok_or(Error::Overflow)?;
-                    squared.extend((lo..=reach.reach[a]).map(|offset| {
-                        let delta = (f64::from(b[a]) + f64::from(offset) + 0.5 - centre[a]).abs();
-                        let gap = (delta - 0.5).max(0.0) * self.width[a];
-                        let lower = crate::bins::certify(gap - rounding);
-                        lower * lower
-                    }));
-                }
-                Some(PointStencil {
-                    squared: &scratch.squared,
-                    limit: cut2 * self.projection_bound * (1.0 + 32.0 * f64::EPSILON),
-                    offsets: off,
-                })
-            } else {
-                None
-            };
-            stencil_steps(&reach, c, b, point, &mut scratch.axes, &mut scratch.steps)?;
-            &scratch.steps[..]
+            self.narrow_steps(c, b, p, cut2, scratch)?
         } else {
             self.steps_of(c, b, scratch)?
         };
@@ -1188,49 +1208,7 @@ impl PeriodicRows {
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
         let steps = if narrow_cut2.is_some() {
-            let widest = self.binned.reach.iter().copied().max().unwrap_or(0);
-            let reduced = uniform_reach(grid.n, grid.widths, cut2, widest);
-            let reach = Reach {
-                n: grid.n,
-                reach: std::array::from_fn(|a| reduced[a].min(self.binned.reach[a])),
-                ortho: self.cell.is_ortho(),
-                width: self.width,
-                cut2,
-                shifts: &self.shifts,
-                cell: &self.cell,
-            };
-            scratch.bin = None;
-            let folded = self.cell.fractional(p);
-            let centre: [f64; 3] = std::array::from_fn(|a| folded[a] * f64::from(grid.n[a]));
-            // A re-folded coordinate near a boundary can round into the
-            // neighbouring bin. Bound it by the known home bin instead.
-            let in_bin =
-                (0..3).all(|a| centre[a] >= f64::from(b[a]) && centre[a] <= f64::from(b[a] + 1));
-            let point = if in_bin && self.projection_bound.is_finite() {
-                // Account for the Cartesian fold and subtraction before
-                // projecting, including positions in cells far from zero.
-                let rounding = grid.max_abs * (32.0 * f64::EPSILON);
-                for a in 0..3 {
-                    let squared = &mut scratch.squared[a];
-                    squared.clear();
-                    let lo = reach.reach[a].checked_neg().ok_or(Error::Overflow)?;
-                    squared.extend((lo..=reach.reach[a]).map(|offset| {
-                        let delta = (f64::from(b[a]) + f64::from(offset) + 0.5 - centre[a]).abs();
-                        let gap = (delta - 0.5).max(0.0) * self.width[a];
-                        let lower = crate::bins::certify(gap - rounding);
-                        lower * lower
-                    }));
-                }
-                Some(PointStencil {
-                    squared: &scratch.squared,
-                    limit: cut2 * self.projection_bound * (1.0 + 32.0 * f64::EPSILON),
-                    offsets: off,
-                })
-            } else {
-                None
-            };
-            stencil_steps(&reach, c, b, point, &mut scratch.axes, &mut scratch.steps)?;
-            &scratch.steps[..]
+            self.narrow_steps(c, b, p, cut2, scratch)?
         } else {
             self.steps_of(c, b, scratch)?
         };
