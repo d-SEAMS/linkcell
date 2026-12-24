@@ -396,6 +396,7 @@ fn the_archive_of_cargo_holds_the_error_class() {
         .arg("--manifest-path")
         .arg(&manifest)
         .args(["--", "--print", "native-static-libs"])
+        .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TARGET_DIR", &target));
     let notes = String::from_utf8_lossy(&built.stderr);
     let (_, libraries) = notes
