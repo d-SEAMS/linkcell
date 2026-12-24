@@ -1,0 +1,1 @@
+The k-nearest thread team works on musl. musl has no `pthread_attr_setaffinity_np`, and a compiler that only warns about a missing declaration let the region compile, so the library named a function that does not exist. A bound worker now gets its place there right after it is created.
