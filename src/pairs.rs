@@ -427,9 +427,9 @@ pub fn pairs_within_columns(
 /// A caller outside the pool would otherwise run the serial steps while
 /// every worker spins, one thread more than the pool has cores. Inside
 /// the pool the caller sleeps on the join instead. Output buffers are
-/// still allocated on the caller's thread: glibc gives a large block on
-/// a worker its own heap and unmaps it when the block is freed, so the
-/// next call would fault every page again.
+/// still allocated on the caller's thread: glibc keeps a heap per thread,
+/// and a freed block goes back to the one it came from, where the next
+/// call of the same thread finds it.
 ///
 /// An in-place scope waits on its own latch. A host thread can therefore
 /// call from a destructor after its Rayon thread-local latch is gone.
@@ -925,7 +925,6 @@ fn bin_atoms(
     if n_act == 0 {
         return Ok(None);
     }
-    retain_pair_pages();
 
     let (repeats, dims, max_reach) = stencil_limits(simbox, cutoff, cell_hint, n_act)?;
     let w = simbox.widths();
@@ -975,32 +974,6 @@ fn walk_threads(hits: usize) -> usize {
     }
     let _ = hits;
     1
-}
-
-/// glibc drops a large free buffer (`MADV_DONTNEED`) and the next cutoff
-/// list faults every page. Keep those pages on the heap. The knobs are
-/// `M_TRIM_THRESHOLD` and `M_MMAP_THRESHOLD`. musl has no `mallopt`.
-fn retain_pair_pages() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        use std::sync::Once;
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            // Safety: mallopt is process-wide and these two knobs are integers.
-            unsafe {
-                extern "C" {
-                    fn mallopt(param: i32, value: i32) -> i32;
-                }
-                // M_TRIM_THRESHOLD: keep a freed pair buffer on the heap.
-                // M_MMAP_MAX: a large row buffer otherwise comes from mmap
-                // and disappears on free, so the next call faults every
-                // page. Zero mmap slots keeps the buffer in the arena,
-                // including a rank thread that allocates its own.
-                let _ = mallopt(-1, -1);
-                let _ = mallopt(-4, 0);
-            }
-        });
-    }
 }
 
 struct Partner {

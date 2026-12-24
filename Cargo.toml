@@ -62,6 +62,11 @@ rand = "0.9.2"
 name = "abi"
 required-features = ["capi"]
 
+# Runs on the main thread.
+[[test]]
+name = "allocator"
+harness = false
+
 [[test]]
 name = "one_thread"
 required-features = ["capi"]
