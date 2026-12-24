@@ -100,13 +100,16 @@ mod glibc {
     /// Large blocks are mapped before and after a search, and the memory of
     /// its result goes back to the system.
     pub fn a_search_leaves_the_settings_alone(xyz: &[[f64; 3]], cell: &Cell) {
+        let search = || linkcell::pairs_within(xyz, cell, CUTOFF, None, None, false).unwrap();
         assert!(large_block_is_mapped(), "before any search");
-        let rows = linkcell::pairs_within(xyz, cell, CUTOFF, None, None, false).unwrap();
+        drop(search());
         assert!(large_block_is_mapped(), "after a search");
 
-        // The rows are larger than any block glibc takes from its heap.
-        // All their pages go back but the two at the ends; the others are
-        // for what the measurement itself touches.
+        // A setting applies to the blocks allocated after it, so the rows
+        // come from a second search. They are larger than any block glibc
+        // takes from its heap. All their pages go back but the two at the
+        // ends; the others are for what the measurement itself touches.
+        let rows = search();
         let bytes = std::mem::size_of_val(&rows[..]);
         assert!(bytes > 32 << 20, "{bytes} bytes");
         let page = unsafe { sysconf(SC_PAGESIZE) } as usize;
