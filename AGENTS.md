@@ -60,5 +60,5 @@ in `subprojects/linkcell.wrap`.
 
 ## Related repositories
 
-- [lode-org/minimage](https://github.com/lode-org/minimage): cell geometry and the floor the fold follows.
+- [lode-org/minimage](https://github.com/lode-org/minimage): cell geometry and the fractional coordinates of the scalar fold.
 - [d-SEAMS/seams-core](https://github.com/d-SEAMS/seams-core): the analysis engine that calls this library.

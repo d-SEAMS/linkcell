@@ -12,8 +12,8 @@
 //! Sandy Bridge stays on the scalar path. FMA is a selection gate for
 //! the fold and the scan: those kernels multiply and add separately.
 //! Pair screening may use FMA inside the margin test. No fused
-//! multiply-add reaches a stored value. The floor in the fold is
-//! minimage's `floor_fast`: truncation on every architecture.
+//! multiply-add reaches a stored value. The fold stores `s - floor(s)`,
+//! with `+0` for every fraction of zero.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
