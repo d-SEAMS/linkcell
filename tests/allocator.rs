@@ -89,10 +89,14 @@ mod glibc {
         after == before + 1
     }
 
-    /// Resident bytes of the process, counted from its page tables.
+    /// Resident bytes of the process that no file backs, counted from its
+    /// page tables. The kernel maps the pages of a program or a library in
+    /// groups when one is touched, so those come and go on their own.
     fn resident() -> usize {
         let text = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
-        let mut words = text.split_whitespace().skip_while(|&word| word != "Rss:");
+        let mut words = text
+            .split_whitespace()
+            .skip_while(|&word| word != "Anonymous:");
         let kib: usize = words.nth(1).unwrap().parse().unwrap();
         1024 * kib
     }
