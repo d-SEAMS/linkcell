@@ -7,9 +7,8 @@
 //! lower bound on the unvisited distance, and it is safe to stop once the
 //! k-th neighbour is inside it.
 
-use std::sync::Mutex;
-
 use crate::cell::Cell;
+use crate::spare::Spare;
 use crate::Error;
 
 /// Below this many active points the mesh stays serial. The cubic hot
@@ -37,17 +36,10 @@ pub(crate) struct Recycled {
     pub(crate) hist: Vec<std::sync::atomic::AtomicUsize>,
 }
 
-/// One set of buffers for the process. A search inside a thread pool
-/// builds its mesh on whichever worker took the job, so a pool per
-/// thread missed on most calls and the next mesh paged in new buffers.
-static MESH_POOL: Mutex<Option<Recycled>> = Mutex::new(None);
+static MESH_POOL: Spare<Recycled> = Spare::new();
 
 pub(crate) fn take_recycled() -> Recycled {
-    MESH_POOL
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .take()
-        .unwrap_or_default()
+    MESH_POOL.take()
 }
 
 fn recycle(buf: Recycled) {
@@ -55,10 +47,7 @@ fn recycle(buf: Recycled) {
     if buf.frac.capacity() > MAX_KEEP || buf.offsets.capacity() > MAX_KEEP {
         return;
     }
-    let mut guard = MESH_POOL.lock().unwrap_or_else(|err| err.into_inner());
-    if guard.is_none() {
-        *guard = Some(buf);
-    }
+    MESH_POOL.give(buf);
 }
 
 /// Fractional bins with cell-major occupants.

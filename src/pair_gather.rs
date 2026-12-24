@@ -23,6 +23,7 @@ use crate::bins;
 use crate::cell::Cell;
 #[cfg(target_arch = "x86_64")]
 use crate::simd::Path;
+use crate::spare::Spare;
 use crate::Error;
 
 /// One thread's staged rows, in slot order.
@@ -52,30 +53,17 @@ pub(super) struct RowBufs {
     first: Vec<u32>,
 }
 
-static ROW_BUFS: std::sync::Mutex<Option<RowBufs>> = std::sync::Mutex::new(None);
+static ROW_BUFS: Spare<RowBufs> = Spare::new();
 
 /// Values a buffer may hold and still be kept for the next call.
 const MAX_KEEP: usize = 1 << 26;
 
 impl RowBufs {
-    fn take() -> Self {
-        ROW_BUFS
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .unwrap_or_default()
-    }
-
     fn give(self) {
         let big = self.at.capacity() > MAX_KEEP
             || self.stages.iter().any(|s| s.cols.capacity() > MAX_KEEP);
-        if big {
-            return;
-        }
-        if let Ok(mut slot) = ROW_BUFS.lock() {
-            if slot.is_none() {
-                *slot = Some(self);
-            }
+        if !big {
+            ROW_BUFS.give(self);
         }
     }
 }
@@ -437,7 +425,7 @@ pub(super) fn gather(
             vec![(0, ncell)]
         }
     };
-    let mut bufs = RowBufs::take();
+    let mut bufs = ROW_BUFS.take();
     bufs.stages.resize_with(ranges.len(), Stage::default);
     bufs.at.clear();
     bufs.at.resize(n, 0);

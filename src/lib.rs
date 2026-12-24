@@ -193,6 +193,7 @@ mod request;
 mod simd;
 mod skin;
 mod skin_simd;
+mod spare;
 mod team;
 #[cfg(feature = "capi")]
 mod vesin_abi;

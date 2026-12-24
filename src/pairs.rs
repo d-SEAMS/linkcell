@@ -14,6 +14,7 @@
 use crate::bins::{self, axis_gap};
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::simd::Path;
+use crate::spare::Spare;
 use crate::Error;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1383,25 +1384,12 @@ impl BoxPtrs {
     }
 }
 
-static GRID_POOL: std::sync::Mutex<Option<GridBufs>> = std::sync::Mutex::new(None);
-
-fn take_grid_bufs() -> GridBufs {
-    GRID_POOL
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.take())
-        .unwrap_or_default()
-}
+static GRID_POOL: Spare<GridBufs> = Spare::new();
 
 fn give_grid_bufs(bufs: GridBufs) {
     const MAX_KEEP: usize = 1 << 20;
-    if bufs.coords.x.capacity() > MAX_KEEP || bufs.offsets.capacity() > MAX_KEEP {
-        return;
-    }
-    if let Ok(mut slot) = GRID_POOL.lock() {
-        if slot.is_none() {
-            *slot = Some(bufs);
-        }
+    if bufs.coords.x.capacity() <= MAX_KEEP && bufs.offsets.capacity() <= MAX_KEEP {
+        GRID_POOL.give(bufs);
     }
 }
 
@@ -1781,7 +1769,7 @@ impl Grid {
             mut tally,
             mut order,
             mut boxes,
-        } = take_grid_bufs();
+        } = GRID_POOL.take();
         offsets.clear();
         offsets.reserve(ncell + 1);
         corners.clear();

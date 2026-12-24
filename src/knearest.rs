@@ -22,6 +22,7 @@
 
 use crate::bins::{self, axis_gap, for_new_layer, slab_dist2, Mesh};
 use crate::cell::{periodic_face_collapsed, Cell};
+use crate::spare::Spare;
 use crate::team::Stage;
 use crate::Error;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
@@ -503,7 +504,7 @@ struct GraphBufs {
     start: Vec<u32>,
 }
 
-static GRAPH_POOL: Mutex<Option<GraphBufs>> = Mutex::new(None);
+static GRAPH_POOL: Spare<GraphBufs> = Spare::new();
 
 /// `true` when row `j` of the packed nominations lists `i`.
 #[inline(always)]
@@ -547,11 +548,7 @@ pub(crate) fn knearest_graph(
         return Err(Error::Overflow);
     }
     check(xyz, n, simbox, k, mask)?;
-    let mut bufs = GRAPH_POOL
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .take()
-        .unwrap_or_default();
+    let mut bufs = GRAPH_POOL.take();
     bufs.nom.resize(nk, -1);
     bufs.accepted.resize(nk, 0);
     bufs.start.resize(n, 0);
@@ -751,7 +748,7 @@ pub(crate) fn knearest_graph(
             &tail,
         )
     };
-    *GRAPH_POOL.lock().unwrap_or_else(|err| err.into_inner()) = Some(bufs);
+    GRAPH_POOL.give(bufs);
     result?;
     if overflow.load(Ordering::Relaxed) {
         return Err(Error::Overflow);
