@@ -1,1 +1,0 @@
-`pairs_within_into` writes into the memory of the caller's vector on every SIMD path and thread count. Without AVX-512, and on several threads, each call replaced it with a new allocation. With a mask, `pairs_within` on several threads reserves rows for the active points; it reserved them for all points.

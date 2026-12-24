@@ -7,8 +7,8 @@ authors:
     given-names: Rohit
     orcid: https://orcid.org/0000-0002-2393-8056
 license: MIT
-version: 0.8.8
-date-released: "2026-12-23"
+version: 0.8.9
+date-released: "2026-12-24"
 repository-code: "https://github.com/d-SEAMS/linkcell"
 url: "https://linkcell.dseams.info/"
 abstract: >-

@@ -10,6 +10,26 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.8.9] - 2026-12-24
+
+### Added
+
+- The Cargo feature `cpp` compiles `src/error.cpp`, the key function of `linkcell::Error`, into the library. A C++ program can then link the static archive that Cargo builds; without the feature the link of a program that includes `linkcell.hpp` fails on that class.
+- The manual links to its public dashboard, usage figures and citations and lets readers display one sentence per line.
+
+### Changed
+
+- linkcell requires minimage 0.3.6. With the feature `minimage-capi` the library exports the repaired `minimage_filter_shifted`, which ended the program for a cell shift of -2^31 in a box that is not orthorhombic. The mesh stores `+0` for the fraction of a coordinate of `-0` on every SIMD path and architecture; since minimage 0.3.4 `Cell::fractional` keeps `-0` on x86-64 only.
+
+### Fixed
+
+- A search changes no setting of the process's allocator. On glibc the first one switched off memory mappings and the return of freed memory for the whole program (`mallopt` with `M_MMAP_MAX` 0 and `M_TRIM_THRESHOLD` -1), so the program kept the memory of every array it freed. The crate keeps its own hit buffers from search to search instead, up to 64 MB, and a repeated search takes as long as before, into the caller's memory or into new memory. An array above 32 MiB is the exception: glibc maps it at every call and returns it when it is freed, so `pairs_within` with 5.2 million rows (100,000 atoms) takes 65 ms instead of 41 ms on one AVX-512 thread. For such a list pass the last result to `pairs_within_into` or `pairs_within_columns`, or set `MALLOC_TRIM_THRESHOLD_=-1` and `MALLOC_MMAP_MAX_=0` in the environment of the program, which brings the old behaviour back.
+- The k-nearest thread team works on musl. musl has no `pthread_attr_setaffinity_np`, and a compiler that only warns about a missing declaration let the region compile, so the library named a function that does not exist. A bound worker now gets its place there right after it is created.
+- `pairs_within_csr` and `lc_pairs_within_csr` sort a row of `m` entries in `m log m` steps, and in one pass when it holds more entries than there are points. Such a row meets one partner through many images, as a cutoff of many widths gives. It took a quarter of `m^2` steps.
+- `pairs_within_csr`, `lc_pairs_within_csr`, and the rows of a `RowGrid` pass over the empty bins of a cutoff that spans many bins, instead of testing each. Four points in a cell of edges 1000, 1, 1 at cutoff 210 take 0.15 s on one thread; they took 11.5 s.
+- `pairs_within_into` writes into the memory of the caller's vector on every SIMD path and thread count. Without AVX-512, and on several threads, each call replaced it with a new allocation. With a mask, `pairs_within` on several threads reserves rows for the active points; it reserved them for all points.
+
+
 ## [0.8.8] - 2026-12-23
 
 ### Fixed
