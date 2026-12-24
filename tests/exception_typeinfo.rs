@@ -5,7 +5,7 @@
 //! so address equality is not the invariant there. The owner is one shared
 //! library. Windows uses `dllexport` in that library and `dllimport` in
 //! consumers. A fully static link is a separate test: one copy in the final
-//! image.
+//! image. So is the static archive that cargo builds with the feature `cpp`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -379,5 +379,47 @@ fn static_link_has_one_error_typeinfo() {
         let text = nm_text(&out);
         assert_defined_once(&text, "typeinfo for linkcell::Error");
     }
+    run(&mut Command::new(&out));
+}
+
+/// With the feature `cpp` the static archive holds the key function, so a
+/// C++ program links that one file and catches the error of a search.
+#[cfg(all(feature = "cpp", target_os = "linux"))]
+#[test]
+fn the_archive_of_cargo_holds_the_error_class() {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cpp-archive");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    // Without `parallel` the archive needs no OpenMP runtime.
+    let built = run(Command::new(env!("CARGO"))
+        .args(["rustc", "--locked", "--lib", "--crate-type", "staticlib"])
+        .args(["--no-default-features", "--features", "cpp"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .args(["--", "--print", "native-static-libs"])
+        .env("CARGO_TARGET_DIR", &target));
+    let notes = String::from_utf8_lossy(&built.stderr);
+    let (_, libraries) = notes
+        .lines()
+        .find_map(|line| line.split_once("native-static-libs: "))
+        .unwrap_or_else(|| panic!("rustc named no native-static-libs\n{notes}"));
+
+    let dir = std::env::temp_dir().join(format!("linkcell-eh-archive-{}", std::process::id()));
+    let build = Build::new(dir);
+    let out = build.dir.join(exe_file("exception_archive"));
+    let mut args = vec![
+        OsString::from("-DLINKCELL_EH_STATIC"),
+        OsString::from("-I"),
+        build.include.as_os_str().to_owned(),
+        build
+            .root
+            .join("tests/exception_archive.cpp")
+            .into_os_string(),
+        target.join("debug/liblinkcell.a").into_os_string(),
+    ];
+    args.extend(libraries.split_whitespace().map(OsString::from));
+    args.push(OsString::from("-o"));
+    args.push(out.as_os_str().to_owned());
+    build.compile(&args);
+    assert_defined_once(&nm_text(&out), "typeinfo for linkcell::Error");
     run(&mut Command::new(&out));
 }

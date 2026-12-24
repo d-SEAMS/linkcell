@@ -9,6 +9,7 @@ The crate in =Cargo.toml= is the implementation. The C ABI, the thread pool, and
 | =capi=          | yes     | The =lc_*= entry points in =include/linkcell.h=.                                                                         |
 | =parallel=      | yes     | The rayon pool, and on Linux and macOS the OpenMP k-nearest team in =src/knn_region.c=.                                  |
 | =minimage-capi= | no      | Also exports minimage's C ABI (=minimage_*=) from this library.                                                          |
+| =cpp=           | no      | =linkcell::Error= of =include/linkcell.hpp=, for a C++ program that links the static archive. Needs C++17. Adds =capi=.  |
 | =tune=          | no      | =lc_tune_set= and =lc_tune_pairs= for =scripts/tune-pairs.py=. The public header does not declare them. Requires =capi=. |
 | =timing=        | no      | =SimdTiming= (=mesh_ns=, =scan_ns=, =knn_ns=).                                                                           |
 | =scotch=        | no      | Serial Scotch (=SCOTCH_graphPart=). The library is not vendored.                                                         |

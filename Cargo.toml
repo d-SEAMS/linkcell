@@ -27,6 +27,9 @@ capi = []
 # link minimage separately without duplicate symbols (for example
 # mimalloc).
 minimage-capi = ["minimage/capi"]
+# `linkcell::Error` of include/linkcell.hpp, for a C++ program that links
+# the static archive. Off by default: a build then needs no C++ compiler.
+cpp = ["capi"]
 parallel = ["dep:rayon"]
 # Autotuner hooks (`lc_tune_set`, `lc_tune_pairs`) for scripts/tune-pairs.py.
 tune = ["capi"]

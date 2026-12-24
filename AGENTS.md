@@ -21,9 +21,9 @@ C ABI in `include/linkcell.h`, which cbindgen writes from `src/capi.rs`.
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --all-targets --no-default-features --features capi -- -D warnings
+cargo clippy --locked --all-targets --no-default-features --features cpp -- -D warnings
 cargo test --locked
-cargo test --locked --no-default-features --features capi
+cargo test --locked --no-default-features --features cpp
 scripts/regen-capi-headers.sh          # after any change to src/capi.rs
 scripts/regen-capi-headers.sh --check
 python3 scripts/check-llms-txt.py

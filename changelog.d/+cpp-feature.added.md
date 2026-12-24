@@ -1,0 +1,1 @@
+The Cargo feature `cpp` compiles `src/error.cpp`, the key function of `linkcell::Error`, into the library. A C++ program can then link the static archive that Cargo builds; without the feature the link of a program that includes `linkcell.hpp` fails on that class.

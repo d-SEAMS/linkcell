@@ -142,8 +142,9 @@ jobs:
             flags: ""
           - name: parallel
             flags: --no-default-features --features parallel
+          # `cpp` is `capi` with the error class of linkcell.hpp.
           - name: serial
-            flags: --no-default-features --features capi
+            flags: --no-default-features --features cpp
     name: cargo (${{ matrix.os }}, ${{ matrix.crate.name }})
     runs-on: ${{ matrix.os }}
     steps:
@@ -282,7 +283,7 @@ jobs:
           - name: bare
             flags: --no-default-features
           - name: tune-timing-minimage-capi
-            flags: --features tune,timing,minimage-capi
+            flags: --features tune,timing,minimage-capi,cpp
           - name: scotch
             flags: --features scotch,ptscotch
     steps:

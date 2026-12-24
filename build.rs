@@ -6,6 +6,8 @@ fn main() {
     // The row-grid host test reads that value back from the binary.
     let profile = std::env::var("PROFILE").expect("cargo did not set PROFILE");
     println!("cargo:rustc-env=LINKCELL_PROFILE={profile}");
+    #[cfg(feature = "cpp")]
+    compile_error_class();
     #[cfg(feature = "scotch")]
     build_scotch();
     #[cfg(feature = "ptscotch")]
@@ -173,6 +175,29 @@ fn compile_knn_region() -> bool {
     // -L at link time, and the loader does not. The cdylib has to carry it.
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
     true
+}
+
+/// Compile `src/error.cpp`, which holds the key function of
+/// `linkcell::Error`, into the library. The object is a copy for one final
+/// link: a source that includes `linkcell.hpp` beside it defines
+/// `LINKCELL_EH_STATIC` too.
+#[cfg(feature = "cpp")]
+fn compile_error_class() {
+    println!("cargo:rerun-if-changed=src/error.cpp");
+    println!("cargo:rerun-if-changed=include/linkcell.hpp");
+    println!("cargo:rerun-if-changed=include/linkcell.h");
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .std("c++17")
+        .define("LINKCELL_EH_STATIC", None)
+        .include("include")
+        .file("src/error.cpp")
+        .warnings(true);
+    if target_is("CARGO_CFG_TARGET_ENV", "msvc") {
+        build.flag("/EHsc");
+    }
+    build.compile("linkcell_error");
 }
 
 /// The prefix holding `include/omp.h` and `lib/libomp.dylib`. A caller that
