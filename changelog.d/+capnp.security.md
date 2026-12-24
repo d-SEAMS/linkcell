@@ -1,1 +1,0 @@
-The `request` feature uses capnp 0.27, so a dependency graph with linkcell in it no longer holds a version named by RUSTSEC-2025-0143. linkcell called the function of that advisory only in the code generated for `neighbor.capnp`, with the words the schema compiler wrote.

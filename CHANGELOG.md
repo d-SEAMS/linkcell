@@ -10,6 +10,17 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
+## [0.9.0] - 2026-12-24
+
+### Changed
+
+- A buffer that does not fit in memory is `Error::OutOfMemory` (`a buffer of the search does not fit in memory`), and a row grid returns `LC_STATUS_OUT_OF_MEMORY` (9) for it. It was `Error::TooManyImages`, which now stands for the geometry alone. `Error` is marked `non_exhaustive`: a `match` on it needs a `_` arm, and later causes no longer break a caller.
+
+### Security
+
+- The `request` feature uses capnp 0.27, so a dependency graph with linkcell in it no longer holds a version named by RUSTSEC-2025-0143. linkcell called the function of that advisory only in the code generated for `neighbor.capnp`, with the words the schema compiler wrote.
+
+
 ## [0.8.9] - 2026-12-24
 
 ### Added

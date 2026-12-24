@@ -1,1 +1,0 @@
-A buffer that does not fit in memory is `Error::OutOfMemory` (`a buffer of the search does not fit in memory`), and a row grid returns `LC_STATUS_OUT_OF_MEMORY` (9) for it. It was `Error::TooManyImages`, which now stands for the geometry alone. `Error` is marked `non_exhaustive`: a `match` on it needs a `_` arm, and later causes no longer break a caller.
