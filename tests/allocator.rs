@@ -1,6 +1,7 @@
-//! A search changes no setting of the process's allocator, and a repeated
+//! A search changes no setting of the process's allocator. A repeated
 //! search into the caller's memory allocates next to nothing: the crate
-//! keeps the buffers it needs.
+//! keeps the buffers it needs. A repeated search into new memory finds the
+//! pages of the last list while glibc's heap has room for its arrays.
 //!
 //! A program of its own, on its main thread. The settings are those of the
 //! whole process, and glibc serves the main thread from the heap that a
@@ -117,10 +118,39 @@ mod glibc {
         let bytes = std::mem::size_of_val(&rows[..]);
         assert!(bytes > 32 << 20, "{bytes} bytes");
         let page = unsafe { sysconf(SC_PAGESIZE) } as usize;
-        let held = resident();
-        drop(rows);
-        let freed = held.saturating_sub(resident());
+        let freed = given_back(rows);
         assert!(freed + 16 * page > bytes, "{freed} of {bytes} bytes");
+    }
+
+    /// Bytes that go back to the system when `list` is freed.
+    fn given_back<T>(list: T) -> usize {
+        let held = resident();
+        drop(list);
+        held.saturating_sub(resident())
+    }
+
+    /// A list none of whose arrays is larger than a block of the heap keeps
+    /// its pages there when it is freed, for the next one. The first list
+    /// is a mapping, and its size raises the limits of the heap.
+    pub fn the_next_list_finds_its_pages(xyz: &[[f64; 3]], cell: &Cell) {
+        let rows = || linkcell::pairs_within(xyz, cell, CUTOFF, None, None, false).unwrap();
+        let columns = || {
+            let mut out = PairColumns::default();
+            pairs_within_columns(xyz, cell, CUTOFF, None, None, false, &mut out).unwrap();
+            out
+        };
+        drop(columns());
+        let list = columns();
+        let bytes = 28 * list.len();
+        let freed = given_back(list);
+        assert!(freed * 20 < bytes, "columns: {freed} of {bytes} bytes");
+
+        drop(rows());
+        let list = rows();
+        let bytes = std::mem::size_of_val(&list[..]);
+        assert!(bytes < 32 << 20, "{bytes} bytes");
+        let freed = given_back(list);
+        assert!(freed * 20 < bytes, "rows: {freed} of {bytes} bytes");
     }
 }
 
@@ -158,7 +188,10 @@ fn main() {
     let cell = Cell::ortho(EDGE, EDGE, EDGE).unwrap();
     let xyz = points(6000);
     #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
-    glibc::a_search_leaves_the_settings_alone(&xyz, &cell);
+    {
+        glibc::a_search_leaves_the_settings_alone(&xyz, &cell);
+        glibc::the_next_list_finds_its_pages(&xyz[..4096], &cell);
+    }
     #[cfg(feature = "parallel")]
     for threads in [1, 4] {
         rayon::ThreadPoolBuilder::new()

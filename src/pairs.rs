@@ -149,9 +149,9 @@ pub fn pairs_within_count(
 /// Write [`pairs_within`] into `out`, keeping its allocation.
 ///
 /// The rows go into the memory `out` has when it is large enough, so a
-/// rank that calls this again reuses the pages of the first call. A
-/// fresh `Vec` on every call is unmapped and faulted again, which on a
-/// half-frame list costs more than walking the pairs.
+/// rank that calls this again reuses the pages of the first call. A new
+/// `Vec` above 32 MiB is mapped and returned to the system on every call,
+/// which adds about half the time of the search.
 pub fn pairs_within_into(
     xyz: &[[f64; 3]],
     simbox: &Cell,
@@ -183,7 +183,7 @@ pub fn pairs_within_into(
     }
     // The buffer is reserved here, on the caller's thread, from the
     // ideal-gas estimate; search and write then run in one pool entry.
-    room_for(out, rows_guess)?;
+    room_for(out, pairs_to_hold(rows_guess))?;
     let room = out.capacity();
     let base = RowPtr(out.as_mut_ptr() as *mut std::mem::MaybeUninit<Pair>);
     let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
@@ -282,6 +282,58 @@ fn rows_to_hold(n_act: usize, n: usize, simbox: &Cell, cutoff: f64, half: bool) 
         (hit_estimate(n, simbox, cutoff) as f64 * share) as usize,
         half,
     )
+}
+
+/// The largest block glibc takes from its heap. A larger one is a mapping
+/// that ends when it is freed, so that the next list starts on new pages.
+/// The limit is 32 MiB on 64-bit systems (`M_MMAP_THRESHOLD` in `mallopt(3)`)
+/// and holds for the block and its header in whole pages; glibc 2.39 takes
+/// only what stays below it. A page of 64 KiB, the largest of these systems,
+/// and 32 bytes for the header satisfy every version and page size. Other
+/// allocators have rules of their own.
+const HEAP_BLOCK: Option<usize> = if cfg!(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+)) {
+    Some((32 << 20) - (64 << 10) - 32)
+} else {
+    None
+};
+
+/// Rows to reserve in a `Pair` buffer for a guess of `rows`, a quarter more
+/// than the estimate. Where the estimate and a twentieth fit
+/// [`HEAP_BLOCK`], the buffer is no longer than that. A list that turns out
+/// longer moves to a larger one.
+fn pairs_to_hold(rows: usize) -> usize {
+    let estimate = rows / 5 * 4;
+    HEAP_BLOCK
+        .map(|block| block / std::mem::size_of::<Pair>())
+        .filter(|&most| estimate + estimate / 20 <= most)
+        .map_or(rows, |most| rows.min(most))
+}
+
+/// Rows to reserve in a new shift column for a list of `rows`.
+///
+/// glibc returns the free end of its heap to the system when it is longer
+/// than twice the largest block freed so far, and keeps 128 KiB of it
+/// (`M_TRIM_THRESHOLD` and `M_TOP_PAD` in `mallopt(3)`). A row takes 28 bytes
+/// in the four columns and 12 in the longest, so every freed list went back
+/// and the next one started on new pages. With a shift column as long as the
+/// other three together, those 128 KiB, and 64 KiB for small blocks behind
+/// the list, it stays. Nothing is written past `rows`, so the length costs
+/// addresses and no memory.
+fn shifts_to_hold(rows: usize) -> usize {
+    const TOP_PAD: usize = 128 << 10;
+    const SHIFT: usize = std::mem::size_of::<[i32; 3]>();
+    let list = rows.saturating_mul(COLUMN_BYTES);
+    let bytes = (list - rows.saturating_mul(SHIFT)).saturating_add(TOP_PAD + (64 << 10));
+    let fits = HEAP_BLOCK.is_some_and(|block| bytes <= block);
+    if fits && list > TOP_PAD {
+        bytes / SHIFT
+    } else {
+        rows
+    }
 }
 
 /// `true` when `count` elements of `T` fit in `isize::MAX` bytes.
@@ -564,11 +616,17 @@ impl PairColumns {
         Ok(())
     }
 
-    /// [`room_for`] for every column.
+    /// [`room_for`] for every column. A new shift column is longer than the
+    /// others, by [`shifts_to_hold`].
     fn room_for(&mut self, rows: usize) -> Result<(), Error> {
         room_for(&mut self.i, rows)?;
         room_for(&mut self.j, rows)?;
-        room_for(&mut self.shift, rows)?;
+        let shifts = if self.shift.capacity() < rows {
+            shifts_to_hold(rows)
+        } else {
+            rows
+        };
+        room_for(&mut self.shift, shifts)?;
         room_for(&mut self.dist2, rows)
     }
 }
@@ -4269,7 +4327,7 @@ impl Plan {
     fn fused_pairs(&self, words: &RowWords, out: &mut Vec<Pair>) -> Result<(), Error> {
         let _timer = crate::pop::JobTimer::new();
         let guess = self.fused_guess();
-        room_for(out, guess)?;
+        room_for(out, pairs_to_hold(guess))?;
         let ahead = ahead(guess, std::mem::size_of::<Pair>());
         let n = self.fused_sink::<false, _>(words, out, ahead);
         // Safety: every row below `n` is written.
@@ -5962,6 +6020,8 @@ mod tests {
     fn a_rank_reserves_rows_for_the_points_it_keeps() {
         // A 16 x 16 x 16 lattice in a box of four bins a side, and a rank
         // that keeps the eighth of it in the lower corner, two bins a side.
+        // Both buffers are below the heap's largest block, so each is as
+        // long as its guess.
         let sim = Cell::ortho(18.0, 18.0, 18.0).unwrap();
         let at = |k: usize| (k as f64 + 0.5) * 1.125;
         let xyz: Vec<[f64; 3]> = (0..4096)
@@ -5974,7 +6034,7 @@ mod tests {
                 let what = format!("threads={threads} half={half}");
                 let rows = |mask: Option<&[bool]>| {
                     on_threads(threads, || {
-                        pairs_within(&xyz, &sim, 4.0, mask, None, half).unwrap()
+                        pairs_within(&xyz, &sim, 3.5, mask, Some(4.5), half).unwrap()
                     })
                 };
                 let (all, own) = (rows(None), rows(Some(&mask)));
@@ -5992,6 +6052,53 @@ mod tests {
                     all.capacity()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_new_list_fits_the_heap_when_its_estimate_does() {
+        // 4096 points expect 771 thousand rows, 29.4 MiB of `Pair`. With a
+        // quarter more the buffer would be above the heap's largest block.
+        let mut state = 0x71c9_5f0e_2d13_a6b7u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let sim = Cell::ortho(18.0, 18.0, 18.0).unwrap();
+        let xyz: Vec<[f64; 3]> = (0..4096)
+            .map(|_| sim.cartesian([unit(), unit(), unit()]))
+            .collect();
+        for path in crate::simd::paths_to_compare() {
+            for threads in [1, 4] {
+                let what = format!("{path:?} threads={threads}");
+                let (rows, cols) = on_threads(threads, || {
+                    let _guard = crate::simd::force(path);
+                    let rows = pairs_within(&xyz, &sim, 4.0, None, None, false).unwrap();
+                    let mut cols = PairColumns::default();
+                    pairs_within_columns(&xyz, &sim, 4.0, None, None, false, &mut cols).unwrap();
+                    (rows, cols)
+                });
+                assert_eq!(rows.len(), cols.len(), "{what}");
+                let Some(block) = HEAP_BLOCK else { continue };
+                let bytes = rows.capacity() * std::mem::size_of::<Pair>();
+                assert!(bytes <= block, "{what}: {bytes} bytes of rows");
+                // The free end of the heap stays up to twice the longest block.
+                let shifts = 12 * cols.shift.capacity();
+                let list = 4 * (cols.i.capacity() + cols.j.capacity())
+                    + shifts
+                    + 8 * cols.dist2.capacity();
+                assert!(shifts <= block, "{what}: {shifts} bytes of shifts");
+                assert!(2 * shifts > list, "{what}: {shifts} of {list} bytes");
+            }
+        }
+        // An estimate above the block keeps the whole guess, and so does a
+        // small one. A short list needs no longer column.
+        let large = (32 << 20) / 12;
+        for rows in [0, 1, 1000, 4000, large] {
+            assert_eq!(pairs_to_hold(rows), rows);
+            assert_eq!(shifts_to_hold(rows), rows);
         }
     }
 
