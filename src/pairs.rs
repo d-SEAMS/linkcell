@@ -119,72 +119,8 @@ pub fn pairs_within(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<Vec<Pair>, Error> {
-    let n_act = prepare_pairs(xyz, simbox, cutoff, mask, cell_hint)?;
-    if n_act == 0 {
-        return Ok(Vec::new());
-    }
-    let est = hit_estimate(xyz.len(), simbox, cutoff);
-    let rows_guess = row_guess(est, half);
-    // Image and bin caps have already run. A guess that does not fit,
-    // or that the allocator refuses, is TooManyImages and does not search.
-    if !reservation_fits::<Pair>(rows_guess) {
-        return Err(Error::TooManyImages);
-    }
-    if walk_threads(est) == 1 {
-        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
-        #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
-        if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
-            return plan.fused_rows(&words);
-        }
-        return plan.search().into_pairs();
-    }
-    // The buffer is reserved here, on the caller's thread, from the
-    // ideal-gas estimate; search and write then run in one pool entry.
-    let mut out: Vec<Pair> = Vec::new();
-    try_hold(&mut out, rows_guess)?;
-    advise_huge(&mut out);
-    let base = RowPtr(out.as_mut_ptr() as *mut std::mem::MaybeUninit<Pair>);
-    let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
-        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
-        // A full list on AVX-512 with each thread's rows past L2: each
-        // thread counts its bins' rows, then writes them from the tile
-        // kernel at their offset, so no hit is buffered. A short estimate
-        // falls back to buffered hits.
-        #[cfg(all(target_arch = "x86_64", linkcell_avx512, feature = "parallel"))]
-        if let Some(words) = plan.fused_split().filter(|_| knobs::fused()) {
-            let ranges = cell_ranges(&plan.grid.offsets, plan.threads);
-            // The count costs a second search; it pays once each thread's
-            // rows outgrow L2 and their stores can run behind the tile.
-            let per = rows_guess / ranges.len().max(1);
-            if ranges.len() > 1
-                && ranges.len() <= crate::pool_width()
-                && ahead(per, std::mem::size_of::<Pair>())
-            {
-                let off = plan.fused_offsets(&words, &ranges);
-                let rows = off[ranges.len()];
-                if rows <= rows_guess {
-                    // Safety: `out` holds `rows_guess >= rows` rows.
-                    unsafe { plan.fused_fill(&words, base, &ranges, &off) };
-                    return Ok((rows, None));
-                }
-            }
-        }
-        let found = plan.search();
-        let rows = found.rows();
-        if rows > rows_guess {
-            return Ok((rows, Some(found)));
-        }
-        // Safety: `out` holds `rows_guess >= rows` rows.
-        unsafe { found.write_pairs(base.ptr()) };
-        Ok((rows, None))
-    })?;
-    if let Some(found) = rest {
-        try_hold(&mut out, rows)?;
-        // Safety: `out` now holds `rows` rows.
-        unsafe { found.write_pairs(out.as_mut_ptr()) };
-    }
-    // Safety: every row below `rows` is written.
-    unsafe { out.set_len(rows) };
+    let mut out = Vec::new();
+    pairs_within_into(xyz, simbox, cutoff, mask, cell_hint, half, &mut out)?;
     Ok(out)
 }
 
@@ -212,9 +148,10 @@ pub fn pairs_within_count(
 
 /// Write [`pairs_within`] into `out`, keeping its allocation.
 ///
-/// A rank that calls this twice reuses the pages from the first call.
-/// A fresh `Vec` on every call is unmapped and faulted again, which on
-/// a half-frame list costs more than walking the pairs.
+/// The rows go into the memory `out` has when it is large enough, so a
+/// rank that calls this again reuses the pages of the first call. A
+/// fresh `Vec` on every call is unmapped and faulted again, which on a
+/// half-frame list costs more than walking the pairs.
 pub fn pairs_within_into(
     xyz: &[[f64; 3]],
     simbox: &Cell,
@@ -229,16 +166,65 @@ pub fn pairs_within_into(
         out.clear();
         return Ok(());
     }
-    let rows_guess = row_guess(hit_estimate(xyz.len(), simbox, cutoff), half);
+    let est = hit_estimate(n_act, simbox, cutoff);
+    let rows_guess = rows_to_hold(n_act, xyz.len(), simbox, cutoff, half);
+    // Image and bin caps have already run. A guess that does not fit is
+    // TooManyImages and does not search.
     if !reservation_fits::<Pair>(rows_guess) {
         return Err(Error::TooManyImages);
     }
-    let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
-    #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
-    if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
-        return plan.fused_into_vec(&words, out);
+    if walk_threads(est) == 1 {
+        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
+        #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
+        if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
+            return plan.fused_pairs(&words, out);
+        }
+        return plan.search().fill_pairs(out);
     }
-    *out = plan.search().into_pairs()?;
+    // The buffer is reserved here, on the caller's thread, from the
+    // ideal-gas estimate; search and write then run in one pool entry.
+    room_for(out, rows_guess)?;
+    let room = out.capacity();
+    let base = RowPtr(out.as_mut_ptr() as *mut std::mem::MaybeUninit<Pair>);
+    let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
+        let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
+        // A full list on AVX-512 with each thread's rows past L2: each
+        // thread counts its bins' rows, then writes them from the tile
+        // kernel at their offset, so no hit is buffered. A short estimate
+        // falls back to buffered hits.
+        #[cfg(all(target_arch = "x86_64", linkcell_avx512, feature = "parallel"))]
+        if let Some(words) = plan.fused_split().filter(|_| knobs::fused()) {
+            let ranges = cell_ranges(&plan.grid.offsets, plan.threads);
+            // The count costs a second search; it pays once each thread's
+            // rows outgrow L2 and their stores can run behind the tile.
+            let per = rows_guess / ranges.len().max(1);
+            if ranges.len() > 1
+                && ranges.len() <= crate::pool_width()
+                && ahead(per, std::mem::size_of::<Pair>())
+            {
+                let off = plan.fused_offsets(&words, &ranges);
+                let rows = off[ranges.len()];
+                if rows <= room {
+                    // Safety: `out` has room for `room >= rows` rows.
+                    unsafe { plan.fused_fill(&words, base, &ranges, &off) };
+                    return Ok((rows, None));
+                }
+            }
+        }
+        let found = plan.search();
+        let rows = found.rows();
+        if rows > room {
+            return Ok((rows, Some(found)));
+        }
+        // Safety: `out` has room for `room >= rows` rows.
+        unsafe { found.write_pairs(base.ptr()) };
+        Ok((rows, None))
+    })?;
+    if let Some(found) = rest {
+        return found.fill_pairs(out);
+    }
+    // Safety: every row below `rows` is written.
+    unsafe { out.set_len(rows) };
     Ok(())
 }
 
@@ -288,6 +274,16 @@ fn row_guess(hits: usize, half: bool) -> usize {
     rows.saturating_add(rows / 4).saturating_add(64)
 }
 
+/// Rows to reserve for a list of `n_act` active points out of `n`. The
+/// points a rank keeps lie together, so each meets the density of all `n`.
+fn rows_to_hold(n_act: usize, n: usize, simbox: &Cell, cutoff: f64, half: bool) -> usize {
+    let share = n_act as f64 / n as f64;
+    row_guess(
+        (hit_estimate(n, simbox, cutoff) as f64 * share) as usize,
+        half,
+    )
+}
+
 /// `true` when `count` elements of `T` fit in `isize::MAX` bytes.
 fn reservation_fits<T>(count: usize) -> bool {
     count
@@ -314,6 +310,17 @@ fn try_hold<T>(buf: &mut Vec<T>, additional: usize) -> Result<(), Error> {
     }
     buf.try_reserve(additional)
         .map_err(|_| Error::TooManyImages)
+}
+
+/// Clear `buf` and make room for `rows` rows. An allocation that has the
+/// room stays as it is.
+fn room_for<T>(buf: &mut Vec<T>, rows: usize) -> Result<(), Error> {
+    buf.clear();
+    if buf.capacity() < rows {
+        try_hold(buf, rows)?;
+        advise_huge(buf);
+    }
+    Ok(())
 }
 
 /// The same rows as [`pairs_within`], as four columns.
@@ -359,15 +366,7 @@ pub fn pairs_within_columns(
     }
     // Columns are reserved on the caller's thread; search and write run
     // in one pool entry.
-    out.i.clear();
-    out.j.clear();
-    out.shift.clear();
-    out.dist2.clear();
-    try_hold(&mut out.i, rows_guess)?;
-    try_hold(&mut out.j, rows_guess)?;
-    try_hold(&mut out.shift, rows_guess)?;
-    try_hold(&mut out.dist2, rows_guess)?;
-    out.advise_huge();
+    out.room_for(rows_guess)?;
     let ptrs = ColumnPtrs {
         i: RowPtr(out.i.as_mut_ptr() as *mut std::mem::MaybeUninit<i32>),
         j: RowPtr(out.j.as_mut_ptr() as *mut std::mem::MaybeUninit<i32>),
@@ -565,12 +564,12 @@ impl PairColumns {
         Ok(())
     }
 
-    /// [`advise_huge`] for every column.
-    fn advise_huge(&mut self) {
-        advise_huge(&mut self.i);
-        advise_huge(&mut self.j);
-        advise_huge(&mut self.shift);
-        advise_huge(&mut self.dist2);
+    /// [`room_for`] for every column.
+    fn room_for(&mut self, rows: usize) -> Result<(), Error> {
+        room_for(&mut self.i, rows)?;
+        room_for(&mut self.j, rows)?;
+        room_for(&mut self.shift, rows)?;
+        room_for(&mut self.dist2, rows)
     }
 }
 
@@ -2327,16 +2326,16 @@ impl Found {
         off
     }
 
-    fn into_pairs(self) -> Result<Vec<Pair>, Error> {
+    /// Clear `out`, then write every row into it.
+    fn fill_pairs(&self, out: &mut Vec<Pair>) -> Result<(), Error> {
         let total = self.rows();
-        let mut found: Vec<Pair> = Vec::new();
-        try_hold(&mut found, total)?;
-        // Safety: `total` slots are allocated.
+        room_for(out, total)?;
+        // Safety: `out` has room for `total` rows, and every one is written.
         unsafe {
-            self.write_pairs(found.as_mut_ptr());
-            found.set_len(total);
+            self.write_pairs(out.as_mut_ptr());
+            out.set_len(total);
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Every row, written at `out`.
@@ -2414,14 +2413,7 @@ impl Found {
     /// Clear `out`, then write every row into its four columns.
     pub(crate) fn fill_columns(&self, out: &mut PairColumns) -> Result<(), Error> {
         let total = self.rows();
-        out.i.clear();
-        out.j.clear();
-        out.shift.clear();
-        out.dist2.clear();
-        try_hold(&mut out.i, total)?;
-        try_hold(&mut out.j, total)?;
-        try_hold(&mut out.shift, total)?;
-        try_hold(&mut out.dist2, total)?;
+        out.room_for(total)?;
         // Safety: each column has room for `total` rows.
         unsafe {
             self.write_columns(
@@ -4254,33 +4246,13 @@ impl Plan {
         }
     }
 
-    /// [`Plan::fused`]: every row appended from the tile kernel.
-    fn fused_rows(&self, words: &RowWords) -> Result<Vec<Pair>, Error> {
+    /// [`Plan::fused`]: clear `out`, then write every row into it from the
+    /// tile kernel.
+    fn fused_pairs(&self, words: &RowWords, out: &mut Vec<Pair>) -> Result<(), Error> {
         let _timer = crate::pop::JobTimer::new();
         let guess = self.fused_guess();
-        let mut out: Vec<Pair> = Vec::new();
-        try_hold(&mut out, guess)?;
-        advise_huge(&mut out);
+        room_for(out, guess)?;
         let ahead = ahead(guess, std::mem::size_of::<Pair>());
-        let n = self.fused_sink::<false, _>(words, &mut out, ahead);
-        // Safety: every row below `n` is written.
-        unsafe { out.set_len(n) };
-        Ok(out)
-    }
-
-    /// [`pairs_within_into`]: fill `out`, growing it only when it is short.
-    fn fused_into_vec(&self, words: &RowWords, out: &mut Vec<Pair>) -> Result<(), Error> {
-        let _timer = crate::pop::JobTimer::new();
-        let guess = self.fused_guess();
-        if !reservation_fits::<Pair>(guess) {
-            return Err(Error::TooManyImages);
-        }
-        out.clear();
-        if out.capacity() < guess {
-            try_hold(out, guess - out.len())?;
-        }
-        advise_huge(out);
-        let ahead = ahead(out.capacity(), std::mem::size_of::<Pair>());
         let n = self.fused_sink::<false, _>(words, out, ahead);
         // Safety: every row below `n` is written.
         unsafe { out.set_len(n) };
@@ -4604,15 +4576,7 @@ impl Plan {
         if !columns_fit(guess) {
             return self.search().fill_columns(out);
         }
-        out.i.clear();
-        out.j.clear();
-        out.shift.clear();
-        out.dist2.clear();
-        try_hold(&mut out.i, guess)?;
-        try_hold(&mut out.j, guess)?;
-        try_hold(&mut out.shift, guess)?;
-        try_hold(&mut out.dist2, guess)?;
-        out.advise_huge();
+        out.room_for(guess)?;
         let n = self.fused_sink::<true, _>(&words, out, ahead(guess, COLUMN_BYTES));
         // Safety: every row below `n` is written in every column.
         unsafe {
@@ -5913,6 +5877,89 @@ mod tests {
                         assert!(off == on, "C rows: threads={threads} half={half}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_call_writes_into_the_same_memory() {
+        // Every kernel and writer, on one thread and on several: a call that
+        // finds room for its rows leaves the caller's allocations in place.
+        let mut state = 0x3c6e_f372_fe94_f82bu64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let sim = Cell::ortho(18.0, 17.0, 19.0).unwrap();
+        let xyz: Vec<[f64; 3]> = (0..2000)
+            .map(|_| sim.cartesian([unit(), unit(), unit()]))
+            .collect();
+        for path in crate::simd::paths_to_compare() {
+            for threads in [1, 4] {
+                for half in [false, true] {
+                    let what = format!("{path:?} threads={threads} half={half}");
+                    on_threads(threads, || {
+                        let _guard = crate::simd::force(path);
+                        let want = pairs_within(&xyz, &sim, 4.0, None, None, half).unwrap();
+                        let (mut rows, mut cols) = (Vec::new(), PairColumns::default());
+                        let mut first = None;
+                        for _ in 0..3 {
+                            pairs_within_into(&xyz, &sim, 4.0, None, None, half, &mut rows)
+                                .unwrap();
+                            pairs_within_columns(&xyz, &sim, 4.0, None, None, half, &mut cols)
+                                .unwrap();
+                            assert!(rows == want, "{what}: rows differ");
+                            assert_eq!(cols.len(), want.len(), "{what}");
+                            let held = (
+                                (rows.as_ptr(), rows.capacity()),
+                                (cols.i.as_ptr(), cols.i.capacity()),
+                                (cols.j.as_ptr(), cols.j.capacity()),
+                                (cols.shift.as_ptr(), cols.shift.capacity()),
+                                (cols.dist2.as_ptr(), cols.dist2.capacity()),
+                            );
+                            assert_eq!(*first.get_or_insert(held), held, "{what}");
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rank_reserves_rows_for_the_points_it_keeps() {
+        // A 16 x 16 x 16 lattice in a box of four bins a side, and a rank
+        // that keeps the eighth of it in the lower corner, two bins a side.
+        let sim = Cell::ortho(18.0, 18.0, 18.0).unwrap();
+        let at = |k: usize| (k as f64 + 0.5) * 1.125;
+        let xyz: Vec<[f64; 3]> = (0..4096)
+            .map(|k| [at(k % 16), at(k / 16 % 16), at(k / 256)])
+            .collect();
+        let mask: Vec<bool> = xyz.iter().map(|p| p.iter().all(|&x| x < 9.0)).collect();
+        assert_eq!(mask.iter().filter(|&&on| on).count(), 512);
+        for threads in [1, 4] {
+            for half in [false, true] {
+                let what = format!("threads={threads} half={half}");
+                let rows = |mask: Option<&[bool]>| {
+                    on_threads(threads, || {
+                        pairs_within(&xyz, &sim, 4.0, mask, None, half).unwrap()
+                    })
+                };
+                let (all, own) = (rows(None), rows(Some(&mask)));
+                let kept: Vec<Pair> = all
+                    .iter()
+                    .filter(|p| mask[p.i] && mask[p.j])
+                    .copied()
+                    .collect();
+                assert_eq!(row_keys(&own), row_keys(&kept), "{what}");
+                // An eighth, and the constant slack of a guess (64 rows).
+                assert!(
+                    own.capacity() <= all.capacity() / 8 + 64 + 1,
+                    "{what}: room for {} rows of {}",
+                    own.capacity(),
+                    all.capacity()
+                );
             }
         }
     }
