@@ -63,6 +63,11 @@ features = ["popcnt"]
 reason = "Order of a long CSR row, by one bit a column. Called only when the CPU reports POPCNT; the plain twin counts the same bits."
 
 [[allow]]
+symbol = 'linkcell::.*long_popcnt.*'
+features = ["popcnt"]
+reason = "Order of a long row by neighbour index and shift, by one bit an index. Called only when the CPU reports POPCNT; the plain twin counts the same bits."
+
+[[allow]]
 symbol = 'linkcell::.*sift_avx512.*'
 features = ["avx512f", "avx512vl", "avx2", "avx", "popcnt"]
 reason = "AVX-512 row walk: picks slots and runs. The scalar expression gives every reported distance."
