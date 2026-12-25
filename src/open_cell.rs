@@ -14,8 +14,18 @@ use std::sync::{Arc, Mutex};
 
 use crate::bins::certify;
 use crate::cell::periodic_face_collapsed;
-use crate::pairs::{keep_half, Pair};
+use crate::pairs::sift::Plans;
+use crate::pairs::{in_pool, keep_half, try_hold, Pair};
+use crate::simd::Path;
 use crate::{Cell, Error};
+
+#[path = "open_walk.rs"]
+mod open_walk;
+
+use open_walk::{image_vector, shift_vector, Slots, Walk};
+#[cfg(feature = "capi")]
+pub(crate) use open_walk::{Dest, OpenRows};
+pub(crate) use open_walk::{Hit, Hits, RowScratch};
 
 const MAX_CELLS: i64 = 16_777_216;
 const MAX_IMAGES: i64 = 1 << 24;
@@ -179,22 +189,7 @@ pub fn pairs_within_pbc(
     cell: &Cell,
     query: &PbcQuery<'_>,
 ) -> Result<Vec<Pair>, Error> {
-    if !query.cutoff.is_finite() || query.cutoff <= 0.0 {
-        return Err(Error::BadCutoff);
-    }
-    if xyz.is_empty() {
-        return Err(Error::Empty);
-    }
-    if let Some(mask) = query.mask {
-        if mask.len() != xyz.len() {
-            return Err(Error::MaskLen);
-        }
-    }
-    for point in xyz {
-        if !point[0].is_finite() || !point[1].is_finite() || !point[2].is_finite() {
-            return Err(Error::NonFinite);
-        }
-    }
+    check(xyz, query)?;
     if query.periodic == [true, true, true] {
         if periodic_face_collapsed(cell, query.periodic) {
             return Err(Error::Degenerate);
@@ -217,14 +212,111 @@ pub fn pairs_within_pbc(
         }
         return Ok(rows);
     }
-    let binning = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
-    let cell = &binning;
+    open_hits(xyz, cell, query, |hits| hits.into_pairs(query.half))?
+}
+
+/// The argument checks of [`pairs_within_pbc`].
+pub(crate) fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error> {
+    if !query.cutoff.is_finite() || query.cutoff <= 0.0 {
+        return Err(Error::BadCutoff);
+    }
+    if xyz.is_empty() {
+        return Err(Error::Empty);
+    }
+    if let Some(mask) = query.mask {
+        if mask.len() != xyz.len() {
+            return Err(Error::MaskLen);
+        }
+    }
+    for point in xyz {
+        if !point[0].is_finite() || !point[1].is_finite() || !point[2].is_finite() {
+            return Err(Error::NonFinite);
+        }
+    }
+    Ok(())
+}
+
+/// The half list of a query with an open axis, handed to `take` on the
+/// pool that searched it. `query.half` says whether the caller will write
+/// the other side of each pair, which some shifts do not have. The
+/// arguments have passed the checks of [`check`].
+pub(crate) fn open_hits<R: Send>(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    query: &PbcQuery<'_>,
+    take: impl FnOnce(Hits) -> R + Send,
+) -> Result<R, Error> {
+    in_pool(placing(xyz.len()), || placed_hits(xyz, cell, query, take))
+}
+
+fn placed_hits<R: Send>(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    query: &PbcQuery<'_>,
+    take: impl FnOnce(Hits) -> R + Send,
+) -> Result<R, Error> {
+    let cell = &cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
     let frame = place(xyz, cell, query)?;
     if frame.n_active == 0 {
-        return Ok(Vec::new());
+        return Ok(take(Hits::default()));
     }
     let stencil = stencil_for(&frame, cell, query)?;
-    walk(&frame, cell, &stencil, query)
+    let Some(slots) = Slots::new(&frame, cell, stencil.key.repeats, strict_cut2(query))? else {
+        return Ok(take(walk(&frame, cell, &stencil, query)?));
+    };
+    let walk = Walk {
+        frame: &frame,
+        cell,
+        stencil: &stencil,
+        slots: &slots,
+        exclude_self: query.exclude_self_images,
+        path: crate::simd::select(),
+    };
+    let guess = walk.guess(query.cutoff);
+    in_pool(guess, || walk.hits(guess).map(take))
+}
+
+/// Atoms from which they are put in their bins on several threads.
+const SPLIT_ATOMS: usize = 16384;
+
+/// The pairs to ask [`in_pool`] for before `n` atoms are placed: none when
+/// one thread places them.
+fn placing(n: usize) -> usize {
+    if n < SPLIT_ATOMS {
+        0
+    } else {
+        n.saturating_mul(8)
+    }
+}
+
+/// Jobs that `n` atoms are placed in.
+fn placing_jobs(n: usize) -> usize {
+    #[cfg(feature = "parallel")]
+    if n >= SPLIT_ATOMS && rayon::current_thread_index().is_some() {
+        return 4 * crate::pool_width();
+    }
+    let _ = n;
+    1
+}
+
+/// `work` of each job, in order.
+fn each_job<J: Send, R: Send>(jobs: Vec<J>, work: impl Fn(J) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    if jobs.len() > 1 && crate::pool_width() > 1 {
+        use rayon::prelude::*;
+        return jobs.into_par_iter().map(work).collect();
+    }
+    jobs.into_iter().map(work).collect()
+}
+
+/// The bound that a squared distance in the list is below.
+fn strict_cut2(query: &PbcQuery<'_>) -> f64 {
+    let cut2 = query.cutoff * query.cutoff;
+    if query.closed {
+        next_up(cut2)
+    } else {
+        cut2
+    }
 }
 
 /// Lattice used to bin `periodic`.
@@ -398,18 +490,35 @@ struct Frame {
     any_image: bool,
 }
 
-struct Link {
-    dst: u32,
+/// The bins one image of the frame can pair a bin with, as offsets from
+/// that bin.
+struct Image {
     shift: [i32; 3],
+    /// Least and largest offset on each axis.
+    lo: [i32; 3],
+    hi: [i32; 3],
+    /// Where its runs end. They start where those of the image before end.
+    end: usize,
 }
 
+/// Offsets `lo..=hi` on x, at one offset on y and z.
+struct Run {
+    dy: i32,
+    dz: i32,
+    lo: i32,
+    hi: i32,
+}
+
+/// Partner bins. The gap between two bins depends on their offset and the
+/// shift and not on where they sit, so one table serves every bin, and its
+/// size does not follow the number of bins.
 struct Stencil {
     key: Key,
-    off: Vec<u32>,
-    links: Vec<Link>,
-    /// The partner rows of a fully open frame. `None` when `links` holds
+    images: Vec<Image>,
+    runs: Vec<Run>,
+    /// The partner rows of a fully open frame. `None` when `images` holds
     /// the stencil.
-    open: Option<OpenRows>,
+    open: Option<OpenReach>,
 }
 
 /// Partner bins of a fully open frame, one row of `dx` per `(dy, dz)`.
@@ -418,7 +527,7 @@ struct Stencil {
 /// `|dx|` within reach on that row, or -1 when no bin of the row is. Rows
 /// past `ext` are not stored. A frame that spans more bins on y or z
 /// needs a wider table, unless `ext` already covers `reach` on that axis.
-struct OpenRows {
+struct OpenReach {
     reach: i32,
     ext: [i32; 2],
     width: Vec<i32>,
@@ -452,11 +561,12 @@ fn floor_i32(value: f64) -> Result<i32, Error> {
     if !value.is_finite() {
         return Err(Error::Overflow);
     }
-    let floored = value.floor();
-    if floored < i32::MIN as f64 || floored > i32::MAX as f64 {
+    if !(-2147483648.0..2147483648.0).contains(&value) {
         return Err(Error::Overflow);
     }
-    Ok(floored as i32)
+    // `f64::floor` is a library call without SSE4.1.
+    let whole = value as i32;
+    Ok(whole - i32::from(f64::from(whole) > value))
 }
 
 fn mul_columns(h: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
@@ -510,35 +620,48 @@ fn repeats_of(cell: &Cell, periodic: [bool; 3], cutoff: f64) -> Result<[i32; 3],
     Ok(repeats)
 }
 
-fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, Error> {
-    let edge = bin_edge(query.cell_hint, query.cutoff);
+/// The bins and images of some atoms.
+struct Placed {
+    lo: [i32; 3],
+    hi: [i32; 3],
+    active: usize,
+    any_image: bool,
+}
+
+/// Atoms `first..first + pos.len()` of [`place`].
+fn place_some(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    query: &PbcQuery<'_>,
+    edge: f64,
+    (first, pos, image, bins): PlaceJob<'_>,
+) -> Result<Placed, Error> {
     let periodic = query.periodic;
     let open = periodic == [false, false, false];
-    let n = xyz.len();
-    let mut pos = vec![[0.0; 3]; n];
-    let mut image = vec![[0i32; 3]; n];
-    let mut bins = vec![[0i32; 3]; n];
-    let mut active = Vec::with_capacity(n);
-    let mut any_image = false;
-    let mut lo = [i32::MAX; 3];
-    let mut hi = [i32::MIN; 3];
-    for (index, point) in xyz.iter().enumerate() {
-        if query.mask.is_some_and(|mask| !mask[index]) {
+    let mut out = Placed {
+        lo: [i32::MAX; 3],
+        hi: [i32::MIN; 3],
+        active: 0,
+        any_image: false,
+    };
+    for at in 0..pos.len() {
+        if query.mask.is_some_and(|mask| !mask[first + at]) {
             continue;
         }
+        let point = xyz[first + at];
         let located = if open {
-            *point
+            point
         } else {
-            let frac = unwrapped_frac(cell, *point);
+            let frac = unwrapped_frac(cell, point);
             let mut folded = frac;
             for axis in 0..3 {
                 if !periodic[axis] {
                     continue;
                 }
                 let whole = floor_i32(frac[axis])?;
-                image[index][axis] = whole;
+                image[at][axis] = whole;
                 if whole != 0 {
-                    any_image = true;
+                    out.any_image = true;
                 }
                 folded[axis] = frac[axis] - f64::from(whole);
             }
@@ -547,16 +670,55 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         if !located[0].is_finite() || !located[1].is_finite() || !located[2].is_finite() {
             return Err(Error::NonFinite);
         }
-        pos[index] = *point;
+        pos[at] = point;
         for axis in 0..3 {
             let bin = floor_i32(located[axis] / edge)?;
-            bins[index][axis] = bin;
-            lo[axis] = lo[axis].min(bin);
-            hi[axis] = hi[axis].max(bin);
+            bins[at][axis] = bin;
+            out.lo[axis] = out.lo[axis].min(bin);
+            out.hi[axis] = out.hi[axis].max(bin);
         }
-        active.push(index);
+        out.active += 1;
     }
-    if active.is_empty() {
+    Ok(out)
+}
+
+/// First atom, and the positions, images, and bins to set.
+type PlaceJob<'a> = (
+    usize,
+    &'a mut [[f64; 3]],
+    &'a mut [[i32; 3]],
+    &'a mut [[i32; 3]],
+);
+
+fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, Error> {
+    let edge = bin_edge(query.cell_hint, query.cutoff);
+    let n = xyz.len();
+    let mut pos = vec![[0.0; 3]; n];
+    let mut image = vec![[0i32; 3]; n];
+    let mut bins = vec![[0i32; 3]; n];
+    let share = n.div_ceil(placing_jobs(n)).max(1);
+    let jobs = pos
+        .chunks_mut(share)
+        .zip(image.chunks_mut(share))
+        .zip(bins.chunks_mut(share))
+        .enumerate()
+        .map(|(t, ((pos, image), bins))| (t * share, pos, image, bins))
+        .collect();
+    let mut n_active = 0;
+    let mut any_image = false;
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for some in each_job(jobs, |job| place_some(xyz, cell, query, edge, job)) {
+        // The error of the first atom that has one.
+        let some = some?;
+        n_active += some.active;
+        any_image |= some.any_image;
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(some.lo[axis]);
+            hi[axis] = hi[axis].max(some.hi[axis]);
+        }
+    }
+    if n_active == 0 {
         return Ok(Frame {
             pos,
             image,
@@ -583,30 +745,33 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         }
     }
     let ncell = ncell as usize;
-    let mut count = vec![0u32; ncell];
-    let mut which = vec![0u32; active.len()];
-    for (slot, &index) in active.iter().enumerate() {
-        let local = [
-            bins[index][0] - lo[0],
-            bins[index][1] - lo[1],
-            bins[index][2] - lo[2],
-        ];
+    // Counted one place late, so that the running sum gives each bin its
+    // start, and filling it moves that to its end: the next bin's start.
+    let mut off = vec![0u32; ncell + 2];
+    let mut which = vec![MASKED; n];
+    for (index, bin) in bins.iter().enumerate() {
+        if query.mask.is_some_and(|mask| !mask[index]) {
+            continue;
+        }
+        let local = [bin[0] - lo[0], bin[1] - lo[1], bin[2] - lo[2]];
         let flat = ((local[2] as usize * dims[1] as usize) + local[1] as usize) * dims[0] as usize
             + local[0] as usize;
-        which[slot] = flat as u32;
-        count[flat] += 1;
+        which[index] = flat as u32;
+        off[flat + 2] += 1;
     }
-    let mut off = vec![0u32; ncell + 1];
-    for cell_index in 0..ncell {
-        off[cell_index + 1] = off[cell_index] + count[cell_index];
+    for bin in 2..ncell + 2 {
+        off[bin] += off[bin - 1];
     }
-    let mut cursor = off.clone();
-    let mut occ = vec![0u32; active.len()];
-    for (slot, &index) in active.iter().enumerate() {
-        let at = cursor[which[slot] as usize];
-        occ[at as usize] = index as u32;
-        cursor[which[slot] as usize] = at + 1;
+    let mut occ = vec![0u32; n_active];
+    for (index, &bin) in which.iter().enumerate() {
+        if bin == MASKED {
+            continue;
+        }
+        let at = &mut off[bin as usize + 1];
+        occ[*at as usize] = index as u32;
+        *at += 1;
     }
+    off.truncate(ncell + 1);
     Ok(Frame {
         pos,
         image,
@@ -615,7 +780,7 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         origin: lo,
         dims,
         edge,
-        n_active: active.len(),
+        n_active,
         any_image,
     })
 }
@@ -677,19 +842,6 @@ fn local_of(flat: usize, dims: [i32; 3]) -> [i32; 3] {
     [x, y, z]
 }
 
-fn flat_of(local: [i32; 3], dims: [i32; 3]) -> Option<usize> {
-    if local[0] < 0 || local[1] < 0 || local[2] < 0 {
-        return None;
-    }
-    if local[0] >= dims[0] || local[1] >= dims[1] || local[2] >= dims[2] {
-        return None;
-    }
-    Some(
-        ((local[2] as usize * dims[1] as usize) + local[1] as usize) * dims[0] as usize
-            + local[0] as usize,
-    )
-}
-
 fn build_stencil(
     frame: &Frame,
     cell: &Cell,
@@ -697,10 +849,15 @@ fn build_stencil(
     key: Key,
 ) -> Result<Stencil, Error> {
     let repeats = key.repeats;
-    let ncell = frame.off.len() - 1;
     let edge = frame.edge;
-    let reach = stencil_reach(query.cutoff, edge)?;
-    let mut shifts = Vec::new();
+    let reach = i64::from(stencil_reach(query.cutoff, edge)?);
+    let far = (0..3).fold(0.0f64, |far, a| {
+        let first = f64::from(frame.origin[a]);
+        far.max(first.abs())
+            .max((first + f64::from(frame.dims[a])).abs())
+    });
+    let mut images = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
     for sa in -repeats[0]..=repeats[0] {
         for sb in -repeats[1]..=repeats[1] {
             for sc in -repeats[2]..=repeats[2] {
@@ -710,72 +867,70 @@ fn build_stencil(
                 } else {
                     cell.lattice_shift(sa, sb, sc)
                 };
-                shifts.push((shift, delta));
-            }
-        }
-    }
-    let scan_all = (ncell as u64).saturating_mul(shifts.len() as u64) <= 250_000;
-    let mut off = vec![0u32; ncell + 1];
-    let mut links = Vec::new();
-    for src in 0..ncell {
-        let src_local = local_of(src, frame.dims);
-        for &(shift, delta) in &shifts {
-            if scan_all {
-                for dst in 0..ncell {
-                    let dst_local = local_of(dst, frame.dims);
-                    if cells_too_far(
-                        src_local,
-                        dst_local,
-                        frame.origin,
-                        edge,
-                        delta,
-                        query.cutoff,
-                    ) {
-                        continue;
-                    }
-                    links.push(Link {
-                        dst: dst as u32,
-                        shift,
-                    });
+                // Offsets between two bins of the frame that this image can
+                // bring within reach. Most images of a slanted cell have none.
+                let mut from = [0i64; 3];
+                let mut to = [0i64; 3];
+                let mut span = far * edge;
+                for a in 0..3 {
+                    let center = -(delta[a] / edge).round() as i64;
+                    let most = i64::from(frame.dims[a]) - 1;
+                    from[a] = center.saturating_sub(reach).max(-most);
+                    to[a] = center.saturating_add(reach).min(most);
+                    span = span.max(delta[a].abs());
                 }
-            } else {
-                let center = [
-                    src_local[0] - (delta[0] / edge).round() as i32,
-                    src_local[1] - (delta[1] / edge).round() as i32,
-                    src_local[2] - (delta[2] / edge).round() as i32,
-                ];
-                for dz in -reach..=reach {
-                    for dy in -reach..=reach {
-                        for dx in -reach..=reach {
-                            let dst_local = [center[0] + dx, center[1] + dy, center[2] + dz];
-                            let Some(dst) = flat_of(dst_local, frame.dims) else {
-                                continue;
-                            };
-                            if cells_too_far(
-                                src_local,
-                                dst_local,
-                                frame.origin,
-                                edge,
-                                delta,
-                                query.cutoff,
-                            ) {
-                                continue;
-                            }
-                            links.push(Link {
-                                dst: dst as u32,
-                                shift,
-                            });
+                if (0..3).any(|a| from[a] > to[a]) {
+                    continue;
+                }
+                let (from, to) = (from.map(|v| v as i32), to.map(|v| v as i32));
+                // An atom lies in its bin but for the rounding of its
+                // coordinate over the edge.
+                let cutoff = query.cutoff + 16.0 * f64::EPSILON * span;
+                let near = |dx: i32, dy: i32, dz: i32| {
+                    !cells_too_far([0; 3], [dx, dy, dz], [0; 3], edge, delta, cutoff)
+                };
+                let first = runs.len();
+                let mut lo = [i32::MAX; 3];
+                let mut hi = [i32::MIN; 3];
+                for dz in from[2]..=to[2] {
+                    for dy in from[1]..=to[1] {
+                        // The gap falls and then grows along x.
+                        let Some(x0) = (from[0]..=to[0]).find(|&dx| near(dx, dy, dz)) else {
+                            continue;
+                        };
+                        let x1 = (x0..=to[0]).rev().find(|&dx| near(dx, dy, dz));
+                        let x1 = x1.unwrap_or(x0);
+                        try_hold(&mut runs, 1)?;
+                        runs.push(Run {
+                            dy,
+                            dz,
+                            lo: x0,
+                            hi: x1,
+                        });
+                        for (a, (low, high)) in
+                            [(x0, x1), (dy, dy), (dz, dz)].into_iter().enumerate()
+                        {
+                            lo[a] = lo[a].min(low);
+                            hi[a] = hi[a].max(high);
                         }
                     }
                 }
+                if runs.len() > first {
+                    try_hold(&mut images, 1)?;
+                    images.push(Image {
+                        shift,
+                        lo,
+                        hi,
+                        end: runs.len(),
+                    });
+                }
             }
         }
-        off[src + 1] = links.len() as u32;
     }
     Ok(Stencil {
         key,
-        off,
-        links,
+        images,
+        runs,
         open: None,
     })
 }
@@ -808,9 +963,9 @@ fn build_open_stencil(edge: f64, cutoff: f64, key: Key, need: [i32; 2]) -> Resul
     }
     Ok(Stencil {
         key,
-        off: Vec::new(),
-        links: Vec::new(),
-        open: Some(OpenRows { reach, ext, width }),
+        images: Vec::new(),
+        runs: Vec::new(),
+        open: Some(OpenReach { reach, ext, width }),
     })
 }
 
@@ -836,6 +991,37 @@ fn row_width(dy: i32, dz: i32, reach: i32, edge: f64, cutoff: f64) -> i32 {
 }
 
 impl Stencil {
+    /// `visit` of each partner bin of bin `src` of a frame of `dims` bins,
+    /// with the shift that brings it near: shift by shift, and for each in
+    /// ascending order of the bins.
+    #[inline(always)]
+    fn partners(&self, src: usize, dims: [i32; 3], mut visit: impl FnMut(usize, [i32; 3])) {
+        let at = local_of(src, dims);
+        if let Some(open) = &self.open {
+            return open_partners(dims, open, at, |dst| visit(dst, [0; 3]));
+        }
+        let mut first = 0;
+        for image in &self.images {
+            let runs = &self.runs[first..image.end];
+            first = image.end;
+            if (0..3).any(|a| at[a] + image.hi[a] < 0 || at[a] + image.lo[a] >= dims[a]) {
+                continue;
+            }
+            for run in runs {
+                let (y, z) = (at[1] + run.dy, at[2] + run.dz);
+                if y < 0 || y >= dims[1] || z < 0 || z >= dims[2] {
+                    continue;
+                }
+                let row = (z as usize * dims[1] as usize + y as usize) * dims[0] as usize;
+                let from = (at[0] + run.lo).max(0);
+                let to = (at[0] + run.hi).min(dims[0] - 1);
+                for x in from..=to {
+                    visit(row + x as usize, image.shift);
+                }
+            }
+        }
+    }
+
     fn covers(&self, frame: &Frame) -> bool {
         let Some(open) = &self.open else {
             return true;
@@ -932,53 +1118,39 @@ pub(crate) fn next_up(x: f64) -> f64 {
     f64::from_bits(x.to_bits() + 1)
 }
 
-fn accept(dist2: f64, cut2: f64, closed: bool) -> bool {
-    if closed {
-        dist2 <= cut2
-    } else {
-        dist2 < cut2
-    }
-}
-
+/// The walk of a frame whose reported shifts may not fit an `i32`: every
+/// pair of atoms of two partner bins is formed, and one that does not fit
+/// is an error even past the cutoff.
 fn walk(
     frame: &Frame,
     cell: &Cell,
     stencil: &Stencil,
     query: &PbcQuery<'_>,
-) -> Result<Vec<Pair>, Error> {
-    let cut2 = query.cutoff * query.cutoff;
-    let mut rows = Vec::new();
-    if let Some(open) = &stencil.open {
-        walk_open(frame, open, query, cut2, &mut rows);
-        return Ok(rows);
-    }
-    let ncell = frame.off.len() - 1;
-    for src in 0..ncell {
+) -> Result<Hits, Error> {
+    let cut2 = strict_cut2(query);
+    let mut hits = Vec::new();
+    let mut partners = Vec::new();
+    for src in 0..frame.off.len() - 1 {
         let src_atoms = &frame.occ[frame.off[src] as usize..frame.off[src + 1] as usize];
         if src_atoms.is_empty() {
             continue;
         }
-        for link in &stencil.links[stencil.off[src] as usize..stencil.off[src + 1] as usize] {
+        partners.clear();
+        stencil.partners(src, frame.dims, |dst, shift| partners.push((dst, shift)));
+        for &(dst, shift) in &partners {
+            let dst_atoms = &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize];
             pair_bins(
-                frame,
-                cell,
-                query,
-                cut2,
-                src_atoms,
-                link.dst as usize,
-                link.shift,
-                &mut rows,
+                frame, cell, query, cut2, src_atoms, dst_atoms, shift, &mut hits,
             )?;
         }
     }
-    Ok(rows)
+    Ok(Hits::of(hits))
 }
 
 /// The partner bins of the bin at `[x, y, z]`: its partner rows clipped
-/// to the frame, in ascending flat order, which is the order of a
-/// per-bin link list.
+/// to the frame, in ascending flat order.
 #[inline(always)]
-fn open_partners(dims: [i32; 3], open: &OpenRows, at: [i32; 3], mut visit: impl FnMut(usize)) {
+fn open_partners(dims: [i32; 3], open: &OpenReach, at: [i32; 3], mut visit: impl FnMut(usize)) {
     let [x, y, z] = at;
     let [ey, ez] = open.ext;
     let stride = (2 * ey + 1) as usize;
@@ -1004,83 +1176,6 @@ fn open_partners(dims: [i32; 3], open: &OpenRows, at: [i32; 3], mut visit: impl 
     }
 }
 
-/// Each source bin visits its [`open_partners`].
-fn walk_open(
-    frame: &Frame,
-    open: &OpenRows,
-    query: &PbcQuery<'_>,
-    cut2: f64,
-    rows: &mut Vec<Pair>,
-) {
-    let dims = frame.dims;
-    let mut src = 0usize;
-    for z in 0..dims[2] {
-        for y in 0..dims[1] {
-            for x in 0..dims[0] {
-                let src_atoms = &frame.occ[frame.off[src] as usize..frame.off[src + 1] as usize];
-                src += 1;
-                if src_atoms.is_empty() {
-                    continue;
-                }
-                open_partners(dims, open, [x, y, z], |dst| {
-                    let dst_atoms =
-                        &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize];
-                    pair_open_bins(frame, query, cut2, src_atoms, dst_atoms, rows);
-                });
-            }
-        }
-    }
-}
-
-/// [`pair_bins`] with no shift and no images. A bin lists its atoms in
-/// ascending index, so the partners `j > i` are a suffix of `dst_atoms`.
-#[inline(always)]
-fn pair_open_bins(
-    frame: &Frame,
-    query: &PbcQuery<'_>,
-    cut2: f64,
-    src_atoms: &[u32],
-    dst_atoms: &[u32],
-    rows: &mut Vec<Pair>,
-) {
-    for &ia in src_atoms {
-        let i = ia as usize;
-        let start = match (dst_atoms.first(), dst_atoms.last()) {
-            (Some(&first), _) if first > ia => 0,
-            (_, Some(&last)) if last > ia => dst_atoms.partition_point(|&ja| ja <= ia),
-            _ => continue,
-        };
-        let pi = frame.pos[i];
-        for &ja in &dst_atoms[start..] {
-            let j = ja as usize;
-            let pj = frame.pos[j];
-            // The zero shift [`pair_bins`] adds can only flip the sign of
-            // a zero difference, which squares to the same `dist2` bits.
-            let dx = pj[0] - pi[0];
-            let dy = pj[1] - pi[1];
-            let dz = pj[2] - pi[2];
-            let dist2 = dx * dx + dy * dy + dz * dz;
-            if !accept(dist2, cut2, query.closed) {
-                continue;
-            }
-            rows.push(Pair {
-                i,
-                j,
-                shift: [0; 3],
-                dist2,
-            });
-            if !query.half {
-                rows.push(Pair {
-                    i: j,
-                    j: i,
-                    shift: [0; 3],
-                    dist2,
-                });
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn pair_bins(
@@ -1089,69 +1184,38 @@ fn pair_bins(
     query: &PbcQuery<'_>,
     cut2: f64,
     src_atoms: &[u32],
-    dst: usize,
+    dst_atoms: &[u32],
     shift: [i32; 3],
-    rows: &mut Vec<Pair>,
+    hits: &mut Vec<Hit>,
 ) -> Result<(), Error> {
-    let dst_atoms = &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize];
-    if dst_atoms.is_empty() {
-        return Ok(());
-    }
-    for &ia in src_atoms {
-        let i = ia as usize;
-        let pi = frame.pos[i];
-        for &ja in dst_atoms {
-            let j = ja as usize;
+    for &i in src_atoms {
+        let pi = frame.pos[i as usize];
+        for &j in dst_atoms {
             if i == j && shift == [0, 0, 0] {
                 continue;
             }
-            let reported = reported_shift(frame, i, j, shift)?;
+            let reported = reported_shift(frame, i as usize, j as usize, shift)?;
             if i > j {
                 continue;
             }
-            if i == j && !keep_half(i, j, reported) {
+            if i == j && (query.exclude_self_images || !keep_half(i as usize, j as usize, reported))
+            {
                 continue;
             }
-            if query.exclude_self_images && i == j {
+            let delta = shift_vector(cell, reported);
+            let (_, dist2) = image_vector(frame.pos[j as usize], delta, pi);
+            if dist2 >= cut2 {
                 continue;
             }
-            let pj = frame.pos[j];
-            let delta = if reported == [0, 0, 0] {
-                [0.0; 3]
-            } else {
-                cell.lattice_shift(reported[0], reported[1], reported[2])
-            };
-            let dx = pj[0] + delta[0] - pi[0];
-            let dy = pj[1] + delta[1] - pi[1];
-            let dz = pj[2] + delta[2] - pi[2];
-            let dist2 = dx * dx + dy * dy + dz * dz;
-            if !accept(dist2, cut2, query.closed) {
-                continue;
+            if !query.half {
+                neg_shift(reported).ok_or(Error::Overflow)?;
             }
-            rows.push(Pair {
+            hits.push(Hit {
                 i,
                 j,
                 shift: reported,
                 dist2,
             });
-            if !query.half {
-                let flipped = neg_shift(reported).ok_or(Error::Overflow)?;
-                if i == j {
-                    rows.push(Pair {
-                        i,
-                        j,
-                        shift: flipped,
-                        dist2,
-                    });
-                } else {
-                    rows.push(Pair {
-                        i: j,
-                        j: i,
-                        shift: flipped,
-                        dist2,
-                    });
-                }
-            }
         }
     }
     Ok(())
@@ -1168,9 +1232,12 @@ pub(crate) struct MixedRows {
     stencil: Arc<Stencil>,
     /// Bin of each point, or [`MASKED`].
     bin_of: Vec<u32>,
+    /// The atoms by bin, or `None` when a reported shift may not fit.
+    slots: Option<Slots>,
+    plans: Plans,
     cut2: f64,
-    closed: bool,
     exclude_self: bool,
+    path: Path,
 }
 
 impl MixedRows {
@@ -1181,6 +1248,10 @@ impl MixedRows {
         cell: &Cell,
         query: &PbcQuery<'_>,
     ) -> Result<Option<Self>, Error> {
+        in_pool(placing(xyz.len()), || Self::placed(xyz, cell, query))
+    }
+
+    fn placed(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Option<Self>, Error> {
         let cell = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
         let frame = place(xyz, &cell, query)?;
         if frame.n_active == 0 {
@@ -1188,19 +1259,24 @@ impl MixedRows {
         }
         let stencil = stencil_for(&frame, &cell, query)?;
         let mut bin_of = vec![MASKED; xyz.len()];
-        for bin in 0..frame.off.len() - 1 {
+        let bins = frame.off.len() - 1;
+        for bin in 0..bins {
             for &atom in &frame.occ[frame.off[bin] as usize..frame.off[bin + 1] as usize] {
                 bin_of[atom as usize] = bin as u32;
             }
         }
+        let cut2 = strict_cut2(query);
+        let slots = Slots::new(&frame, &cell, stencil.key.repeats, cut2)?;
         Ok(Some(MixedRows {
             frame,
             cell,
             stencil,
             bin_of,
-            cut2: query.cutoff * query.cutoff,
-            closed: query.closed,
+            slots,
+            plans: Plans::new(bins)?,
+            cut2,
             exclude_self: query.exclude_self_images,
+            path: crate::simd::select(),
         }))
     }
 
@@ -1221,17 +1297,9 @@ impl MixedRows {
                 continue;
             }
             let mut around = 0u64;
-            if let Some(open) = &self.stencil.open {
-                open_partners(frame.dims, open, local_of(src, frame.dims), |dst| {
-                    around += count(dst);
-                });
-            } else {
-                let links = &self.stencil.links
-                    [self.stencil.off[src] as usize..self.stencil.off[src + 1] as usize];
-                for link in links {
-                    around += count(link.dst as usize);
-                }
-            }
+            self.stencil.partners(src, frame.dims, |dst, _| {
+                around += count(dst);
+            });
             total = total.saturating_add(here.saturating_mul(around.saturating_sub(1)));
         }
         total
@@ -1243,7 +1311,7 @@ impl MixedRows {
     /// the shift applied, from the positions as given. `visit` returns
     /// `false` to stop; the result is `false` when it did.
     ///
-    /// [`walk`] tests a pair from its lower point and a self image from
+    /// The list tests a pair from its lower point and a self image from
     /// the side [`keep_half`] keeps, and writes the other row with the
     /// same `dist2`. A row read here from the other side computes that
     /// same expression and negates the vector, so the bits agree.
@@ -1251,6 +1319,7 @@ impl MixedRows {
         &self,
         i: usize,
         half: bool,
+        scratch: &mut RowScratch,
         visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
     ) -> Result<bool, Error> {
         let src = self.bin_of[i];
@@ -1259,82 +1328,55 @@ impl MixedRows {
         }
         let src = src as usize;
         let frame = &self.frame;
-        let pi = frame.pos[i];
-        if let Some(open) = &self.stencil.open {
-            let mut go = true;
-            open_partners(frame.dims, open, local_of(src, frame.dims), |dst| {
-                if !go {
-                    return;
-                }
-                for &ja in &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize] {
-                    let j = ja as usize;
-                    if j == i || (half && j < i) {
-                        continue;
-                    }
-                    let pj = frame.pos[j];
-                    // The walk has `pj - pi` or its negation, which
-                    // squares to the same bits.
-                    let d = [pj[0] - pi[0], pj[1] - pi[1], pj[2] - pi[2]];
-                    let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                    if accept(dist2, self.cut2, self.closed) && !visit(j, [0; 3], d, dist2) {
-                        go = false;
-                        return;
-                    }
-                }
-            });
-            return Ok(go);
+        if let Some(slots) = &self.slots {
+            let walk = Walk {
+                frame,
+                cell: &self.cell,
+                stencil: &self.stencil,
+                slots,
+                exclude_self: self.exclude_self,
+                path: self.path,
+            };
+            return walk.row(i, src, half, &self.plans, scratch, visit);
         }
-        let links =
-            &self.stencil.links[self.stencil.off[src] as usize..self.stencil.off[src + 1] as usize];
-        for link in links {
-            let dst = link.dst as usize;
+        let pi = frame.pos[i];
+        let mut partners = Vec::new();
+        self.stencil
+            .partners(src, frame.dims, |dst, shift| partners.push((dst, shift)));
+        for &(dst, step) in &partners {
             for &ja in &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize] {
                 let j = ja as usize;
-                if j == i && (link.shift == [0, 0, 0] || self.exclude_self) {
+                if j == i && (step == [0, 0, 0] || self.exclude_self) {
                     continue;
                 }
                 if half && j < i {
                     continue;
                 }
                 let pj = frame.pos[j];
-                // `from + lattice_shift(by) - to`: the walk's expression
-                // for the pair it tests.
-                let image = |from: [f64; 3], by: [i32; 3], to: [f64; 3]| {
-                    let delta = if by == [0, 0, 0] {
-                        [0.0; 3]
-                    } else {
-                        self.cell.lattice_shift(by[0], by[1], by[2])
-                    };
-                    [
-                        from[0] + delta[0] - to[0],
-                        from[1] + delta[1] - to[1],
-                        from[2] + delta[2] - to[2],
-                    ]
-                };
-                let flip = |d: [f64; 3]| [-d[0], -d[1], -d[2]];
-                let (shift, d) = match i.cmp(&j) {
+                let (shift, (d, dist2)) = match i.cmp(&j) {
                     std::cmp::Ordering::Less => {
-                        let shift = reported_shift(frame, i, j, link.shift)?;
-                        (shift, image(pj, shift, pi))
+                        let shift = reported_shift(frame, i, j, step)?;
+                        (shift, image_vector(pj, shift_vector(&self.cell, shift), pi))
                     }
                     std::cmp::Ordering::Greater => {
-                        let back = neg_shift(link.shift).ok_or(Error::Overflow)?;
+                        let back = neg_shift(step).ok_or(Error::Overflow)?;
                         let walked = reported_shift(frame, j, i, back)?;
                         let shift = neg_shift(walked).ok_or(Error::Overflow)?;
-                        (shift, flip(image(pi, walked, pj)))
+                        let (d, dist2) = image_vector(pi, shift_vector(&self.cell, walked), pj);
+                        (shift, (d.map(|v| -v), dist2))
                     }
                     std::cmp::Ordering::Equal => {
-                        let shift = link.shift;
+                        let shift = step;
                         if keep_half(i, i, shift) {
-                            (shift, image(pi, shift, pi))
+                            (shift, image_vector(pi, shift_vector(&self.cell, shift), pi))
                         } else {
                             let walked = neg_shift(shift).ok_or(Error::Overflow)?;
-                            (shift, flip(image(pi, walked, pi)))
+                            let (d, dist2) = image_vector(pi, shift_vector(&self.cell, walked), pi);
+                            (shift, (d.map(|v| -v), dist2))
                         }
                     }
                 };
-                let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                if !accept(dist2, self.cut2, self.closed) {
+                if dist2 >= self.cut2 {
                     continue;
                 }
                 if half && j == i && !keep_half(i, i, shift) {
@@ -1346,6 +1388,84 @@ impl MixedRows {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod partner_tests {
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    use super::{
+        build_stencil, cell_for_pbc, cells_too_far, local_of, place, repeats_of, Key, PbcQuery,
+    };
+
+    /// The table gives every bin the partners that a test of all bins under
+    /// all shifts gives it, in the same order.
+    #[test]
+    fn a_table_of_offsets_has_the_partners_of_every_bin() {
+        let mut rng = StdRng::seed_from_u64(71);
+        let mut partners = 0usize;
+        for case in 0..70 {
+            let periodic = [1, 2, 4, 3, 5, 6, 7][case % 7];
+            let periodic = [0, 1, 2].map(|a| periodic >> a & 1 == 1);
+            let mut edge = || rng.random_range(2.0..6.0);
+            let (a, b, c) = (edge(), edge(), edge());
+            let mut lean = || rng.random_range(-6.0..6.0);
+            let rows = [[a, 0.0, 0.0], [lean(), b, 0.0], [lean(), lean(), c]];
+            let cell = cell_for_pbc(rows, [0.0; 3], periodic).unwrap();
+            let xyz: Vec<[f64; 3]> = (0..12)
+                .map(|_| [0; 3].map(|_| rng.random_range(-2.0..5.0)))
+                .collect();
+            let cutoff = rng.random_range(1.2..4.0);
+            let query = PbcQuery::new(periodic, cutoff)
+                .cell_hint(Some(cutoff * rng.random_range(0.6..1.3)));
+            let frame = place(&xyz, &cell, &query).unwrap();
+            let repeats = repeats_of(&cell, periodic, cutoff).unwrap();
+            let key = Key {
+                edge: 0,
+                cut: 0,
+                periodic: [0; 3],
+                origin: frame.origin,
+                dims: frame.dims,
+                repeats,
+                box_bits: [0; 12],
+            };
+            let table = build_stencil(&frame, &cell, &query, key).unwrap();
+            let bins = frame.off.len() - 1;
+            for src in 0..bins {
+                let mut found = Vec::new();
+                table.partners(src, frame.dims, |dst, shift| found.push((dst, shift)));
+                let mut found = found.into_iter().peekable();
+                let far = |dst, shift: [i32; 3], cutoff| {
+                    cells_too_far(
+                        local_of(src, frame.dims),
+                        local_of(dst, frame.dims),
+                        frame.origin,
+                        frame.edge,
+                        cell.lattice_shift(shift[0], shift[1], shift[2]),
+                        cutoff,
+                    )
+                };
+                for sa in -repeats[0]..=repeats[0] {
+                    for sb in -repeats[1]..=repeats[1] {
+                        for sc in -repeats[2]..=repeats[2] {
+                            for dst in 0..bins {
+                                let link = (dst, [sa, sb, sc]);
+                                if found.next_if_eq(&link).is_some() {
+                                    // A gap at the cutoff may round either way.
+                                    assert!(!far(dst, link.1, cutoff + 1.0e-9), "{case}");
+                                    partners += 1;
+                                } else {
+                                    assert!(far(dst, link.1, cutoff), "{case} {src} {link:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+                assert_eq!(found.next(), None, "{case} {src}");
+            }
+        }
+        assert!(partners > 10_000, "{partners}");
     }
 }
 

@@ -584,6 +584,8 @@ Inputs and argument errors match =lc_knearest=, including the non-finite coordin
 * Thread width
 =lc_set_threads(n)= chooses the width of later searches. =n == 0= leaves the width unset: the search starts on the calling thread, and Rayon and OpenMP keep their own widths. =n == 1= runs the whole search on the calling thread and starts no thread. =n < 0= selects one thread. =lc_num_threads= returns the selected width, or the global pool width when the selection is unset.
 
+The threads of an OpenMP program keep spinning for some milliseconds after each parallel loop, and a search that starts in that time shares the cores with them. On eight cores the pair search of 108,000 atoms at 4.5 Å then takes 1.2 to 3 times as long. Set =OMP_WAIT_POLICY=passive= in the environment of a program that calls linkcell right after its own OpenMP loops. The threads then sleep as soon as a loop ends, and the search takes its usual time. The next OpenMP loop has to wake them. =GOMP_SPINCOUNT=0= does the same for GNU OpenMP only, and =KMP_BLOCKTIME=0= for the LLVM and Intel runtimes only. OpenMP reads these variables once, when the program starts.
+
 =lc_set_places(cpus, n)= records CPUs that Rayon workers may use. Every worker may run on any CPU in the list. A pool that has already started keeps the CPUs it was built with. =n <= 0= is ignored.
 
 =lc_for_slabs(n, ctx, cb)= calls =cb(ctx, begin, end)= over disjoint spans of =0..n= on that pool. One thread runs the whole span on the caller. The spans cover =0..n= exactly once.

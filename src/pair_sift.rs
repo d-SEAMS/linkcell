@@ -17,25 +17,28 @@
 //! beyond the cutoff.
 
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 #[cfg(target_arch = "x86_64")]
 use super::gather::{lanes4, PICK4};
-use super::gather::{Cols, Kind, Step};
+pub(crate) use super::gather::{Cols, Kind, Step};
 use super::rows::partner_run;
 use crate::simd::Path;
+use crate::spare::Spare;
 use crate::Error;
 
 /// Slots kept before the caller reads them.
-const HOLD: usize = 256;
+pub(crate) const HOLD: usize = 256;
 
 /// Entries past the last slot that a wide store may write.
 const SLACK: usize = 8;
 
 /// The slots of part of a row that pass the test, and where the row goes
 /// on.
-pub(super) struct Sift {
+pub(crate) struct Sift {
     /// Only the first `len` entries are written.
-    slots: [MaybeUninit<u32>; HOLD + SLACK],
+    slots: Kept,
     len: usize,
     /// Which step the slots came from, and the length after each. Only the
     /// first `parts` entries are written, one for each step that kept a
@@ -48,33 +51,33 @@ pub(super) struct Sift {
 
 /// What the row of one atom is tested against.
 #[derive(Clone, Copy)]
-pub(super) struct Target<'a> {
-    pub(super) cols: Cols,
+pub(crate) struct Target<'a> {
+    pub(crate) cols: Cols,
     /// Slot offsets of the bins `cols` holds.
-    pub(super) offsets: &'a [usize],
-    pub(super) steps: &'a [Step],
+    pub(crate) offsets: &'a [usize],
+    pub(crate) steps: &'a [Step],
     /// The numbers of the steps to read, ascending, or `None` for all.
-    pub(super) near: Option<&'a [u32]>,
+    pub(crate) near: Option<&'a [u32]>,
     /// The atom's bin, position, and number.
-    pub(super) bin: usize,
-    pub(super) p: [f64; 3],
-    pub(super) i: u32,
-    pub(super) cut2: f64,
+    pub(crate) bin: usize,
+    pub(crate) p: [f64; 3],
+    pub(crate) i: u32,
+    pub(crate) cut2: f64,
     /// Keep `j >= i` alone.
-    pub(super) half: bool,
+    pub(crate) half: bool,
 }
 
 /// The atom of a row as one run is read: its position, less the run's
 /// shift for a source run, and the shift a target run's slots take.
 #[derive(Clone, Copy)]
-pub(super) struct Probe {
+pub(crate) struct Probe {
     p: [f64; 3],
     shift: Option<[f64; 3]>,
 }
 
 impl Probe {
     #[inline(always)]
-    pub(super) fn new(p: [f64; 3], step: &Step) -> Self {
+    pub(crate) fn new(p: [f64; 3], step: &Step) -> Self {
         let s = step.shift;
         match step.kind {
             Kind::Plain => Probe { p, shift: None },
@@ -86,9 +89,19 @@ impl Probe {
         }
     }
 
+    /// An atom at `p` read against slots at `q + by`, which is `q - -by`
+    /// to the last bit.
+    #[inline(always)]
+    pub(crate) fn onto(p: [f64; 3], by: [f64; 3]) -> Self {
+        Probe {
+            p,
+            shift: Some([-by[0], -by[1], -by[2]]),
+        }
+    }
+
     /// `q - p` and its squared length, for the slot at `q`.
     #[inline(always)]
-    pub(super) fn entry(&self, mut q: [f64; 3]) -> ([f64; 3], f64) {
+    pub(crate) fn entry(&self, mut q: [f64; 3]) -> ([f64; 3], f64) {
         if let Some(s) = self.shift {
             q = [q[0] - s[0], q[1] - s[1], q[2] - s[2]];
         }
@@ -98,7 +111,7 @@ impl Probe {
 }
 
 impl Sift {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Sift {
             slots: [MaybeUninit::uninit(); HOLD + SLACK],
             len: 0,
@@ -110,7 +123,7 @@ impl Sift {
 
     /// The slots kept, by the number of the step they came from.
     #[inline]
-    pub(super) fn parts(&self) -> impl Iterator<Item = (usize, &[u32])> {
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &[u32])> {
         let mut from = 0;
         self.ends[..self.parts].iter().map(move |end| {
             // Safety: `sift` wrote the first `parts` entries, whose lengths
@@ -130,7 +143,7 @@ impl Sift {
     /// Replace the slots kept with the next ones of the row of `to`, in
     /// slot order, and return whether the row may hold more. The atom's own
     /// slot passes like any other. `path` is one this CPU runs.
-    pub(super) fn fill(&mut self, to: &Target<'_>, path: Path) -> Result<bool, Error> {
+    pub(crate) fn fill(&mut self, to: &Target<'_>, path: Path) -> Result<bool, Error> {
         // Safety: `path` is usable here, so its features are on.
         match (path, to.half) {
             #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
@@ -190,12 +203,11 @@ impl Sift {
                     _ => self.run::<HALF, false, W>(to, &probe, lo + read, hi, len),
                 }
             };
-            if kept > len {
-                // Each entry stands for a slot kept, so they fit.
-                self.ends[parts].write((number as u32, kept as u32));
-                parts += 1;
-                len = kept;
-            }
+            // Each entry before this one stands for a slot kept, so it fits.
+            // Whether this run kept any is a coin toss: no branch asks.
+            self.ends[parts].write((number as u32, kept as u32));
+            parts += usize::from(kept > len);
+            len = kept;
             if next < hi {
                 read = next - lo;
                 break;
@@ -206,12 +218,10 @@ impl Sift {
         Ok(())
     }
 
-    /// Keep the slots of `lo..hi` that pass after the first `len` kept.
-    /// Returns the slot to go on from, which is `hi`, or less when no whole
-    /// vector fits any more, and how many are kept then.
+    /// [`keep_run`] into the slots of this part.
     ///
     /// # Safety
-    /// `lo..hi` are slots of `to.cols`, on a CPU with the features of `W`.
+    /// As [`keep_run`].
     #[inline(always)]
     unsafe fn run<const HALF: bool, const SHIFTED: bool, const W: usize>(
         &mut self,
@@ -219,49 +229,70 @@ impl Sift {
         probe: &Probe,
         lo: usize,
         hi: usize,
-        mut len: usize,
+        len: usize,
     ) -> (usize, usize) {
-        let slots = self.slots.as_mut_ptr() as *mut u32;
-        let mut t = lo;
-        unsafe {
-            match W {
-                #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
-                8 => {
-                    let eight = Eight::<HALF, SHIFTED>::new(to, probe);
-                    while t < hi && len < HOLD {
-                        len += eight.keep(t, hi, slots.add(len));
-                        t += 8;
-                    }
+        unsafe { keep_run::<HALF, SHIFTED, W>(to, probe, lo, hi, &mut self.slots, len) }
+    }
+}
+
+/// Room for the slots of one part of a row.
+pub(crate) type Kept = [MaybeUninit<u32>; HOLD + SLACK];
+
+/// Keep the slots of `lo..hi` that pass in `kept`, after the first `len`
+/// there. Returns the slot to go on from, which is `hi`, or less when no
+/// whole vector fits any more, and how many are kept then.
+///
+/// # Safety
+/// `lo..hi` are slots of `to.cols`, on a CPU with the features of `W`.
+#[inline(always)]
+pub(crate) unsafe fn keep_run<const HALF: bool, const SHIFTED: bool, const W: usize>(
+    to: &Target<'_>,
+    probe: &Probe,
+    lo: usize,
+    hi: usize,
+    kept: &mut Kept,
+    mut len: usize,
+) -> (usize, usize) {
+    let slots = kept.as_mut_ptr() as *mut u32;
+    let mut t = lo;
+    unsafe {
+        match W {
+            #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
+            8 => {
+                let eight = Eight::<HALF, SHIFTED>::new(to, probe);
+                while t < hi && len < HOLD {
+                    len += eight.keep(t, hi, slots.add(len));
+                    t += 8;
                 }
-                #[cfg(target_arch = "x86_64")]
-                4 => {
-                    let four = Four::<HALF, SHIFTED>::new(to, probe);
-                    while t < hi && len < HOLD {
-                        len += four.keep(t, hi, slots.add(len));
-                        t += 4;
-                    }
+            }
+            #[cfg(target_arch = "x86_64")]
+            4 => {
+                let four = Four::<HALF, SHIFTED>::new(to, probe);
+                while t < hi && len < HOLD {
+                    len += four.keep(t, hi, slots.add(len));
+                    t += 4;
                 }
-                #[cfg(target_arch = "aarch64")]
-                2 => {
-                    while t + 2 <= hi && len < HOLD {
-                        len += keep2::<HALF, SHIFTED>(to, probe, t, slots.add(len));
-                        t += 2;
-                    }
-                    if t < hi && len < HOLD {
-                        len += keep1::<HALF>(to, probe, t, slots.add(len));
-                        t += 1;
-                    }
+            }
+            #[cfg(target_arch = "aarch64")]
+            2 => {
+                while t + 2 <= hi && len < HOLD {
+                    len += keep2::<HALF, SHIFTED>(to, probe, t, slots.add(len));
+                    t += 2;
                 }
-                _ => {
-                    while t < hi && len < HOLD {
-                        len += keep1::<HALF>(to, probe, t, slots.add(len));
-                        t += 1;
-                    }
+                if t < hi && len < HOLD {
+                    len += keep1::<HALF>(to, probe, t, slots.add(len));
+                    t += 1;
+                }
+            }
+            _ => {
+                while t < hi && len < HOLD {
+                    len += keep1::<HALF>(to, probe, t, slots.add(len));
+                    t += 1;
                 }
             }
         }
-        (t.min(hi), len)
     }
+    (t.min(hi), len)
 }
 
 /// Boxes tested together.
@@ -269,18 +300,18 @@ const LANES: usize = 8;
 
 /// The runs of one bin, and the box of the slots of each.
 #[derive(Default)]
-pub(super) struct Plan {
-    pub(super) steps: Vec<Step>,
+pub(crate) struct Plan {
+    pub(crate) steps: Vec<Step>,
     /// Low corners, then high corners, each run's in the frame where its
     /// row's atom is at its own position. Wide enough for the rounding of
     /// the test the slots get. A lane past the last run is out of reach.
-    pub(super) boxes: Vec<[[f64; LANES]; 6]>,
+    pub(crate) boxes: Vec<[[f64; LANES]; 6]>,
 }
 
 impl Plan {
     /// Set the boxes of `self.steps`, the runs of bin `c`, from those of
     /// the bins, whose coordinates are at most `max_abs`.
-    pub(super) fn bound(&mut self, c: usize, bins: &[[f64; 6]], max_abs: f64) -> Result<(), Error> {
+    pub(crate) fn bound(&mut self, c: usize, bins: &[[f64; 6]], max_abs: f64) -> Result<(), Error> {
         self.boxes.clear();
         super::try_hold(&mut self.boxes, self.steps.len().div_ceil(LANES))?;
         for steps in self.steps.chunks(LANES) {
@@ -315,7 +346,7 @@ impl Plan {
 
     /// Set `near` to the numbers of the steps whose box is not beyond the
     /// cutoff from `p`, ascending.
-    pub(super) fn near(
+    pub(crate) fn near(
         &self,
         p: [f64; 3],
         cut2: f64,
@@ -377,9 +408,77 @@ impl Plan {
     }
 }
 
+/// Runs a grid keeps between visits, all bins together. Past them a visit
+/// builds the runs of a bin for itself.
+pub(super) const KEPT_STEPS: usize = 1 << 16;
+
+/// The runs of each bin a visit has read, for a grid with no tabulated
+/// runs. A walk in point order comes back to a bin for every point it
+/// holds.
+pub(crate) struct Plans {
+    of_bin: Vec<OnceLock<Plan>>,
+    /// Runs in `of_bin`, all bins together.
+    pub(super) kept: AtomicUsize,
+    /// Buffers for plans to come.
+    spare: Mutex<Vec<Plan>>,
+}
+
+/// Buffers of the plans of the last grid dropped.
+static PLAN_POOL: Spare<Vec<Plan>> = Spare::new();
+
+impl Plans {
+    pub(crate) fn new(bins: usize) -> Result<Self, Error> {
+        let mut of_bin = Vec::new();
+        super::try_hold(&mut of_bin, bins)?;
+        of_bin.resize_with(bins, OnceLock::new);
+        Ok(Plans {
+            of_bin,
+            kept: AtomicUsize::new(0),
+            spare: Mutex::new(PLAN_POOL.take()),
+        })
+    }
+
+    /// The runs kept for bin `c`.
+    #[inline]
+    pub(crate) fn get(&self, c: usize) -> Result<Option<&Plan>, Error> {
+        Ok(self.of_bin.get(c).ok_or(Error::Overflow)?.get())
+    }
+
+    /// Buffers for one plan.
+    pub(crate) fn buffers(&self) -> Plan {
+        let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
+        spare.pop().unwrap_or_default()
+    }
+
+    /// Keep `plan` for bin `c`, or give it back when enough is kept.
+    pub(crate) fn keep(&self, c: usize, plan: Plan) -> Result<&Plan, Plan> {
+        let len = plan.steps.len();
+        if self.kept.fetch_add(len, Ordering::Relaxed) + len > KEPT_STEPS {
+            self.kept.fetch_sub(len, Ordering::Relaxed);
+            return Err(plan);
+        }
+        // Another thread may have kept the same runs first.
+        Ok(self.of_bin[c].get_or_init(|| plan))
+    }
+}
+
+impl Drop for Plans {
+    fn drop(&mut self) {
+        let mut plans =
+            std::mem::take(self.spare.get_mut().unwrap_or_else(PoisonError::into_inner));
+        plans.extend(self.of_bin.drain(..).filter_map(OnceLock::into_inner));
+        let mut held = 0;
+        plans.retain(|plan| {
+            held += plan.steps.capacity();
+            held <= KEPT_STEPS
+        });
+        PLAN_POOL.give(plans);
+    }
+}
+
 /// The box around two.
 #[inline(always)]
-pub(super) fn join(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+pub(crate) fn join(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
     let low = |x: f64, y: f64| if y < x { y } else { x };
     let high = |x: f64, y: f64| if y > x { y } else { x };
     [
@@ -393,7 +492,7 @@ pub(super) fn join(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
 }
 
 /// The box of no slot.
-pub(super) const EMPTY_BOX: [f64; 6] = {
+pub(crate) const EMPTY_BOX: [f64; 6] = {
     const LOW: f64 = f64::INFINITY;
     const HIGH: f64 = f64::NEG_INFINITY;
     [LOW, LOW, LOW, HIGH, HIGH, HIGH]

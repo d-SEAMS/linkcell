@@ -156,8 +156,61 @@ fn crossing_a_bin_face_keeps_the_open_stencil() {
     assert_eq!(stencil_builds() - before, 0);
 }
 
-/// A periodic axis keeps the per-bin link list, so the bounding bins are
-/// still part of its key.
+/// 252 atoms in some 57,000 bins: few pairs, and a search that tested each
+/// bin against every other took over a minute.
+#[test]
+fn a_sparse_frame_has_the_pairs_of_a_brute_force_search() {
+    let _guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let (edge, cutoff) = (17.7494, 1.6154);
+    let cell = Cell::ortho(edge, edge, edge).unwrap();
+    let mut state = 11u64;
+    let mut draw = || (xorshift(&mut state) % 1_000_003) as f64 / 1_000_003.0;
+    let xyz: Vec<[f64; 3]> = (0..252)
+        .map(|_| [0; 3].map(|_| 3.0 * edge * draw()))
+        .collect();
+    for periodic in [
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+        [true, true, false],
+        [false, true, true],
+    ] {
+        let query = PbcQuery::new(periodic, cutoff)
+            .half(true)
+            .cell_hint(Some(0.976));
+        let rows = pairs_within_pbc(&xyz, &cell, &query).unwrap();
+        let most = periodic.map(|on| if on { 4 } else { 0 });
+        let mut want = std::collections::BTreeSet::new();
+        for i in 0..xyz.len() {
+            for j in i + 1..xyz.len() {
+                for sx in -most[0]..=most[0] {
+                    for sy in -most[1]..=most[1] {
+                        for sz in -most[2]..=most[2] {
+                            let shift = [sx, sy, sz];
+                            let dist2: f64 = (0..3)
+                                .map(|a| xyz[j][a] - xyz[i][a] + edge * f64::from(shift[a]))
+                                .map(|d| d * d)
+                                .sum();
+                            if dist2 < cutoff * cutoff {
+                                want.insert((i, j, shift));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!want.is_empty());
+        assert_eq!(rows.len(), want.len());
+        assert_eq!(
+            map_of(&rows)
+                .into_keys()
+                .collect::<std::collections::BTreeSet<_>>(),
+            want
+        );
+    }
+}
+
+/// With a periodic axis the bounding bins are still part of the key.
 #[test]
 fn crossing_an_open_face_of_a_slab_rebuilds_once() {
     let _guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());

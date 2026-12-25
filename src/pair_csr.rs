@@ -15,11 +15,12 @@
 //! image of each column.
 
 use super::gather::{finish_row, gather, Gathered, RowSort};
-use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold, Pair};
+use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold};
 #[cfg(test)]
 use super::{plan_unshifted, Found, Scratch};
+use crate::basis::Basis;
 use crate::cell::Cell;
-use crate::open_cell::{pairs_within_pbc, PbcQuery};
+use crate::open_cell::{open_hits, Hit, Hits, PbcQuery};
 use crate::Error;
 
 /// Cutoff neighbours of every point as CSR rows.
@@ -169,6 +170,8 @@ fn gathered(
     query: &PbcQuery<'_>,
     dist2: bool,
 ) -> Result<Option<Gathered>, Error> {
+    let basis = Basis::of_slanted(cell, query.cutoff);
+    let cell = basis.as_ref().map_or(cell, |b| &b.cell);
     let Some(binned) = bin_atoms(xyz, cell, query.cutoff, query.mask, query.cell_hint, true)?
     else {
         return Ok(None);
@@ -357,6 +360,10 @@ fn repeats(cell: &Cell, query: &PbcQuery<'_>) -> bool {
 /// search buffers share a lane.
 const LANE_COUNTS: usize = 1 << 25;
 
+/// Lanes per thread. Every row reads each lane's counter, so more lanes
+/// than the threads need to share the hits evenly cost time.
+const LANES_PER_THREAD: usize = 2;
+
 /// Rows below which the row passes run on one thread.
 const PARALLEL_ROWS: usize = 4096;
 
@@ -370,7 +377,7 @@ enum Source {
     /// kept as the reference the gathered rows are tested against.
     #[cfg(test)]
     Found(Found),
-    Pairs(Vec<Pair>),
+    Open(Hits),
 }
 
 impl Source {
@@ -393,7 +400,7 @@ impl Source {
             .half(true)
             .closed(query.closed)
             .exclude_self_images(true);
-        Ok(Source::Pairs(pairs_within_pbc(xyz, cell, &half)?))
+        Ok(Source::Open(open_hits(xyz, cell, &half, |hits| hits)?))
     }
 
     /// The hits in at most `most` lanes, in search order.
@@ -411,11 +418,14 @@ impl Source {
                     })
                     .collect()
             }
-            Source::Pairs(rows) => {
-                let count = width().clamp(1, most);
+            Source::Open(hits) => {
+                let chunks = hits.chunks();
+                let count = chunks.len().clamp(1, most);
                 (0..count)
                     .map(|t| {
-                        Lane::Pairs(&rows[rows.len() * t / count..rows.len() * (t + 1) / count])
+                        Lane::Open(
+                            &chunks[chunks.len() * t / count..chunks.len() * (t + 1) / count],
+                        )
                     })
                     .collect()
             }
@@ -428,7 +438,7 @@ impl Source {
 enum Lane<'a> {
     #[cfg(test)]
     Hits(&'a [Scratch]),
-    Pairs(&'a [Pair]),
+    Open(&'a [Vec<Hit>]),
 }
 
 impl Lane<'_> {
@@ -436,7 +446,7 @@ impl Lane<'_> {
         match self {
             #[cfg(test)]
             Lane::Hits(chunks) => chunks.iter().map(|c| c.js.len()).sum(),
-            Lane::Pairs(rows) => rows.len(),
+            Lane::Open(chunks) => chunks.iter().map(Vec::len).sum(),
         }
     }
 
@@ -451,9 +461,9 @@ impl Lane<'_> {
                     }
                 }
             }
-            Lane::Pairs(rows) => {
-                for pair in rows.iter() {
-                    visit(pair.i as u32, pair.j as u32, pair.dist2);
+            Lane::Open(chunks) => {
+                for hit in chunks.iter().flatten() {
+                    visit(hit.i, hit.j, hit.dist2);
                 }
             }
         }
@@ -574,7 +584,8 @@ impl<'a> Rows<'a> {
         repeat: bool,
         dist2: bool,
     ) -> Result<Self, Error> {
-        Self::with_lanes(source, n, half, repeat, dist2, (LANE_COUNTS / n).max(1))
+        let most = (LANE_COUNTS / n).clamp(1, LANES_PER_THREAD * width());
+        Self::with_lanes(source, n, half, repeat, dist2, most)
     }
 
     /// [`Rows::new`] with at most `most` lanes.
@@ -631,8 +642,9 @@ impl<'a> Rows<'a> {
         let n = self.n;
         let half = self.half;
         let lanes = &self.lanes;
-        self.next.clear();
-        self.next.resize(lanes.len() * n, 0);
+        // Fresh zeroed memory, so that each lane's thread touches its part
+        // first, not this one all of it.
+        self.next = vec![0; lanes.len() * n];
         let next = Shared(self.next.as_mut_ptr());
         each_index(lanes.len(), |l| {
             // Safety: lane `l` counts into its own `n` entries alone.
@@ -954,7 +966,7 @@ mod tests {
             .cell_hint(query.cell_hint)
             .closed(query.closed);
         let mut rows = vec![std::collections::BTreeMap::<i32, f64>::new(); xyz.len()];
-        for pair in pairs_within_pbc(xyz, cell, &full).unwrap() {
+        for pair in crate::pairs_within_pbc(xyz, cell, &full).unwrap() {
             if pair.i == pair.j || (query.half && pair.j < pair.i) {
                 continue;
             }

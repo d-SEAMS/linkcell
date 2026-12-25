@@ -7,6 +7,7 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::open_cell::{Dest, OpenRows};
 use crate::{Cell, Error, NeighbourIndex};
 
 /// How many Rayon threads the next search should use. Zero is unset: the
@@ -2853,7 +2854,7 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
     } else {
         Some(unsafe { std::slice::from_raw_parts(mask, n) })
     };
-    let key = OpenKey {
+    let key = || OpenKey {
         xyz: xyz_bits(pts),
         periodic,
         cutoff: cutoff.to_bits(),
@@ -2868,24 +2869,35 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
             box_bits(unsafe { &*simbox })
         },
     };
-    let rows = if let Some(parked) = take_open(&key) {
+    let rows = if let Some(parked) = take_open(key) {
         parked
     } else {
-        match open_rows(pts, simbox, periodic, cutoff, mask_raw, hint, &key) {
-            Ok(rows) => rows,
+        let mask_vec: Option<Vec<bool>> = mask_raw.map(|m| m.iter().map(|&v| v != 0).collect());
+        let mut query = crate::PbcQuery::new(periodic, cutoff)
+            .cell_hint(hint)
+            .half(half != 0)
+            .closed(closed != 0)
+            .exclude_self_images(exclude_self_images != 0);
+        query.mask = mask_vec.as_deref();
+        // Safety: a non-null `out` is writable for `cap` rows.
+        match unsafe { open_rows(pts, simbox, &query, out, cap) } {
+            Ok(OpenRows::Written(rows)) => {
+                unsafe { *out_count = rows };
+                clear_error();
+                return 0;
+            }
+            Ok(OpenRows::Owned(rows)) => rows,
             Err(code) => return code,
         }
     };
     unsafe { *out_count = rows.len() };
     if out.is_null() {
-        park_open(key, rows);
+        park_open(key(), rows);
         clear_error();
         return 0;
     }
     if cap < rows.len() {
-        let len = rows.len();
-        park_open(key, rows);
-        let _ = len;
+        park_open(key(), rows);
         return fail_msg("pair buffer is shorter than the pair count");
     }
     let dest = unsafe { std::slice::from_raw_parts_mut(out, rows.len()) };
@@ -2926,25 +2938,14 @@ fn xyz_bits(xyz: &[[f64; 3]]) -> Vec<u64> {
     bits
 }
 
-fn take_open(key: &OpenKey) -> Option<Vec<lc_pair>> {
+/// The rows of a query or a short fill with the same inputs. `key` is not
+/// formed when this thread holds none.
+fn take_open(key: impl FnOnce() -> OpenKey) -> Option<Vec<lc_pair>> {
     let parked = PARKED_OPEN
         .try_with(|slot| slot.borrow_mut().take())
         .ok()
         .flatten()?;
-    let same = parked.key.periodic == key.periodic
-        && parked.key.cutoff == key.cutoff
-        && parked.key.cell_hint == key.cell_hint
-        && parked.key.half == key.half
-        && parked.key.closed == key.closed
-        && parked.key.exclude_self == key.exclude_self
-        && parked.key.box_bits == key.box_bits
-        && parked.key.mask == key.mask
-        && parked.key.xyz == key.xyz;
-    if same {
-        Some(parked.rows)
-    } else {
-        None
-    }
+    (parked.key == key()).then_some(parked.rows)
 }
 
 fn park_open(key: OpenKey, rows: Vec<lc_pair>) {
@@ -2953,16 +2954,19 @@ fn park_open(key: OpenKey, rows: Vec<lc_pair>) {
     });
 }
 
-fn open_rows(
+/// The rows of `query`, straight into `out` when it holds them.
+///
+/// # Safety
+/// `simbox` is readable when an axis is periodic. A non-null `out` is
+/// writable for `cap` rows.
+unsafe fn open_rows(
     pts: &[[f64; 3]],
     simbox: *const lc_cell,
-    periodic: [bool; 3],
-    cutoff: f64,
-    mask: Option<&[c_int]>,
-    hint: Option<f64>,
-    key: &OpenKey,
-) -> Result<Vec<lc_pair>, c_int> {
-    let cell = if periodic == [false, false, false] {
+    query: &crate::PbcQuery<'_>,
+    out: *mut lc_pair,
+    cap: usize,
+) -> Result<OpenRows<lc_pair>, c_int> {
+    let cell = if query.periodic == [false, false, false] {
         Cell::ortho(1.0, 1.0, 1.0).map_err(|err| fail(err.into()))?
     } else {
         let raw = unsafe { *simbox };
@@ -2973,33 +2977,38 @@ fn open_rows(
                 [raw.cx, raw.cy, raw.cz],
             ],
             [raw.ox, raw.oy, raw.oz],
-            periodic,
+            query.periodic,
         )
         .map_err(fail)?
     };
-    let mask_vec: Option<Vec<bool>> = mask.map(|m| m.iter().map(|&v| v != 0).collect());
-    let mut query = crate::PbcQuery::new(periodic, cutoff)
-        .cell_hint(hint)
-        .half(key.half)
-        .closed(key.closed)
-        .exclude_self_images(key.exclude_self);
-    query.mask = mask_vec.as_deref();
-    let found = with_threads(|| crate::pairs_within_pbc(pts, &cell, &query)).map_err(fail)?;
-    let mut rows = Vec::new();
-    rows.try_reserve(found.len())
-        .map_err(|_| fail(Error::OutOfMemory))?;
-    for pair in found {
-        if pair.i > c_int::MAX as usize || pair.j > c_int::MAX as usize {
-            return Err(fail(Error::Overflow));
-        }
-        rows.push(lc_pair {
+    // The caller refused a point count past `c_int`.
+    if query.periodic == [true, true, true] {
+        let found = with_threads(|| crate::pairs_within_pbc(pts, &cell, query)).map_err(fail)?;
+        let mut rows = Vec::new();
+        crate::pairs::try_hold(&mut rows, found.len()).map_err(fail)?;
+        rows.extend(found.into_iter().map(|pair| lc_pair {
             i: pair.i as c_int,
             j: pair.j as c_int,
             shift: pair.shift,
             dist2: pair.dist2,
-        });
+        }));
+        return Ok(OpenRows::Owned(rows));
     }
-    Ok(rows)
+    let out = Dest(out);
+    with_threads(|| {
+        crate::open_cell::check(pts, query)?;
+        crate::open_cell::open_hits(pts, &cell, query, |hits| {
+            let row = |i: u32, j: u32, shift: [c_int; 3], dist2: f64| lc_pair {
+                i: i as c_int,
+                j: j as c_int,
+                shift,
+                dist2,
+            };
+            // Safety: `out` is null or writable for `cap` rows.
+            unsafe { hits.into_rows(query.half, &out, cap, row) }
+        })?
+    })
+    .map_err(fail)
 }
 
 /// Cutoff neighbours of every point as CSR rows.
