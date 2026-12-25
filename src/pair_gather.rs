@@ -1326,24 +1326,40 @@ unsafe fn scan8<const D2: bool, const HALF: bool>(
     len
 }
 
-/// Entries up to which a row sorts by insertion whatever its order, one of
-/// columns alone and one with distances. A row in no order moves a quarter
-/// of its length per entry. The other sort of a row with distances moves
-/// 16 bytes per entry instead of 4, so it pays off later.
-const SHORT: [usize; 2] = [64, 128];
-
-/// Entries an insertion sort may move for each one it places before
-/// [`insertion`] gives a longer row up.
-const MOVES: usize = 16;
+/// Entries up to which a row sorts by insertion, which moves a quarter of
+/// the row per entry when it is in no order.
+const SHORT: usize = 24;
 
 /// Buffers [`finish_row`] keeps for the next row.
+///
+/// The columns of a long row are a set of bits, one per atom. Each upper
+/// level has one bit per word of the level below, set when that word is not
+/// zero, so a row reads only the words it wrote. Between rows every bit is
+/// zero.
 #[derive(Default)]
 pub(super) struct RowSort {
-    /// The entries of a row far out of order: a column and the bits of its
-    /// distance.
-    keyed: Vec<(i32, u64)>,
-    /// Per column, its least distance.
-    nearest: Vec<f64>,
+    words: Vec<u64>,
+    tops: Vec<u64>,
+    roots: Vec<u64>,
+    /// Per word, how many columns of the row lie in the words before it.
+    /// Read only for a word of the row.
+    ranks: Vec<u32>,
+    /// The row as it came.
+    cols: Vec<i32>,
+    d2: Vec<f64>,
+}
+
+impl RowSort {
+    /// Make room for columns below `n`.
+    fn hold(&mut self, n: usize) {
+        let words = n.div_ceil(64);
+        if self.words.len() < words {
+            self.words.resize(words, 0);
+            self.ranks.resize(words, 0);
+            self.tops.resize(words.div_ceil(64), 0);
+            self.roots.resize(words.div_ceil(64 * 64), 0);
+        }
+    }
 }
 
 /// Sort a row by column and, when `repeat`, keep the nearest image of
@@ -1367,24 +1383,24 @@ pub(super) fn finish_row(
     if cols.windows(2).all(|w| w[0] < w[1]) {
         return len;
     }
-    let kept = if len > SHORT[usize::from(d2.is_some())] {
+    let kept = if len > SHORT {
         finish_long_row(cols, d2, repeat, n, sort)
     } else {
         match (d2, repeat) {
             (None, false) => {
-                insertion::<false, false, false>(cols, &mut []);
+                insertion::<false, false>(cols, &mut []);
                 len
             }
             (None, true) => {
-                insertion::<false, false, false>(cols, &mut []);
+                insertion::<false, false>(cols, &mut []);
                 dedup(cols, None)
             }
             (Some(d2), false) => {
-                insertion::<true, false, false>(cols, d2);
+                insertion::<true, false>(cols, d2);
                 len
             }
             (Some(d2), true) => {
-                insertion::<true, true, false>(cols, d2);
+                insertion::<true, true>(cols, d2);
                 dedup(cols, Some(d2))
             }
         }
@@ -1396,10 +1412,8 @@ pub(super) fn finish_row(
     kept
 }
 
-/// [`finish_row`] of a row past [`SHORT`]: by insertion when it is close to
-/// order, and otherwise, of `m` entries, in `m log m` steps. One of more
-/// entries than there are atoms meets some of them through many images,
-/// and takes one pass over its entries and one over the atoms.
+/// [`finish_row`] of a row past [`SHORT`], in time in proportion to its
+/// length.
 #[inline(never)]
 fn finish_long_row(
     cols: &mut [i32],
@@ -1408,43 +1422,113 @@ fn finish_long_row(
     n: usize,
     sort: &mut RowSort,
 ) -> usize {
-    let len = cols.len();
+    sort.hold(n);
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("popcnt") {
+        // Safety: the CPU has the instruction.
+        return unsafe { by_column_popcnt(cols, d2, repeat, sort) };
+    }
+    by_column(cols, d2, repeat, sort)
+}
+
+/// [`by_column`] with the instruction that counts bits, which the x86_64
+/// baseline lacks.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "popcnt")]
+unsafe fn by_column_popcnt(
+    cols: &mut [i32],
+    d2: Option<&mut [f64]>,
+    repeat: bool,
+    sort: &mut RowSort,
+) -> usize {
+    by_column(cols, d2, repeat, sort)
+}
+
+/// Set the bit of each column, read the bits back in order, and put each
+/// distance at the number of set bits below its column's. A column that
+/// repeats has one bit and keeps its least distance. No step compares two
+/// columns.
+#[inline(always)]
+fn by_column(cols: &mut [i32], d2: Option<&mut [f64]>, repeat: bool, sort: &mut RowSort) -> usize {
+    let RowSort {
+        words,
+        tops,
+        roots,
+        ranks,
+        cols: from,
+        d2: from_d2,
+    } = sort;
+    for &c in &*cols {
+        let c = c as usize;
+        words[c >> 6] |= 1 << (c & 63);
+        tops[c >> 12] |= 1 << (c >> 6 & 63);
+        roots[c >> 18] |= 1 << (c >> 12 & 63);
+    }
+    if d2.is_some() {
+        from.clear();
+        from.extend_from_slice(cols);
+    }
+    let mut kept = 0;
+    for (r, root) in roots.iter_mut().enumerate() {
+        for t in bits(std::mem::take(root)) {
+            let t = r << 6 | t;
+            for w in bits(std::mem::take(&mut tops[t])) {
+                let w = t << 6 | w;
+                ranks[w] = kept as u32;
+                for c in bits(words[w]) {
+                    cols[kept] = (w << 6 | c) as i32;
+                    kept += 1;
+                }
+                if d2.is_none() {
+                    words[w] = 0;
+                }
+            }
+        }
+    }
     let Some(d2) = d2 else {
-        if !insertion::<false, false, true>(cols, &mut []) {
-            cols.sort_unstable();
-        }
-        return if repeat { dedup(cols, None) } else { len };
+        return kept;
     };
-    if repeat && len > n {
-        return nearest_images(cols, d2, n, &mut sort.nearest);
-    }
-    if !insertion::<true, true, true>(cols, d2) {
-        let keyed = &mut sort.keyed;
-        keyed.clear();
-        keyed.extend(cols.iter().zip(&*d2).map(|(&c, d)| (c, d.to_bits())));
-        keyed.sort_unstable();
-        for (k, &(c, d)) in keyed.iter().enumerate() {
-            cols[k] = c;
-            d2[k] = f64::from_bits(d);
+    from_d2.clear();
+    from_d2.extend_from_slice(d2);
+    let place = |c: i32| {
+        let c = c as usize;
+        let below = words[c >> 6] & ((1 << (c & 63)) - 1);
+        ranks[c >> 6] as usize + below.count_ones() as usize
+    };
+    if repeat {
+        // Every stored distance is below a squared cutoff, so finite.
+        d2[..kept].fill(f64::INFINITY);
+        for (&c, &d) in from.iter().zip(&*from_d2) {
+            let least = &mut d2[place(c)];
+            *least = if d < *least { d } else { *least };
+        }
+    } else {
+        for (&c, &d) in from.iter().zip(&*from_d2) {
+            d2[place(c)] = d;
         }
     }
-    if repeat {
-        dedup(cols, Some(d2))
-    } else {
-        len
+    for &c in &*from {
+        words[c as usize >> 6] = 0;
     }
+    kept
+}
+
+/// The set bits of `word`, from the lowest.
+#[inline(always)]
+fn bits(mut word: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        (word != 0).then(|| {
+            let bit = word.trailing_zeros() as usize;
+            word &= word - 1;
+            bit
+        })
+    })
 }
 
 /// Sort a row by column, and with `TIES` equal columns by distance, one
-/// entry after the other; `D2` moves the distances along. With `BOUND` it
-/// returns `false` as soon as it has moved more than [`MOVES`] entries for
-/// each one placed; the row then holds its entries in some order.
+/// entry after the other; `D2` moves the distances along.
 #[inline(always)]
-fn insertion<const D2: bool, const TIES: bool, const BOUND: bool>(
-    cols: &mut [i32],
-    d2: &mut [f64],
-) -> bool {
-    let mut moved = 0usize;
+fn insertion<const D2: bool, const TIES: bool>(cols: &mut [i32], d2: &mut [f64]) {
     for k in 1..cols.len() {
         let col = cols[k];
         let d = if D2 { d2[k] } else { 0.0 };
@@ -1464,35 +1548,7 @@ fn insertion<const D2: bool, const TIES: bool, const BOUND: bool>(
         if D2 {
             d2[at] = d;
         }
-        if BOUND {
-            moved += k - at;
-            if moved > MOVES * (k + 1) {
-                return false;
-            }
-        }
     }
-    true
-}
-
-/// The nearest image of each column of a row, in column order at its
-/// front. Returns how many columns there are, all of them below `n`.
-fn nearest_images(cols: &mut [i32], d2: &mut [f64], n: usize, nearest: &mut Vec<f64>) -> usize {
-    nearest.clear();
-    nearest.resize(n, f64::INFINITY);
-    for (&c, &d) in cols.iter().zip(&*d2) {
-        let least = &mut nearest[c as usize];
-        *least = least.min(d);
-    }
-    let mut kept = 0usize;
-    for (c, &d) in nearest.iter().enumerate() {
-        // Every stored distance is below a squared cutoff, so finite.
-        if d < f64::INFINITY {
-            cols[kept] = c as i32;
-            d2[kept] = d;
-            kept += 1;
-        }
-    }
-    kept
 }
 
 /// Keep the first entry of each column of a sorted row; return how many.
@@ -1704,22 +1760,47 @@ mod tests {
         }
     }
 
-    /// A descending row, whose every entry moves all those before it. The
-    /// entries stay whole when the sort gives up.
+    /// Rows over every level of the set, one after the other through the
+    /// same buffers: a bit left set by one row would show up in the next.
     #[test]
-    fn insertion_gives_up_on_a_row_far_out_of_order() {
-        for (len, done) in [(33i32, true), (34, false), (400, false)] {
-            let mut cols: Vec<i32> = (0..len).rev().collect();
-            let mut d2: Vec<f64> = cols.iter().map(|&c| f64::from(c) * 0.5).collect();
+    fn long_rows_leave_nothing_for_the_next() {
+        let mut sort = RowSort::default();
+        let mut state = 7u64;
+        let mut draw = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for round in 0..200 {
+            let n = [40, 64, 65, 4096, 4097, 262_144, 262_145, 3_000_000][round % 8];
+            let len = SHORT + 1 + draw(400);
+            // The last column, the first and the last bit of a word, and
+            // repeats of them.
+            let mut cols: Vec<i32> = (0..len).map(|_| draw(n) as i32).collect();
+            cols[..4].copy_from_slice(&[n as i32 - 1, 0, 39, n as i32 - 1]);
+            let d2: Vec<f64> = (0..len).map(|_| draw(1000) as f64 * 0.125).collect();
             let mut want = entries(&cols, &d2);
             want.sort_unstable();
-            let sorted = insertion::<true, true, true>(&mut cols, &mut d2);
-            assert_eq!(sorted, done, "length {len}");
-            let mut got = entries(&cols, &d2);
-            if !done {
-                got.sort_unstable();
+            want.dedup_by_key(|e| e.0);
+            let columns: Vec<i32> = want.iter().map(|e| e.0).collect();
+            let (mut c, mut d) = (cols.clone(), d2.clone());
+            let kept = finish_row(&mut c, Some(&mut d), true, n, &mut sort);
+            assert_eq!(entries(&c[..kept], &d[..kept]), want, "{len} among {n}");
+            let mut c = cols;
+            let kept = finish_row(&mut c, None, true, n, &mut sort);
+            assert_eq!(c[..kept], columns, "{len} among {n} without distances");
+            // The same columns once each, in no order.
+            let mut once = want.clone();
+            for k in (1..once.len()).rev() {
+                once.swap(k, draw(k + 1));
             }
-            assert_eq!(got, want, "length {len}");
+            let (mut c, mut d): (Vec<i32>, Vec<f64>) =
+                once.iter().map(|e| (e.0, f64::from_bits(e.1))).unzip();
+            let kept = finish_row(&mut c, Some(&mut d), false, n, &mut sort);
+            assert_eq!(kept, want.len());
+            assert_eq!(entries(&c, &d), want, "{len} among {n} once each");
+            assert!(sort.words.iter().all(|&w| w == 0));
         }
     }
 

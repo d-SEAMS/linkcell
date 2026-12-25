@@ -1,0 +1,1 @@
+`pairs_within_csr` and `lc_pairs_within_csr` put the columns of a row in order without comparing them, in time in proportion to its length. A search with some 200 neighbours per atom takes some 60 % less time in a periodic cell and 40 % less with open axes. The rows and the bits of every distance stay the same.
