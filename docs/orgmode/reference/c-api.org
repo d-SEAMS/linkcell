@@ -253,6 +253,7 @@ Every operation but =free= and =last_error= returns an =int32_t=. A host decides
 | =LC_STATUS_EMPTY=           | 7     | No points                                                                                                                      |
 | =LC_STATUS_BAD_CUTOFF=      | 8     | The cutoff is not finite and positive, or the skin not finite and non-negative                                                 |
 | =LC_STATUS_OUT_OF_MEMORY=   | 9     | A buffer the call needs does not fit in memory. The geometry is valid                                                          |
+| =LC_STATUS_UNDECIDED=       | 10    | The rounding of the cell and of the positions leaves the nearest image undecided. The cell itself is usable                      |
 | =LC_STATUS_NULL=            | -1    | A required pointer is null                                                                                                     |
 | =LC_STATUS_BAD_SIZE=        | -2    | A size-prefixed struct is smaller than the members the call reads                                                              |
 | =LC_STATUS_TOO_LARGE=       | -3    | The point count is above =INT32_MAX=, or a byte count does not fit =size_t=                                                    |
