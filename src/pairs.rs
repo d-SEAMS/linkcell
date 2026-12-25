@@ -5380,6 +5380,45 @@ mod tests {
         }
     }
 
+    /// The half-vector pair is undecided in the caller basis.
+    /// The row grid still lists it, and the squared distance stays finite.
+    #[test]
+    fn an_undecided_pair_stays_on_the_row_grid() {
+        let cell = Cell::from_vectors(
+            [4.1, 0.3, 0.0],
+            [4.1e7, 3.0e6 + 6.0, 0.0],
+            [0.0, 0.0, 7.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+        let marked = cell.try_displacement_euclidean(xyz[0], xyz[1]);
+        assert!(marked.is_err(), "{marked:?}");
+        let kept = cell.displacement_euclidean(xyz[0], xyz[1]);
+        let kept2 = kept[0] * kept[0] + kept[1] * kept[1] + kept[2] * kept[2];
+        assert!(kept2.is_finite(), "{kept:?}");
+        let query = crate::PbcQuery::periodic(5.0);
+        let grid = crate::RowGrid::build(&xyz, &cell, &query).unwrap();
+        let mut rows = Vec::new();
+        grid.for_rows(0..xyz.len(), false, |row| {
+            rows.push((row.i, row.j, row.shift, row.dist2));
+        })
+        .unwrap();
+        assert!(
+            rows.iter().any(|row| (row.3 - kept2).abs() < 1.0e-6),
+            "kept {kept2} rows {rows:?}"
+        );
+        let listed = pairs_within(&xyz, &cell, 5.0, None, None, false).unwrap();
+        let mut from_grid: Vec<_> = rows.iter().map(|row| (row.0, row.1, row.2)).collect();
+        let mut from_pairs: Vec<_> = listed
+            .iter()
+            .map(|pair| (pair.i, pair.j, pair.shift))
+            .collect();
+        from_grid.sort_unstable();
+        from_pairs.sort_unstable();
+        assert_eq!(from_grid, from_pairs);
+    }
+
     /// Above `isize::MAX` bytes the vector refuses, and no allocator is
     /// asked. Just below it the allocator refuses: 2^63 bytes exceed every
     /// address space.
