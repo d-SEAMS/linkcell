@@ -11,6 +11,7 @@
 //! kernel wraps a raw difference into the central cell, and a second
 //! wrap on an already shifted delta changes which rows survive.
 
+use crate::basis::Basis;
 use crate::bins::{self, axis_gap};
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::simd::Path;
@@ -78,8 +79,10 @@ pub(crate) fn keep_half(i: usize, j: usize, shift: [i32; 3]) -> bool {
 /// `cutoff` is a length in the same unit as the cell vectors. `dist2`
 /// is that unit squared. `half` keeps the canonical side of `(i, j, S)`
 /// versus `(j, i, -S)`. Zero-shift self pairs are omitted. Periodic
-/// self-images stay. The caller's basis is kept, including a triclinic
-/// cell: `S` is an integer combination of that H.
+/// self-images stay. `S` is an integer combination of the caller's H,
+/// also in a triclinic cell. A cell whose volume is at least 8 times the
+/// product of its face widths is searched in the short vectors of the same
+/// lattice, so that its slant costs no time or memory.
 ///
 /// `cell_hint` of `None`, or a value that is not finite and strictly
 /// positive, selects `cutoff / k` with `k` in `1..=6` from the
@@ -530,7 +533,9 @@ pub(crate) fn default_edge(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
 
 /// Ideal-gas count of unordered pairs within `cutoff` for `n` points.
 pub(crate) fn hit_estimate(n: usize, simbox: &Cell, cutoff: f64) -> usize {
-    let w = simbox.widths();
+    // The product of the widths is the volume only of a cell near a box.
+    let basis = Basis::of_slanted(simbox, cutoff);
+    let w = basis.as_ref().map_or(simbox, |b| &b.cell).widths();
     let volume = (w[0] * w[1] * w[2]).max(1.0e-30);
     let shell = 4.1887902047863905 * cutoff * cutoff * cutoff;
     let pairs = 0.5 * (n as f64) * (n as f64) * shell / volume;
@@ -630,15 +635,27 @@ impl PairColumns {
 /// Integer images removed when positions are wrapped into the search cell.
 /// Only relative images matter, so a common translation needs no storage.
 #[derive(Clone, Default)]
-struct ImageOffsets(Option<std::sync::Arc<Vec<[i64; 3]>>>);
+struct ImageOffsets {
+    /// `None` when no atom has one and the search is in the caller's
+    /// vectors.
+    images: Option<std::sync::Arc<Vec<[i64; 3]>>>,
+    /// The search is in these short vectors. `images` is in the caller's.
+    basis: Option<Box<Basis>>,
+}
 
 impl ImageOffsets {
+    /// `cell` is the one searched, that of `basis` when there is one.
     fn new(
         xyz: &[[f64; 3]],
         cell: &Cell,
+        basis: Option<&Basis>,
         active: Option<&[usize]>,
         repeats: [i32; 3],
     ) -> Result<Self, Error> {
+        let repeats = match basis {
+            None => repeats.map(i64::from),
+            Some(basis) => basis.given_repeats(repeats),
+        };
         let inverse = cell.hinv();
         let mut reference = None;
         let mut images = Vec::new();
@@ -665,32 +682,47 @@ impl ImageOffsets {
                     return Err(Error::Overflow);
                 }
                 relative[a] = value as i64;
+            }
+            if let Some(basis) = basis {
+                relative = basis.given(relative);
+            }
+            for a in 0..3 {
                 low[a] = low[a].min(relative[a]);
                 high[a] = high[a].max(relative[a]);
-                if high[a] - low[a] + i64::from(repeats[a]) > i64::from(i32::MAX) {
+                let span = high[a].saturating_sub(low[a]).saturating_add(repeats[a]);
+                if span > i64::from(i32::MAX) {
                     return Err(Error::Overflow);
                 }
             }
-            if images.is_empty() && relative != [0; 3] {
+            if images.is_empty() && (basis.is_some() || relative != [0; 3]) {
                 images.resize(xyz.len(), [0; 3]);
             }
             if !images.is_empty() {
                 images[i] = relative;
             }
         }
-        Ok(Self(
-            (!images.is_empty()).then(|| std::sync::Arc::new(images)),
-        ))
+        Ok(Self {
+            images: (!images.is_empty()).then(|| std::sync::Arc::new(images)),
+            basis: basis.cloned().map(Box::new),
+        })
+    }
+
+    /// The shifts of the stencil are the reported ones.
+    fn is_empty(&self) -> bool {
+        self.images.is_none()
     }
 
     fn shift(&self, i: usize, j: usize, wrapped: [i32; 3]) -> [i32; 3] {
-        match &self.0 {
+        let Some(images) = &self.images else {
+            return wrapped;
+        };
+        let wrapped = wrapped.map(i64::from);
+        let given = match &self.basis {
             None => wrapped,
-            Some(images) => std::array::from_fn(|a| {
-                // The image span plus the stencil radius fits i32 in new().
-                (i64::from(wrapped[a]) + images[i][a] - images[j][a]) as i32
-            }),
-        }
+            Some(basis) => basis.given(wrapped),
+        };
+        // The image span plus the stencil radius fits i32 in new().
+        std::array::from_fn(|a| (given[a] + images[i][a] - images[j][a]) as i32)
     }
 }
 
@@ -732,7 +764,7 @@ impl Plan {
     /// from the tile kernel in one pass.
     #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
     fn fused(&self) -> Option<RowWords> {
-        if self.threads == 1 && self.path == Path::Avx512 && self.images.0.is_none() {
+        if self.threads == 1 && self.path == Path::Avx512 && self.images.is_empty() {
             RowWords::of_pair()
         } else {
             None
@@ -792,6 +824,8 @@ fn plan_with(
     half: bool,
     shifts: bool,
 ) -> Result<Plan, Error> {
+    let basis = Basis::of_slanted(simbox, cutoff);
+    let simbox = basis.as_ref().map_or(simbox, |b| &b.cell);
     let Some(binned) = bin_atoms(xyz, simbox, cutoff, mask, cell_hint, false)? else {
         return Ok(Plan {
             images: ImageOffsets::default(),
@@ -823,7 +857,7 @@ fn plan_with(
     let margin = expanded_margin(&grid, &partners, cutoff);
     Ok(Plan {
         images: if shifts {
-            ImageOffsets::new(xyz, simbox, active.as_deref(), repeats)?
+            ImageOffsets::new(xyz, simbox, basis.as_ref(), active.as_deref(), repeats)?
         } else {
             ImageOffsets::default()
         },
@@ -962,6 +996,8 @@ pub(crate) fn prepare_pairs(
     if n_act == 0 {
         return Ok(0);
     }
+    let basis = Basis::of_slanted(simbox, cutoff);
+    let simbox = basis.as_ref().map_or(simbox, |b| &b.cell);
     let _ = stencil_limits(simbox, cutoff, cell_hint, n_act)?;
     Ok(n_act)
 }
@@ -2423,7 +2459,7 @@ impl Found {
     /// # Safety
     /// `out` has room for [`Found::rows`] rows.
     unsafe fn write_pairs(&self, out: *mut Pair) {
-        if self.images.0.is_some() {
+        if !self.images.is_empty() {
             unsafe {
                 self.write_rows(out, |i, j, shift, dist2| Pair {
                     i: i as usize,
@@ -2558,7 +2594,7 @@ impl Found {
             }
             write_columns(ci, cj, cs, cd, chunk, self.half, ahead);
         });
-        if self.images.0.is_some() {
+        if !self.images.is_empty() {
             for at in 0..self.rows() {
                 // Every output entry is initialized by the completed chunk writes.
                 unsafe {
@@ -2567,9 +2603,12 @@ impl Found {
                         *shift.add(3 * at + 1),
                         *shift.add(3 * at + 2),
                     ];
-                    let corrected =
-                        self.images
-                            .shift(*i.add(at) as usize, *j.add(at) as usize, old);
+                    let (from, to) = (*i.add(at) as usize, *j.add(at) as usize);
+                    let mut corrected = self.images.shift(from, to, old);
+                    // The side of a self image goes by the reported shift.
+                    if self.half && !keep_half(from, to, corrected) {
+                        corrected = corrected.map(|s| -s);
+                    }
                     for (a, value) in corrected.into_iter().enumerate() {
                         *shift.add(3 * at + a) = value;
                     }
@@ -4521,7 +4560,7 @@ impl Plan {
     /// rows even when fewer hits remain, so the fill uses [`BOUNDED`].
     #[cfg(feature = "parallel")]
     fn fused_split_columns(&self) -> Option<RowWords> {
-        if self.threads > 1 && self.half && self.path == Path::Avx512 && self.images.0.is_none() {
+        if self.threads > 1 && self.half && self.path == Path::Avx512 && self.images.is_empty() {
             RowWords::of_pair()
         } else {
             None
@@ -4532,7 +4571,7 @@ impl Plan {
     /// rows of its bins, then writes them from the tile kernel in place.
     #[cfg(feature = "parallel")]
     fn fused_split(&self) -> Option<RowWords> {
-        if self.threads > 1 && !self.half && self.path == Path::Avx512 && self.images.0.is_none() {
+        if self.threads > 1 && !self.half && self.path == Path::Avx512 && self.images.is_empty() {
             RowWords::of_pair()
         } else {
             None

@@ -23,6 +23,7 @@ use super::{
     bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, Grid,
     ImageOffsets,
 };
+use crate::basis::Basis;
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::open_cell::{check, next_up, MixedRows, PbcQuery, RowScratch};
 use crate::simd::Path;
@@ -939,6 +940,8 @@ impl PeriodicRows {
         } else {
             query.cutoff
         };
+        let basis = Basis::of_slanted(cell, cutoff);
+        let cell = basis.as_ref().map_or(cell, |b| &b.cell);
         let est = hit_estimate(n, cell, cutoff);
         let binned = in_pool(est, || {
             bin_atoms(xyz, cell, cutoff, query.mask, query.cell_hint, true)
@@ -949,7 +952,13 @@ impl PeriodicRows {
         if query.closed {
             binned.cut2 = next_up(query.cutoff * query.cutoff);
         }
-        let images = ImageOffsets::new(xyz, cell, binned.active.as_deref(), binned.repeats)?;
+        let images = ImageOffsets::new(
+            xyz,
+            cell,
+            basis.as_ref(),
+            binned.active.as_deref(),
+            binned.repeats,
+        )?;
         let (width, shifts, steps) = Walker::new(&binned, cell)?.into_tables();
         let plans = if steps.is_empty() {
             Some(BinPlans {

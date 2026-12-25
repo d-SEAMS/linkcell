@@ -18,6 +18,7 @@ use super::gather::{finish_row, gather, Gathered, RowSort};
 use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold};
 #[cfg(test)]
 use super::{plan_unshifted, Found, Scratch};
+use crate::basis::Basis;
 use crate::cell::Cell;
 use crate::open_cell::{open_hits, Hit, Hits, PbcQuery};
 use crate::Error;
@@ -169,6 +170,8 @@ fn gathered(
     query: &PbcQuery<'_>,
     dist2: bool,
 ) -> Result<Option<Gathered>, Error> {
+    let basis = Basis::of_slanted(cell, query.cutoff);
+    let cell = basis.as_ref().map_or(cell, |b| &b.cell);
     let Some(binned) = bin_atoms(xyz, cell, query.cutoff, query.mask, query.cell_hint, true)?
     else {
         return Ok(None);

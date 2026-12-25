@@ -29,9 +29,9 @@
 //! (LAMMPS dump bounds, a CON angle, a hexagonal prism) is
 //! tilt-reduced in place and the shift is triangular. A general
 //! orientation is Minkowski-reduced. If either reduction fails, the
-//! walk keeps the caller's cell. [`pairs_within`] keeps the caller's
-//! basis on every call, because the reported shift is an integer
-//! combination of that H.
+//! walk keeps the caller's cell. [`pairs_within`] reports each shift as
+//! an integer combination of the caller's H and searches that basis,
+//! except that a very slanted cell is searched in its short vectors.
 //!
 //! Pair distances in the walk are not a per-pair minimum-image wrap.
 //! After the fold, a neighbour stencil `(jx, jy, jz)` contributes
@@ -65,8 +65,10 @@
 //! than 1,000,000 bins on one axis, or more than 16,777,216 bins in
 //! the mesh, is [`Error::TooManyCells`].
 //!
-//! [`pairs_within`] keeps the caller's basis. The image count is the
-//! product of `2 * ceil(cutoff / width) + 1` over the three axes, and
+//! [`pairs_within`] searches the caller's basis, or the short vectors of
+//! the same lattice when the cell's volume is at least 8 times the
+//! product of its face widths. The image count is the product of
+//! `2 * ceil(cutoff / width) + 1` over the three axes searched, and
 //! a count above 2^24 is [`Error::TooManyImages`]. Those caps, and a
 //! checked reservation of the estimated rows, run before any buffer is
 //! reserved. Rows that do not fit in memory are
@@ -173,6 +175,7 @@
 
 #![deny(missing_docs)]
 
+mod basis;
 mod bins;
 mod cell;
 mod error;
