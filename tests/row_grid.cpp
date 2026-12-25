@@ -114,6 +114,13 @@ void parity(const char *name, const linkcell::Cell &cell,
       std::exit(1);
     }
 
+    // The rows by index are those rows in order.
+    std::vector<Key> by_index;
+    CHECK(grid.for_rows_by_index(0, n, half, [&](const linkcell::Row &row) {
+      by_index.push_back(key_of(row));
+    }));
+    CHECK(by_index == sorted);
+
     // The vector is r_j - r_i with the shift applied.
     double scale = 1.0;
     for (const auto &p : xyz) {

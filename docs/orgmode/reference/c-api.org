@@ -134,7 +134,7 @@ int lc_pairs_within_pbc(const double *xyz, size_t n, const lc_cell *simbox,
                         size_t *out_count);
 #+end_src
 
-=lc_pairs_open= is the Cartesian half list of an open cluster: =i < j=, shift zero, squared distance strictly below =cutoff * cutoff=. =lc_pairs_within_pbc= is that list with a periodicity mask. =pbc[k]= nonzero keeps axis =k= periodic. A null =pbc= is fully periodic and is =lc_pairs_within_rows=. An open axis is replaced by a unit normal of the periodic rows, however long the stored row is, and is binned on the occupied Cartesian cells of that lattice. It is not padded into a periodic box. A fully periodic cell whose face width is zero or non-finite returns nonzero. A positive finite width is not rejected by its ratio to the longest edge. A width that needs more than 2^24 images returns nonzero with the image-count error, and rows that do not fit in memory return the memory error. The mesh edge is clamped to the shortest width, so a face much shorter than the other edges can exceed the bin cap at every cutoff and returns the mesh error. When both caps hold, including a short face no shorter than the cutoff, the call returns the pairs. The partner stencil is capped at 2^31 slots, enough for a reach of two bins on every axis of a mesh at the bin cap. A larger reach box returns the image-count error and is not stored. =lc_stencil_builds= counts partner stencils that were built. A stencil that is reused does not increment it. A fully open stencil is reused by every call with the same cutoff and bin edge, wherever the atoms sit. With a periodic axis it is reused while the atoms stay inside the same bounding bins.
+=lc_pairs_open= is the Cartesian half list of an open cluster: =i < j=, shift zero, squared distance strictly below =cutoff * cutoff=. =lc_pairs_within_pbc= is that list with a periodicity mask. =pbc[k]= nonzero keeps axis =k= periodic. A null =pbc= is fully periodic and is =lc_pairs_within_rows=. An open axis is replaced by a unit normal of the periodic rows, however long the stored row is, and is binned on the occupied Cartesian cells of that lattice. It is not padded into a periodic box. A fully periodic cell whose face width is zero or non-finite returns nonzero. A positive finite width is not rejected by its ratio to the longest edge. A width that needs more than 2^24 images returns nonzero with the image-count error, and rows that do not fit in memory return the memory error. The mesh edge is clamped to the shortest width when the cutoff spans more than 16 of them, so a face much shorter than the other edges can exceed the bin cap and returns the mesh error. When both caps hold, including a short face no shorter than the cutoff, the call returns the pairs. The partner stencil is capped at 2^31 slots, enough for a reach of two bins on every axis of a mesh at the bin cap. A larger reach box returns the image-count error and is not stored. =lc_stencil_builds= counts partner stencils that were built. A stencil that is reused does not increment it. A fully open stencil is reused by every call with the same cutoff and bin edge, wherever the atoms sit. With a periodic axis it is reused while the atoms stay inside the same bounding bins.
 
 #+begin_src C
 int lc_pairs_within_csr(const double *xyz, size_t n, const lc_cell *simbox,
@@ -160,7 +160,7 @@ A query or a short buffer keeps its rows on the calling thread, like the other c
 * ABI stamp, operations table, and capabilities
 #+begin_src C
 #define LC_ABI_MAJOR 1
-#define LC_ABI_MINOR 2
+#define LC_ABI_MINOR 3
 #define LC_ABI_LAYOUT_REVISION 2
 
 typedef struct lc_abi {
@@ -214,6 +214,9 @@ typedef struct lc_row_ops {
                   uint64_t end, lc_row *out, uint64_t cap, uint64_t *count);
   const char *(*last_error)(void);
   int32_t (*capabilities)(lc_caps *out);
+  int32_t (*rows_by_index)(const lc_row_grid *grid, uint64_t begin,
+                           uint64_t end, int32_t half, lc_row_visit visit,
+                           void *user);
 } lc_row_ops;
 
 typedef struct lc_caps {
@@ -244,7 +247,7 @@ Every operation but =free= and =last_error= returns an =int32_t=. A host decides
 | Code                        | Value | Meaning                                                                                                                        |
 |-----------------------------+-------+--------------------------------------------------------------------------------------------------------------------------------|
 | =LC_STATUS_OK=              | 0     | Success                                                                                                                        |
-| =LC_STATUS_STOPPED=         | 1     | The visitor returned nonzero and the walk stopped. Only =rows= and =point= return it, and nothing else returns 1               |
+| =LC_STATUS_STOPPED=         | 1     | The visitor returned nonzero and the walk stopped. Only =rows=, =rows_by_index=, and =point= return it, and nothing else does  |
 | =LC_STATUS_TOO_MANY_CELLS=  | 2     | A periodic cell far longer than its shortest width. The geometry is valid, and a host can still take every pair as a candidate |
 | =LC_STATUS_OVERFLOW=        | 3     | Points too far apart for a bin index. A host can still take every pair as a candidate                                          |
 | =LC_STATUS_TOO_MANY_IMAGES= | 4     | The radius needs more images or a larger stencil than the caps allow                                                           |
@@ -270,7 +273,7 @@ An operation that returns =LC_STATUS_OK= or =LC_STATUS_STOPPED= clears the messa
 ** Ownership and threads
 The host owns every buffer it passes and may release or change it as soon as the operation returns. A grid copies what it needs from the positions, the cell, the periodic flags, and the mask before =build=, =build_request=, or =update= returns, and keeps no pointer of the host. The library owns the grid, and =free= is the only way to release it. =free= accepts null and returns nothing, because it cannot fail: a pointer that is not null must be a live handle, which the library cannot check.
 
-=rows=, =point=, =fill=, =cursor=, =info=, and =bound= read a grid and change no row of it. Any number of threads may run them on one grid at once, on disjoint or overlapping ranges, each =fill= with its own cursor. =update= and =free= need the grid to themselves. Operations on different grids share no state, =build= included; binning may run on the pool =lc_set_threads= sets, which is one per process. The message is one per thread.
+=rows=, =rows_by_index=, =point=, =fill=, =cursor=, =info=, and =bound= read a grid and change no row of it. Any number of threads may run them on one grid at once, on disjoint or overlapping ranges, each =fill= with its own cursor. =update= and =free= need the grid to themselves. Operations on different grids share no state, =build= included; binning may run on the pool =lc_set_threads= sets, which is one per process. The message is one per thread.
 
 * Row grid
 #+begin_src C
@@ -347,6 +350,8 @@ The epoch is a value no other build or update in the process has, of this grid o
 
 Entries of one row come in bin order: the bins around the point, then the points inside each bin. A row is not sorted by =j=. That order depends on the grid alone, so a split into ranges changes neither a row nor the order inside it. =point= is =rows= on =i .. i + 1=.
 
+=rows_by_index= visits the same entries with each row in ascending order of =j=, and the images of one =j= in ascending order of =shift=, compared axis by axis. That order depends on the pairs alone. The call takes the arguments of =rows= and returns its codes. It holds one row at a time while it puts it in order, and =LC_STATUS_OUT_OF_MEMORY= also covers that row. The member is null in a library before minor version 3.
+
 The visitor returns 0 to go on. Any other value stops the walk, and the operation returns =LC_STATUS_STOPPED=, whatever the value was; a host that needs more than that keeps it behind =user=. The visitor must not unwind and must not call =update= or =free= on the grid it is visiting. It may read that grid or any other and build other grids.
 
 =begin == end= visits nothing and returns =LC_STATUS_OK=. =begin > end=, and an =end= past the points, return =LC_STATUS_RANGE= before any visit.
@@ -384,7 +389,7 @@ typedef struct lc_row_request {
 
 A message that does not decode, and a request outside the table, return =LC_STATUS_BAD_ARGUMENT= with a sentence that names the field. A field with an ordinal at or past =lc_caps.request_fields= is ignored, as Cap'n Proto ignores a field a reader does not know. The Cargo feature =request= is on by default; a library built without it has a null =build_request= and reports =request_fields == 0=.
 
-=RowGrid= is the Rust entry: =RowGrid::build=, =update=, =clear=, =for_rows=, and =for_point= take a closure over =&Row=, =try_for_rows= and =try_for_point= take one that returns =ControlFlow= to stop, and =fill_rows= reads into a slice from a =RowCursor=. =try_for_point_within= and =try_for_point_shell= use the same radius and visitor semantics as the C entry points.
+=RowGrid= is the Rust entry: =RowGrid::build=, =update=, =clear=, =for_rows=, =for_rows_by_index=, and =for_point= take a closure over =&Row=, =try_for_rows=, =try_for_rows_by_index=, and =try_for_point= take one that returns =ControlFlow= to stop, and =fill_rows= reads into a slice from a =RowCursor=. =try_for_point_within= and =try_for_point_shell= use the same radius and visitor semantics as the C entry points.
 
 * Vesin compatibility
 =include/linkcell_vesin.h= declares =lc_vesin_neighbors= and =lc_vesin_free=. Their device, options, and output structures have the same layout as vesin's C API. =lc_vesin_neighbors= computes fully periodic CPU lists in linkcell. It forwards a non-periodic list or a CUDA list to the platform vesin library when that library is visible to the loader.
@@ -534,6 +539,9 @@ public:
   template <typename F>
   bool for_rows(std::size_t begin, std::size_t end, bool half, F &&visit) const;
   template <typename F>
+  bool for_rows_by_index(std::size_t begin, std::size_t end, bool half,
+                         F &&visit) const;
+  template <typename F>
   bool for_point(std::size_t i, bool half, F &&visit) const;
   template <typename F>
   bool for_point_within(std::size_t i, double radius, bool half,
@@ -550,7 +558,7 @@ public:
 
 The per-point methods use =lc_row_point_within= and =lc_row_point_shell= with the same visitor conventions as =for_point=. Before the first build it checks that the library serves the header, takes the table, and reads the capabilities, once per process. A query the library reports it cannot serve throws with =LC_STATUS_UNSUPPORTED=.
 
-=visit= takes a =const Row &=. It returns void, or a bool that is false to stop the walk; any other return type does not compile, because an =int= would read as a C status, where nonzero stops, and as a bool, where nonzero goes on. The =Row= lives for that one call, so a visitor copies what it keeps. =for_rows= and =for_point= return true after a whole walk and false after a stop. The closure is called through a static trampoline, so its body is compiled into the callback the C walk calls. An exception thrown by =visit= stops the walk, does not cross the C frames, and is rethrown from =for_rows=. A failure of the C call throws =linkcell::Error=, whose =status()= is the =LC_STATUS_*= code and whose text is the library's message. A constructor that throws holds no handle. =update= that throws leaves the grid as it was. =fill_rows= appends at most =most= entries to =out= from a cursor made by =cursor(begin, half)= and moves the cursor; the read is done when =cursor.point == end=. The output and the cursor change together: after a throw both are as they were before the call. A cursor made before the last =update=, or by another grid, throws with =LC_STATUS_STALE=. Every member of a moved-from grid but the destructor and assignment throws with =LC_STATUS_NULL=.
+=visit= takes a =const Row &=. It returns void, or a bool that is false to stop the walk; any other return type does not compile, because an =int= would read as a C status, where nonzero stops, and as a bool, where nonzero goes on. The =Row= lives for that one call, so a visitor copies what it keeps. =for_rows=, =for_rows_by_index=, and =for_point= return true after a whole walk and false after a stop. =for_rows_by_index= throws with =LC_STATUS_UNSUPPORTED= when the loaded library is older than it. The closure is called through a static trampoline, so its body is compiled into the callback the C walk calls. An exception thrown by =visit= stops the walk, does not cross the C frames, and is rethrown from =for_rows=. A failure of the C call throws =linkcell::Error=, whose =status()= is the =LC_STATUS_*= code and whose text is the library's message. A constructor that throws holds no handle. =update= that throws leaves the grid as it was. =fill_rows= appends at most =most= entries to =out= from a cursor made by =cursor(begin, half)= and moves the cursor; the read is done when =cursor.point == end=. The output and the cursor change together: after a throw both are as they were before the call. A cursor made before the last =update=, or by another grid, throws with =LC_STATUS_STALE=. Every member of a moved-from grid but the destructor and assignment throws with =LC_STATUS_NULL=.
 
 The const members read the grid and change no row of it, so threads may call them on one grid at once, each =fill_rows= with its own cursor. =update=, move, and destruction need the grid to themselves, and a visitor must not call them on the grid it is visiting. The grid keeps no pointer of the caller.
 
@@ -582,7 +590,7 @@ int lc_knearest_csr(const double *xyz, size_t n, const lc_cell *simbox,
 Inputs and argument errors match =lc_knearest=, including the non-finite coordinate and origin check. =out_offsets= has length =n + 1=. =alloc(ctx, total)= is called once, from any thread of the search, and returns =total= writable ints for the columns. A null return fails the call. With =mutual= nonzero, row =i= holds every =j= that row =i= lists and that lists =i=: the lower indices ascending, then the higher ones nearest first. Otherwise an edge that both rows list is stored from the lower index, and an edge that one row lists is stored from that row. A row holds edges from lower rows ascending, then its own nearest first, then edges from higher rows ascending. The search, the degrees, and the fill run in one parallel region. =knearest_csr= is the Rust entry and returns =(offsets, columns)=.
 
 * Thread width
-=lc_set_threads(n)= chooses the width of later searches. =n == 0= leaves the width unset: the search starts on the calling thread, and Rayon and OpenMP keep their own widths. =n == 1= runs the whole search on the calling thread and starts no thread. =n < 0= selects one thread. =lc_num_threads= returns the selected width, or the global pool width when the selection is unset.
+=lc_set_threads(n)= chooses the width of later searches. =n == 0= leaves the width unset: the search starts on the calling thread, and Rayon and OpenMP keep their own widths. =n == 1= runs the whole search on the calling thread and starts no thread. =n < 0= selects one thread. With more threads a cutoff search that is too short to pay for waking them, such as that of a hundred atoms, still runs on the calling thread. The rows do not depend on it. =lc_num_threads= returns the selected width, or the global pool width when the selection is unset.
 
 The threads of an OpenMP program keep spinning for some milliseconds after each parallel loop, and a search that starts in that time shares the cores with them. On eight cores the pair search of 108,000 atoms at 4.5 Å then takes 1.2 to 3 times as long. Set =OMP_WAIT_POLICY=passive= in the environment of a program that calls linkcell right after its own OpenMP loops. The threads then sleep as soon as a loop ends, and the search takes its usual time. The next OpenMP loop has to wake them. =GOMP_SPINCOUNT=0= does the same for GNU OpenMP only, and =KMP_BLOCKTIME=0= for the LLVM and Intel runtimes only. OpenMP reads these variables once, when the program starts.
 

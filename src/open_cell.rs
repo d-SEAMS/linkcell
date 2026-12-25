@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use crate::bins::certify;
 use crate::cell::periodic_face_collapsed;
 use crate::pairs::sift::Plans;
-use crate::pairs::{in_pool, keep_half, try_hold, Pair};
+use crate::pairs::{in_pool, keep_half, long_enough, try_hold, Pair};
 use crate::simd::Path;
 use crate::{Cell, Error};
 
@@ -212,7 +212,8 @@ pub fn pairs_within_pbc(
         }
         return Ok(rows);
     }
-    open_hits(xyz, cell, query, |hits| hits.into_pairs(query.half))?
+    let amount = open_work(xyz.len());
+    open_hits(xyz, cell, query, amount, |hits| hits.into_pairs(query.half))?
 }
 
 /// The argument checks of [`pairs_within_pbc`].
@@ -238,21 +239,24 @@ pub(crate) fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error>
 
 /// The half list of a query with an open axis, handed to `take` on the
 /// pool that searched it. `query.half` says whether the caller will write
-/// the other side of each pair, which some shifts do not have. The
-/// arguments have passed the checks of [`check`].
+/// the other side of each pair, which some shifts do not have. `amount` is
+/// the length of the caller's whole search, by its points. The arguments
+/// have passed the checks of [`check`].
 pub(crate) fn open_hits<R: Send>(
     xyz: &[[f64; 3]],
     cell: &Cell,
     query: &PbcQuery<'_>,
+    amount: usize,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
-    in_pool(placing(xyz.len()), || placed_hits(xyz, cell, query, take))
+    in_pool(amount, || placed_hits(xyz, cell, query, amount, take))
 }
 
 fn placed_hits<R: Send>(
     xyz: &[[f64; 3]],
     cell: &Cell,
     query: &PbcQuery<'_>,
+    amount: usize,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
     let cell = &cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
@@ -272,20 +276,41 @@ fn placed_hits<R: Send>(
         exclude_self: query.exclude_self_images,
         path: crate::simd::select(),
     };
-    let guess = walk.guess(query.cutoff);
-    in_pool(guess, || walk.hits(guess).map(take))
+    // Without images a cluster has no more pairs than its atoms can form,
+    // so its size alone has decided. A few bins leave nothing to share.
+    let short = query.periodic == [false; 3] && !long_enough(amount);
+    let guess = if short || slots.bins() < SPLIT_BINS {
+        0
+    } else {
+        walk.guess(query.cutoff)
+    };
+    in_pool(walk.work(guess), || walk.hits(guess).map(take))
 }
+
+/// Bins from which a search splits across threads. A bin is the least that
+/// a thread takes.
+const SPLIT_BINS: usize = 8;
 
 /// Atoms from which they are put in their bins on several threads.
 const SPLIT_ATOMS: usize = 16384;
 
-/// The pairs to ask [`in_pool`] for before `n` atoms are placed: none when
+/// Length of a search of `n` points before they are placed. An open axis has
+/// no width to divide by, so it goes by the points alone: on this 8-core
+/// host one thread is faster at 192 atoms and eight are from about 256, at
+/// cutoffs of 3 to 12 Å and liquid density. The thread that searches the
+/// bins then also fills them. A shorter search of a cell with a periodic
+/// axis enters the pool when its bins show many pairs.
+pub(crate) fn open_work(n: usize) -> usize {
+    n.saturating_mul(16)
+}
+
+/// What to ask [`in_pool`] for when `n` atoms are only placed: nothing when
 /// one thread places them.
 fn placing(n: usize) -> usize {
     if n < SPLIT_ATOMS {
         0
     } else {
-        n.saturating_mul(8)
+        open_work(n)
     }
 }
 
@@ -331,9 +356,10 @@ fn strict_cut2(query: &PbcQuery<'_>) -> f64 {
 /// width that is zero or non-finite returns [`Error::Degenerate`].
 /// A positive finite width is returned as stored. The pair entries
 /// then apply the image count, which depends on the cutoff, and the
-/// bin cap. The mesh edge is clamped to the shortest width, so a face
-/// much shorter than the other edges can exceed the bin cap at every
-/// cutoff. When both caps hold, a short face still builds a list.
+/// bin cap. The mesh edge is clamped to the shortest width when the
+/// cutoff spans more than 16 of them, so a face much shorter than the
+/// other edges can exceed the bin cap. When both caps hold, a short
+/// face still builds a list.
 ///
 /// A periodic row that is non-finite, zero, or collinear with the other
 /// periodic rows returns [`Error::BadBox`]. The same error is returned

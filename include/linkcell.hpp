@@ -895,6 +895,26 @@ public:
                   state.thrown);
   }
 
+  /// `for_rows` with each row in ascending order of `j`, and the images
+  /// of one `j` in ascending order of their shift, compared axis by axis.
+  /// That order does not depend on the bins. Throws `Error` with
+  /// `LC_STATUS_UNSUPPORTED` when the loaded library is older than this
+  /// call.
+  template <typename F>
+  bool for_rows_by_index(std::size_t begin, std::size_t end, bool half,
+                         F &&visit) const {
+    lc_row_grid *grid = handle();
+    need_stop<F>();
+    if (lib_->ops.rows_by_index == nullptr) {
+      throw Error(LC_STATUS_UNSUPPORTED,
+                  "linkcell: the library has no rows ordered by index");
+    }
+    Visit<F> state{visit, nullptr};
+    return finish(lib_->ops.rows_by_index(grid, begin, end, half ? 1 : 0,
+                                          &RowGrid::trampoline<F>, &state),
+                  state.thrown);
+  }
+
   /// Visit the row of point `i`, as `for_rows(i, i + 1, half, visit)`.
   template <typename F>
   bool for_point(std::size_t i, bool half, F &&visit) const {

@@ -145,6 +145,7 @@ fn assert_rows(
             full_rows = got.len();
         }
         assert_vectors(name, xyz, cell, periodic, &grid, half);
+        assert_by_index(name, &grid, half);
         // Rows come in ascending point order.
         assert!(whole.windows(2).all(|w| w[0].0 <= w[1].0), "{name}");
         // Disjoint ranges, in order, are the whole walk.
@@ -204,6 +205,27 @@ fn assert_rows(
         }
     }
     full_rows
+}
+
+/// The rows by index are the rows in bin order, put in order of source,
+/// target, and shift, with the same bits in every vector and distance.
+/// Split ranges give the same rows.
+fn assert_by_index(name: &str, grid: &RowGrid, half: bool) {
+    let n = grid.points();
+    let bits = |row: &Entry| (entry_key(row), row.vector.map(f64::to_bits));
+    let mut want = Vec::new();
+    grid.for_rows(0..n, half, |row| want.push(bits(row)))
+        .unwrap();
+    want.sort_unstable();
+    for parts in [1usize, 3] {
+        let mut got = Vec::new();
+        for part in 0..parts {
+            let range = part * n / parts..(part + 1) * n / parts;
+            grid.for_rows_by_index(range, half, |row| got.push(bits(row)))
+                .unwrap();
+        }
+        assert!(got == want, "{name} half={half} parts={parts}: by index");
+    }
 }
 
 /// Every vector squares to its `dist2` bit for bit and is `r_j - r_i`
@@ -670,6 +692,24 @@ fn a_visit_can_stop_the_walk() {
             .try_for_rows(0..grid.points(), false, |_| ControlFlow::<()>::Continue(()))
             .unwrap();
         assert_eq!(walked, ControlFlow::Continue(()));
+        // The rows by index stop alike.
+        let mut sorted = whole.clone();
+        sorted.sort_unstable();
+        let mut seen = Vec::new();
+        let walked = grid
+            .try_for_rows_by_index(0..grid.points(), false, |row| {
+                seen.push(entry_key(row));
+                if seen.len() == 8 {
+                    ControlFlow::Break("full")
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(walked, ControlFlow::Break("full"));
+        assert_eq!(seen, sorted[..8]);
+        let past = grid.for_rows_by_index(0..grid.points() + 1, false, |_| panic!("a visit"));
+        assert_eq!(past, Err(Error::IndexOutOfRange));
         // One point: stop at its first entry.
         let first = whole[0].0;
         let mut calls = 0;
@@ -1005,6 +1045,9 @@ mod c_abi {
         >,
         last_error: Option<unsafe extern "C" fn() -> *const c_char>,
         capabilities: Option<unsafe extern "C" fn(*mut LcCaps) -> i32>,
+        rows_by_index: Option<
+            unsafe extern "C" fn(*const LcRowGrid, u64, u64, i32, Visit, *mut c_void) -> i32,
+        >,
     }
 
     extern "C" {
@@ -1279,6 +1322,26 @@ mod c_abi {
                 assert_eq!(grid.rows(0, n, half, &mut some), STOPPED);
                 assert!(no_error());
                 assert_eq!(some.rows, want[..5]);
+                // The rows by index, whole, stopped, and out of range.
+                let by_index = |end: u64, seen: &mut Seen| {
+                    let call = ops.raw.rows_by_index.unwrap();
+                    let user = (seen as *mut Seen).cast();
+                    unsafe { call(grid.ptr, 0, end, i32::from(half), Some(collect), user) }
+                };
+                let mut sorted = want.clone();
+                sorted.sort_unstable();
+                let mut ordered = Seen::default();
+                assert_eq!(by_index(n, &mut ordered), OK);
+                assert!(no_error());
+                assert_eq!(ordered.rows, sorted, "{periodic:?} half={half}");
+                let mut some = Seen {
+                    stop_after: 5,
+                    ..Seen::default()
+                };
+                assert_eq!(by_index(n, &mut some), STOPPED);
+                assert_eq!(some.rows, sorted[..5]);
+                assert_eq!(by_index(n + 1, &mut some), RANGE);
+                assert_eq!(some.rows.len(), 5);
             }
         }
     }

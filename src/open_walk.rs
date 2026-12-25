@@ -20,7 +20,7 @@ use super::{each_job, placing_jobs, reported_shift, Frame, Stencil};
 use crate::pairs::sift::{
     join, keep_run, Cols, Kept, Kind, Plan, Plans, Probe, Sift, Step, Target, EMPTY_BOX, HOLD,
 };
-use crate::pairs::{keep_half, room_for, try_hold, walk_threads, Pair};
+use crate::pairs::{keep_half, room_for, try_hold, walk_threads, work_of, Pair};
 use crate::simd::Path;
 use crate::spare::Spare;
 use crate::{Cell, Error};
@@ -390,6 +390,10 @@ impl Slots {
         Ok(())
     }
 
+    pub(super) fn bins(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
     /// Hits a walk expects: each atom meets the density of its own bin.
     fn guess(&self, cutoff: f64, edge: f64) -> usize {
         let around: f64 = self
@@ -498,11 +502,16 @@ impl Walk<'_> {
         self.slots.guess(cutoff, self.frame.edge)
     }
 
+    /// Length of a search that finds `guess` hits.
+    pub(super) fn work(&self, guess: usize) -> usize {
+        work_of(self.frame.occ.len(), guess)
+    }
+
     /// Every hit. `guess` hits are expected.
     pub(super) fn hits(&self, guess: usize) -> Result<Hits, Error> {
         let offsets = &self.slots.offsets;
         let bins = offsets.len() - 1;
-        let threads = walk_threads(guess);
+        let threads = walk_threads(self.work(guess));
         let count = if threads > 1 {
             (threads * CHUNKS_PER_THREAD).min(bins)
         } else {
@@ -592,8 +601,13 @@ impl Walk<'_> {
     ) -> Result<(), Error> {
         let slots = self.slots;
         let off = &slots.offsets[..];
+        // Two blocks past the sizes malloc hands from one thread to another.
+        // A vector grown from such a block takes the lock of the heap it
+        // came from at every step, and all threads then queue for one heap.
         let mut partners = Vec::new();
+        try_hold(&mut partners, 128)?;
         let mut near = Vec::new();
+        try_hold(&mut near, 512)?;
         let mut held = Held::new();
         // The sum of squares rounds by less.
         let limit = slots.screen * (1.0 + 16.0 * f64::EPSILON);

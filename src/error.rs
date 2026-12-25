@@ -53,9 +53,9 @@ pub enum Error {
     ///
     /// A positive finite width is not this error. The image count
     /// (`2 * ceil(cutoff / width) + 1`, product at most 2^24) depends
-    /// on the cutoff. The mesh edge is clamped to the shortest width,
-    /// so a face much shorter than the other edges can exceed the bin
-    /// cap at every cutoff; that is [`Error::TooManyCells`], not this
+    /// on the cutoff. The mesh edge is clamped to the shortest width
+    /// when the cutoff spans more than 16 of them, so a face much
+    /// shorter than the other edges can exceed the bin cap; that is [`Error::TooManyCells`], not this
     /// error. When both caps hold, including a short face no shorter
     /// than the cutoff, the search returns the pairs. An open axis is
     /// not periodic:
