@@ -5390,17 +5390,6 @@ mod tests {
         let most = isize::MAX as usize / std::mem::size_of::<u64>();
         // The optimizer may drop a reservation that nothing reads.
         // black_box keeps that reservation in a release build.
-
-    /// Above `isize::MAX` bytes the vector refuses, and no allocator is
-    /// asked. Just below it the allocator refuses: 2^63 bytes exceed every
-    /// address space.
-    #[test]
-    fn a_refused_reservation_is_out_of_memory() {
-        let mut buf: Vec<u64> = Vec::new();
-        assert_eq!(try_hold(&mut buf, usize::MAX), Err(Error::OutOfMemory));
-        let most = isize::MAX as usize / std::mem::size_of::<u64>();
-        // The optimizer may drop a reservation that nothing reads.
-        // black_box keeps that reservation in a release build.
         assert_eq!(
             try_hold(std::hint::black_box(&mut buf), most),
             Err(Error::OutOfMemory)
