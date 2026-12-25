@@ -3355,14 +3355,21 @@ mod fused_agree {
         same("cell grid");
     }
 
-    #[cfg(feature = "capi")]
-    /// Build the cdylib of this crate in the profile this test was built
-    /// with, and return that library. A `liblinkcell.so` left by an
-    /// earlier build is not used.
+    /// Build the cdylib of this crate with the features and profile of this
+    /// test, and return that library.
+    /// A `liblinkcell.so` left by an earlier build is not used.
+    /// The row-grid host test builds the same library, so the two share it.
     #[cfg(feature = "capi")]
     fn fresh_cdylib(stub: Option<&std::path::Path>) -> std::path::PathBuf {
         let cargo = env!("CARGO");
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut features = vec!["capi"];
+        if cfg!(feature = "parallel") {
+            features.push("parallel");
+        }
+        if cfg!(feature = "request") {
+            features.push("request");
+        }
         let mut cmd = std::process::Command::new(cargo);
         if let Some(stub) = stub {
             let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3377,16 +3384,15 @@ mod fused_agree {
             "build",
             "--lib",
             "--locked",
+            "--no-default-features",
             "--features",
-            "capi,parallel",
-            "--message-format=json-render-diagnostics",
-            "--manifest-path",
         ])
+        .arg(features.join(","))
+        .arg("--message-format=json-render-diagnostics")
+        .arg("--manifest-path")
         .arg(&manifest);
         if env!("LINKCELL_PROFILE") == "release" {
             cmd.arg("--release");
-        } else {
-            cmd.args(["--profile", "test"]);
         }
         let out = cmd.output().expect("cargo build --lib");
         assert!(
