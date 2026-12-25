@@ -10,12 +10,18 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
-## [0.9.1] - 2026-12-25
+## [0.10.0] - 2026-12-25
+
+### Added
+
+- `Error::UndecidedImage` (`the rounding of the cell and the positions leaves the nearest image undecided`) is the error of `knearest_brute` and `ReplicaList` in a cell so slanted, or for points so many cells apart, that rounding leaves the nearest image of two points open. They returned a distance before, which could belong to another image.
 
 ### Changed
 
+- `linkcell::Cell` is `minimage::Cell` of minimage 0.4, which Rust takes for another type than that of minimage 0.3. This is the reason for the number 0.10.0: a program that hands linkcell a `minimage::Cell` of its own has to move to minimage 0.4 with it. linkcell also requires `rgsafemath-core` 0.14.0.
+
 - A search with an open axis (`pairs_open`, `pairs_within_pbc`, `pairs_within_csr`, `RowGrid`, and their C calls) tests several atoms at a time, leaves out the bins past the cutoff by the box of their atoms, and splits across threads. The rows, their order, and the bits of every distance stay the same. `RowGrid` keeps up to 65,536 runs of bins between visits on such a cell too.
-- The crate and the Python module need Rust 1.91.1 or newer. The crate needed 1.81 and the module 1.88. The new default feature `rgsafemath` brings in `rgsafemath-core`, whose AVX-512 kernels serve `open_dist2_many` and `open_pair_distances`. linkcell requires minimage 0.3.7.
+- The crate and the Python module need Rust 1.91.1 or newer. The crate needed 1.81 and the module 1.88. The new default feature `rgsafemath` brings in `rgsafemath-core`, whose AVX-512 kernels serve `open_dist2_many` and `open_pair_distances`.
 - `RowGrid` and `lc_row_ops` walk the rows of a periodic cell faster, most of all in a cell shorter than twice the cutoff. The rows, their order, and the bits of every distance stay the same. In a cell a few cutoffs wide the grid keeps up to 65,536 runs of images between visits.
 
 ### Fixed

@@ -1,6 +1,6 @@
 [package]
 name = "linkcell"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.91.1"
 description = "Periodic linked-cell cutoff pairs and k-nearest neighbour search"
@@ -50,9 +50,9 @@ ptscotch = []
 [dependencies]
 # 0.3 stores a diagonal cell with positive edges; 0.3.6 filters under
 # every cell shift, through `minimage_filter_shifted` with `minimage-capi`.
-minimage = { path = "../minimage", version = "0.3.7", default-features = false }
+minimage = { path = "../minimage", version = "0.4.0", default-features = false }
 capnp = { version = "0.27", optional = true }
-rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = "0.13.0", optional = true }
+rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = "0.14.0", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [build-dependencies]

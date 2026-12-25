@@ -112,6 +112,14 @@ pub enum Error {
     IndexOutOfRange,
     /// `n * d` does not fit in `usize`.
     NdProduct,
+    /// The rounding of the cell and of the positions leaves more than one
+    /// candidate for the nearest image of two points.
+    ///
+    /// Only a strongly slanted cell, or points hundreds of cells apart,
+    /// give this, and only in the calls that take one nearest image from
+    /// minimage: [`crate::knearest_brute`] and the bead centres of
+    /// [`crate::ReplicaList`].
+    UndecidedImage,
 }
 
 impl fmt::Display for Error {
@@ -159,6 +167,10 @@ impl fmt::Display for Error {
             Error::BadPeriod => write!(f, "period length must be finite and positive"),
             Error::IndexOutOfRange => write!(f, "point index is out of range"),
             Error::NdProduct => write!(f, "n * d overflows"),
+            Error::UndecidedImage => write!(
+                f,
+                "the rounding of the cell and the positions leaves the nearest image undecided"
+            ),
         }
     }
 }
@@ -177,6 +189,7 @@ impl From<minimage::Error> for Error {
             minimage::Error::ImageExtent { .. } | minimage::Error::ImageCount { .. } => {
                 Error::TooManyImages
             }
+            minimage::Error::UndecidedImage => Error::UndecidedImage,
         }
     }
 }
