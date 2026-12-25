@@ -160,8 +160,8 @@ impl Hits {
 
 /// Where [`Hits::into_rows`] put the rows.
 pub(crate) enum OpenRows<R> {
-    /// In the caller's buffer: this many.
-    Written(usize),
+    /// In the caller's buffer: this many. Only the C ABI passes one.
+    Written(#[cfg_attr(not(feature = "capi"), allow(dead_code))] usize),
     /// The caller has no buffer that holds them.
     Owned(Vec<R>),
 }
