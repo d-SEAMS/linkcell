@@ -256,7 +256,7 @@ struct Parser<'a> {
     chars: std::iter::Peekable<std::str::Chars<'a>>,
 }
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     fn skip(&mut self) {
         while self.chars.peek().is_some_and(|c| c.is_ascii_whitespace()) {
             self.chars.next();

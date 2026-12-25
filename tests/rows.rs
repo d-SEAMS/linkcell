@@ -91,14 +91,14 @@ fn visited(grid: &RowGrid, half: bool) -> Vec<Row> {
     rows
 }
 
-fn query_of<'a>(
+fn query_of(
     periodic: [bool; 3],
     cutoff: f64,
-    mask: Option<&'a [bool]>,
+    mask: Option<&[bool]>,
     hint: Option<f64>,
     closed: bool,
     no_self: bool,
-) -> PbcQuery<'a> {
+) -> PbcQuery<'_> {
     PbcQuery::new(periodic, cutoff)
         .mask(mask)
         .cell_hint(hint)

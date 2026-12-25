@@ -1102,8 +1102,8 @@ mod tests {
                         for c in -reach[2]..=reach[2] {
                             let t = cell.lattice_shift(a, b, c);
                             let mut d2 = 0.0;
-                            for k in 0..3 {
-                                let d = xyz[j][k] - xyz[i][k] + t[k];
+                            for (k, shift) in t.iter().enumerate() {
+                                let d = xyz[j][k] - xyz[i][k] + shift;
                                 d2 += d * d;
                             }
                             best = best.min(d2);

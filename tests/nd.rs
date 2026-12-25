@@ -1171,12 +1171,10 @@ fn round_shift(m: u128, shift: i32) -> u128 {
     let mask = (half << 1) - 1;
     let rem = m & mask;
     let quot = m >> s;
-    let up = if rem > half {
-        true
-    } else if rem < half {
-        false
-    } else {
-        (quot & 1) == 1
+    let up = match rem.cmp(&half) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => (quot & 1) == 1,
     };
     if up {
         quot + 1

@@ -399,13 +399,13 @@ mod capi {
         }
     }
 
-    fn call<'a>(
-        xyz: &'a [[f64; 3]],
+    fn call(
+        xyz: &[[f64; 3]],
         h: [[f64; 3]; 3],
         periodic: [bool; 3],
         cutoff: f64,
         half: bool,
-    ) -> Call<'a> {
+    ) -> Call<'_> {
         let open = periodic == [false; 3];
         Call {
             xyz,

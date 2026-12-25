@@ -1312,21 +1312,25 @@ impl MixedRows {
                     ]
                 };
                 let flip = |d: [f64; 3]| [-d[0], -d[1], -d[2]];
-                let (shift, d) = if i < j {
-                    let shift = reported_shift(frame, i, j, link.shift)?;
-                    (shift, image(pj, shift, pi))
-                } else if j < i {
-                    let back = neg_shift(link.shift).ok_or(Error::Overflow)?;
-                    let walked = reported_shift(frame, j, i, back)?;
-                    let shift = neg_shift(walked).ok_or(Error::Overflow)?;
-                    (shift, flip(image(pi, walked, pj)))
-                } else {
-                    let shift = link.shift;
-                    if keep_half(i, i, shift) {
-                        (shift, image(pi, shift, pi))
-                    } else {
-                        let walked = neg_shift(shift).ok_or(Error::Overflow)?;
-                        (shift, flip(image(pi, walked, pi)))
+                let (shift, d) = match i.cmp(&j) {
+                    std::cmp::Ordering::Less => {
+                        let shift = reported_shift(frame, i, j, link.shift)?;
+                        (shift, image(pj, shift, pi))
+                    }
+                    std::cmp::Ordering::Greater => {
+                        let back = neg_shift(link.shift).ok_or(Error::Overflow)?;
+                        let walked = reported_shift(frame, j, i, back)?;
+                        let shift = neg_shift(walked).ok_or(Error::Overflow)?;
+                        (shift, flip(image(pi, walked, pj)))
+                    }
+                    std::cmp::Ordering::Equal => {
+                        let shift = link.shift;
+                        if keep_half(i, i, shift) {
+                            (shift, image(pi, shift, pi))
+                        } else {
+                            let walked = neg_shift(shift).ok_or(Error::Overflow)?;
+                            (shift, flip(image(pi, walked, pi)))
+                        }
                     }
                 };
                 let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -1825,8 +1829,8 @@ mod tests {
                 let s = [rnd(state), rnd(state), rnd(state)];
                 let mut r = [0.0; 3];
                 for axis in 0..3 {
-                    for k in 0..3 {
-                        r[k] += s[axis] * rows[axis][k];
+                    for (k, slot) in r.iter_mut().enumerate() {
+                        *slot += s[axis] * rows[axis][k];
                     }
                 }
                 r
@@ -1843,8 +1847,8 @@ mod tests {
         let n = super::cross(u, v);
         let n = super::unit(n).unwrap();
         let height = dot(rows[axis], n);
-        for k in 0..3 {
-            rows[axis][k] += (eps - height) * n[k];
+        for (k, component) in n.iter().enumerate() {
+            rows[axis][k] += (eps - height) * component;
         }
     }
 
