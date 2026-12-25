@@ -827,7 +827,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
     #[cfg(feature = "parallel")]
     pub fn knn_many(&self, queries: &[f64], k: usize) -> Result<Vec<Vec<NeighborHit>>, Error> {
         use rayon::prelude::*;
-        if self.space.dims() == 0 || queries.len() % self.space.dims() != 0 {
+        if self.space.dims() == 0 || !queries.len().is_multiple_of(self.space.dims()) {
             return Err(Error::BadDimensions);
         }
         let d = self.space.dims();
@@ -843,7 +843,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
     /// Serial batched k-nearest queries, for no-`parallel` builds.
     #[cfg(not(feature = "parallel"))]
     pub fn knn_many(&self, queries: &[f64], k: usize) -> Result<Vec<Vec<NeighborHit>>, Error> {
-        if self.space.dims() == 0 || queries.len() % self.space.dims() != 0 {
+        if self.space.dims() == 0 || !queries.len().is_multiple_of(self.space.dims()) {
             return Err(Error::BadDimensions);
         }
         let d = self.space.dims();
@@ -863,7 +863,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
         radius: f64,
     ) -> Result<Vec<Vec<NeighborHit>>, Error> {
         use rayon::prelude::*;
-        if self.space.dims() == 0 || queries.len() % self.space.dims() != 0 {
+        if self.space.dims() == 0 || !queries.len().is_multiple_of(self.space.dims()) {
             return Err(Error::BadDimensions);
         }
         let d = self.space.dims();
@@ -883,7 +883,7 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
         queries: &[f64],
         radius: f64,
     ) -> Result<Vec<Vec<NeighborHit>>, Error> {
-        if self.space.dims() == 0 || queries.len() % self.space.dims() != 0 {
+        if self.space.dims() == 0 || !queries.len().is_multiple_of(self.space.dims()) {
             return Err(Error::BadDimensions);
         }
         let d = self.space.dims();
