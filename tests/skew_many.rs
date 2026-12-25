@@ -24,7 +24,7 @@ fn rnd(state: &mut u64) -> f64 {
 }
 
 #[test]
-fn a_skewed_basis_of_two_thousand_atoms_uses_the_reduced_walk() {
+fn a_skewed_basis_of_two_thousand_atoms_uses_the_short_vector_search() {
     let a = [4.1, 0.3, 0.0];
     let b = [4.1e7, 3.0e6 + 6.0, 0.0];
     let c = [0.0, 0.0, 7.0];
@@ -62,7 +62,7 @@ fn a_skewed_basis_of_two_thousand_atoms_uses_the_reduced_walk() {
                 (plain_row.0, plain_row.1, plain_row.2),
                 "half {half}"
             );
-            // The reduced edge rounds the cancelled 1e7 component.
+            // The short vector rounds the cancelled 1e7 component.
             worst = worst.max((row.3 - plain_row.3).abs());
         }
         assert!(worst < 1.0e-6, "half {half} worst {worst}");
