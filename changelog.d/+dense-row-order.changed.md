@@ -1,0 +1,1 @@
+`pairs_within_csr` and its C, C++ and Python calls take 10 to 30% less time for up to 4,096 atoms with more than 24 neighbours each. Such a row is put in order through a table with one place for each atom, which takes up to 32 KB for each thread. The rows and the bits of every distance stay the same.

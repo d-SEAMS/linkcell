@@ -1412,6 +1412,9 @@ impl ColumnSet {
 #[derive(Default)]
 pub(super) struct RowSort {
     set: ColumnSet,
+    /// Per column, its least distance in the row being sorted. Infinite
+    /// between rows. Read only for a row of at most [`NEAR`] columns.
+    near: Vec<f64>,
     /// The row as it came.
     cols: Vec<i32>,
     d2: Vec<f64>,
@@ -1478,12 +1481,62 @@ fn finish_long_row(
     sort: &mut RowSort,
 ) -> usize {
     sort.set.hold(n);
+    if n <= NEAR {
+        return by_near(cols, d2, n, sort);
+    }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("popcnt") {
         // Safety: the CPU has the instruction.
         return unsafe { by_column_popcnt(cols, d2, repeat, sort) };
     }
     by_column(cols, d2, repeat, sort)
+}
+
+/// Atoms up to which a distance waits at its column's own place, in a
+/// table that an L1 cache holds.
+const NEAR: usize = 64 * 64;
+
+/// [`by_column`] for at most [`NEAR`] atoms. One word says which words of
+/// the set are not zero, and a distance moves once in and once out.
+fn by_near(cols: &mut [i32], d2: Option<&mut [f64]>, n: usize, sort: &mut RowSort) -> usize {
+    let RowSort { set, near, .. } = sort;
+    let words = &mut set.words[..n.div_ceil(64)];
+    let mut top = 0u64;
+    let mut kept = 0;
+    let Some(d2) = d2 else {
+        for &c in &*cols {
+            let c = c as usize;
+            words[c >> 6] |= 1 << (c & 63);
+            top |= 1 << (c >> 6);
+        }
+        for w in bits(top) {
+            for c in bits(std::mem::take(&mut words[w])) {
+                cols[kept] = (w << 6 | c) as i32;
+                kept += 1;
+            }
+        }
+        return kept;
+    };
+    if near.len() < n {
+        near.resize(n, f64::INFINITY);
+    }
+    let near = &mut near[..n];
+    for (&c, &d) in cols.iter().zip(&*d2) {
+        let c = c as usize;
+        words[c >> 6] |= 1 << (c & 63);
+        top |= 1 << (c >> 6);
+        // Every distance is below a squared cutoff, so finite.
+        near[c] = if d < near[c] { d } else { near[c] };
+    }
+    for w in bits(top) {
+        for c in bits(std::mem::take(&mut words[w])) {
+            let c = w << 6 | c;
+            cols[kept] = c as i32;
+            d2[kept] = std::mem::replace(&mut near[c], f64::INFINITY);
+            kept += 1;
+        }
+    }
+    kept
 }
 
 /// [`by_column`] with the instruction that counts bits, which the x86_64
@@ -1509,6 +1562,7 @@ fn by_column(cols: &mut [i32], d2: Option<&mut [f64]>, repeat: bool, sort: &mut 
         set,
         cols: from,
         d2: from_d2,
+        ..
     } = sort;
     for &c in &*cols {
         set.insert(c as usize);
@@ -1910,6 +1964,7 @@ mod tests {
             assert_eq!(kept, want.len());
             assert_eq!(entries(&c, &d), want, "{len} among {n} once each");
             assert!(sort.set.words.iter().all(|&w| w == 0));
+            assert!(sort.near.iter().all(|&d| d == f64::INFINITY));
         }
     }
 
