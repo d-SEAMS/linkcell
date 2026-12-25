@@ -602,7 +602,7 @@ impl<'a> Rows<'a> {
         let per_hit = if half { 1 } else { 2 };
         if hits
             .checked_mul(per_hit)
-            .map_or(true, |e| e > i32::MAX as usize)
+            .is_none_or(|e| e > i32::MAX as usize)
         {
             return Err(Error::Overflow);
         }
@@ -1096,7 +1096,7 @@ mod tests {
         let reach = repeats_of(cell, query.cutoff);
         let cut2 = query.cutoff * query.cutoff;
         let tol = 1e-9 * (1.0 + cut2);
-        let active = |i: usize| query.mask.map_or(true, |m| m[i]);
+        let active = |i: usize| query.mask.is_none_or(|m| m[i]);
         for i in 0..xyz.len() {
             let row = got.offsets[i] as usize..got.offsets[i + 1] as usize;
             let mut have: std::collections::BTreeMap<i32, f64> = got.cols[row.clone()]

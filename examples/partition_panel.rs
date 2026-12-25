@@ -40,11 +40,11 @@ fn factors(n: usize) -> (usize, usize, usize) {
     let mut best_score = f64::MAX;
     let mut x = 1usize;
     while x * x * x <= n * 8 {
-        if n % x == 0 {
+        if n.is_multiple_of(x) {
             let rest = n / x;
             let mut y = 1usize;
             while y * y <= rest {
-                if rest % y == 0 {
+                if rest.is_multiple_of(y) {
                     let z = rest / y;
                     let score = (x as f64 - target).abs()
                         + (y as f64 - target).abs()

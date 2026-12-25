@@ -84,7 +84,7 @@ impl ReplicaList {
         {
             return Err(Error::BadCutoff);
         }
-        if beads == 0 || xyz.is_empty() || xyz.len() % beads != 0 {
+        if beads == 0 || xyz.is_empty() || !xyz.len().is_multiple_of(beads) {
             return Err(Error::Empty);
         }
         for p in xyz {

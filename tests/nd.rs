@@ -2607,7 +2607,7 @@ fn subnormal_squares_match_a_brute_force_scan() {
     ];
     for d in [1usize, 2, 48] {
         let data: Vec<f64> = (0..n)
-            .flat_map(|i| std::iter::repeat(i as f64 * 1.0e-163).take(d))
+            .flat_map(|i| std::iter::repeat_n(i as f64 * 1.0e-163, d))
             .collect();
         let spaces = if d > 2 {
             vec![vec![None; d]]

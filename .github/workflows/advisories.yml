@@ -16,11 +16,31 @@ permissions:
 jobs:
   cargo-deny:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: linkcell
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          command: check advisories bans sources
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+          persist-credentials: false
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: develop
+          path: minimage
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      # The cargo-deny container mounts only the checkout root, so a sibling
+      # path dependency is missing there. Run cargo-deny on the runner.
+      - run: cargo install cargo-deny --locked --version 0.22.3
+      - run: cargo deny check advisories bans sources

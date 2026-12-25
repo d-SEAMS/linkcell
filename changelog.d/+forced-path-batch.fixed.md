@@ -1,0 +1,1 @@
+`open_dist2_many` and `open_pair_distances` follow `LINKCELL_SIMD`: only the AVX-512 path runs the rgsafemath-core kernels. `dist2_many` and `wrap_many` are minimage's again, so a forced `MINIMAGE_SIMD` path, a difference of many boxes and a nearly orthorhombic cell store the bits of the single-pair calls.
