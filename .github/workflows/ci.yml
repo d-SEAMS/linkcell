@@ -221,6 +221,7 @@ jobs:
     steps:
       - name: CPU flags
         shell: bash
+        working-directory: .
         run: |
           arch=$(uname -m) || exit 1
           echo "arch=$arch"
@@ -869,7 +870,7 @@ jobs:
         shell: bash
       - name: Meson setup
         if: runner.os == 'Windows'
-        run: meson setup build --prefix "$env:GITHUB_WORKSPACE/prefix" --libdir lib
+        run: meson setup build --prefix "$PWD/prefix" --libdir lib
         shell: pwsh
       # Git Bash prepends C:\Program Files\Git\usr\bin. GNU link.exe then
       # shadows the MSVC link.exe that setup-msvc.ps1 put first on Path.
