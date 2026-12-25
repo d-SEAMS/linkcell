@@ -3371,15 +3371,6 @@ mod fused_agree {
             features.push("request");
         }
         let mut cmd = std::process::Command::new(cargo);
-        if let Some(stub) = stub {
-            let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("target")
-                .join("cdylib-probe-stub");
-            cmd.arg("--target-dir").arg(target);
-            cmd.env("LINKCELL_OMP_STUB", stub);
-        } else {
-            cmd.env_remove("LINKCELL_OMP_STUB");
-        }
         cmd.args([
             "build",
             "--lib",
@@ -3393,6 +3384,15 @@ mod fused_agree {
         .arg(&manifest);
         if env!("LINKCELL_PROFILE") == "release" {
             cmd.arg("--release");
+        }
+        if let Some(stub) = stub {
+            let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("cdylib-probe-stub");
+            cmd.arg("--target-dir").arg(target);
+            cmd.env("LINKCELL_OMP_STUB", stub);
+        } else {
+            cmd.env_remove("LINKCELL_OMP_STUB");
         }
         let out = cmd.output().expect("cargo build --lib");
         assert!(
