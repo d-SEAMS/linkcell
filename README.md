@@ -32,10 +32,9 @@ Rust:
 cargo add linkcell
 ```
 
-The crate needs Rust 1.81 or newer, the `rust-version` in `Cargo.toml`.
-The default `request` feature sets that floor, because the `capnp` crate needs Rust 1.81.
+The crate needs Rust 1.91.1 or newer, the `rust-version` in `Cargo.toml`.
 CI builds and tests on exactly that toolchain.
-Building the Python module from source needs Rust 1.88 or newer, the `rust-version` in `python/Cargo.toml`.
+Building the Python module from source needs Rust 1.91.1 or newer, the `rust-version` in `python/Cargo.toml`.
 
 C and C++ consumers include `linkcell.h` or `linkcell.hpp` and link the installed library.
 Meson, CMake, and pkg-config install both shared and static CPU libraries.
