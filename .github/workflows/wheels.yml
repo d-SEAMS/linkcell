@@ -40,7 +40,7 @@ env:
   # The sibling crates of a build from the repository. They move with a
   # release, so that a merge over there does not break a build here.
   MINIMAGE_REF: b3d7fb77e7bd65597ea9d48677628216bf96fe64 # minimage 0.3.7
-  RGSAFEMATH_REF: 13cc861706a7a8bc046a9473ec615305479a7ca1 # rgsafemath 0.13.1
+  RGSAFEMATH_REF: 1f9e9c70ca9241f04aa5280d01e7e5eb8ae6bea3 # rgsafemath 0.13.1
 
 jobs:
   # One abi3 wheel per platform (CPython 3.12+ GIL).
