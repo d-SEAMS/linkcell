@@ -113,7 +113,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: github-pages
-          path: artifact
+          path: linkcell/artifact
       - name: Page list
         run: |
           mkdir site
@@ -132,7 +132,7 @@ jobs:
             --timeout 30
             --max-concurrency 8
             --accept 200,202,206,429
-            --remap "https://github.com/d-SEAMS/linkcell/(blob|tree)/main file://${{ github.workspace }}"
+            --remap "https://github.com/d-SEAMS/linkcell/(blob|tree)/main file://${{ github.workspace }}/linkcell"
             --exclude '^https://doi\.org/'
-            --files-from pages.txt
+            --files-from linkcell/pages.txt
           token: ${{ secrets.GITHUB_TOKEN }}

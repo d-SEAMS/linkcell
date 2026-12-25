@@ -118,11 +118,11 @@ jobs:
             --max-concurrency 4
             --accept 200,206,429
             --extensions md,html
-            --root-dir ${{ github.workspace }}/_site
+            --root-dir ${{ github.workspace }}/linkcell/_site
             --exclude '^https://linkcell\.dseams\.info/'
             --exclude '^https://doi\.org/'
-            --exclude-path '_site/api/static\.files'
-            README.md _site
+            --exclude-path 'linkcell/_site/api/static\.files'
+            linkcell/README.md linkcell/_site
           token: ${{ secrets.GITHUB_TOKEN }}
 
   header-check:
