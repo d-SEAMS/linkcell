@@ -10,17 +10,23 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
-## [0.9.1] - 2026-12-24
+## [0.9.1] - 2026-12-25
+
+### Changed
+
+- A search with an open axis (`pairs_open`, `pairs_within_pbc`, `pairs_within_csr`, `RowGrid`, and their C calls) tests several atoms at a time, leaves out the bins past the cutoff by the box of their atoms, and splits across threads. The rows, their order, and the bits of every distance stay the same. `RowGrid` keeps up to 65,536 runs of bins between visits on such a cell too.
+- The crate and the Python module need Rust 1.91.1 or newer. The crate needed 1.81 and the module 1.88. The new default feature `rgsafemath` brings in `rgsafemath-core`, whose AVX-512 kernels serve `open_dist2_many` and `open_pair_distances`. linkcell requires minimage 0.3.7.
+- `RowGrid` and `lc_row_ops` walk the rows of a periodic cell faster, most of all in a cell shorter than twice the cutoff. The rows, their order, and the bits of every distance stay the same. In a cell a few cutoffs wide the grid keeps up to 65,536 runs of images between visits.
 
 ### Fixed
 
-- The k-nearest team reads the OpenMP runtime the process loaded first.
-  That runtime is the first libgomp or libomp on the loader's list,
-  including a hashed name such as `libgomp-<hash>.so.1.0.0`.
-  The cdylib probe builds the shared library of this crate and loads it.
-  A second runtime in that library does not set the team size.
-- The cdylib path check looks under `CARGO_BUILD_TARGET`.
+- A cutoff search with one or two periodic axes no longer takes minutes when few atoms spread over many bins, and no longer stores a partner list for each bin. It compared every bin with every other bin: 252 atoms in 57,000 bins took over a minute, and now take milliseconds. The partner bins of such a cell are now one table of offsets for all bins, built from the images that come near the atoms, which also makes films of a very slanted cell as fast as those of its short cell. The rows, their order and their bits do not change.
+- A periodic cutoff search (`pairs_within`, `pairs_within_csr`, `RowGrid`, and their C, C++ and Python calls) of a very slanted cell no longer takes memory and time that grow with the slant, and no longer stops with `periodic image count exceeds 2^24`. A cell whose volume is at least 8 times the product of its face widths is searched in the short vectors of the same lattice, and every shift is reported in the vectors given. The rows of such a cell come in another order than before, and a distance can differ in its last bits. Other cells keep their rows, their order, and their bits.
 - The C host test reads only the NEEDED entries from `readelf -d`. An rpath through a checkout named linkcell no longer fails that test.
+- The cdylib path check looks under `CARGO_BUILD_TARGET`.
+- The k-nearest team reads the OpenMP runtime the process loaded first. That runtime is the first libgomp or libomp on the loader's list, including a hashed name such as `libgomp-<hash>.so.1.0.0`. The cdylib probe builds the shared library of this crate and loads it. A second runtime in that library does not set the team size.
+- `open_dist2_many` and `open_pair_distances` follow `LINKCELL_SIMD`: only the AVX-512 path runs the rgsafemath-core kernels. `dist2_many` and `wrap_many` are minimage's again, so a forced `MINIMAGE_SIMD` path, a difference of many boxes and a nearly orthorhombic cell store the bits of the single-pair calls.
+
 
 ## [0.9.0] - 2026-12-24
 

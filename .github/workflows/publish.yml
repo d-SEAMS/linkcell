@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
-          ref: main
+          ref: ${{ github.ref_type == 'tag' && 'v0.3.7' || 'develop' }}
           path: minimage
       - name: The tag names the version
         if: github.ref_type == 'tag'

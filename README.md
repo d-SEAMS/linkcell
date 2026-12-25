@@ -1,6 +1,6 @@
 # linkcell
 
-The Rust crate depends on sibling checkouts of rgsafemath and minimage beside this repository. CI fetches those sibling repositories beside linkcell.
+A build from this repository needs checkouts of rgsafemath and minimage beside it, as CI makes them. The crate from crates.io and the wheels from PyPI need neither.
 
 <p align="center">
   <img src="assets/branding/linkcell-logo-light.svg" width="360" alt="linkcell">
