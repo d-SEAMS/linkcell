@@ -112,6 +112,10 @@ pub enum Error {
     IndexOutOfRange,
     /// `n * d` does not fit in `usize`.
     NdProduct,
+    /// The rounding of the cell and of the positions leaves the nearest
+    /// image undecided. The distance calls keep the candidate minimage
+    /// found.
+    UndecidedImage,
 }
 
 impl fmt::Display for Error {
@@ -159,6 +163,7 @@ impl fmt::Display for Error {
             Error::BadPeriod => write!(f, "period length must be finite and positive"),
             Error::IndexOutOfRange => write!(f, "point index is out of range"),
             Error::NdProduct => write!(f, "n * d overflows"),
+            Error::UndecidedImage => write!(f, "the nearest image is undecided"),
         }
     }
 }
@@ -177,6 +182,7 @@ impl From<minimage::Error> for Error {
             minimage::Error::ImageExtent { .. } | minimage::Error::ImageCount { .. } => {
                 Error::TooManyImages
             }
+            minimage::Error::UndecidedImage => Error::UndecidedImage,
         }
     }
 }
@@ -194,6 +200,14 @@ mod tests {
         assert_eq!(
             Error::UnknownDevice.to_string(),
             "unknown or unsupported all-periodic device kind"
+        );
+    }
+
+    #[test]
+    fn an_undecided_image_keeps_its_own_error() {
+        assert_eq!(
+            Error::from(minimage::Error::UndecidedImage),
+            Error::UndecidedImage
         );
     }
 }
