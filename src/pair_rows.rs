@@ -16,7 +16,8 @@
 //! same shifts, and the same bits in every distance.
 
 use super::gather::{
-    bin_class, bin_steps, stencil_steps, AxisBin, Kind, PointStencil, Reach, Shifts, Step, Walker,
+    bin_class, bin_steps, stencil_steps, AxisBin, Kind, PointStencil, Reach, RowOrder, Shifts,
+    Step, Walker,
 };
 use super::sift::{join, Plan, Plans, Probe, Sift, Target, EMPTY_BOX};
 use super::{
@@ -412,9 +413,10 @@ impl RowGrid {
     /// grid was built with, with the same shifts and the same bits in
     /// every `dist2`. Inside one row the entries come in bin order: the
     /// order of the bins around the point and of the points inside each
-    /// bin. It is not sorted by `j`. It depends on the grid alone, so
-    /// splitting a range does not change what any row holds or the order
-    /// inside it. A masked point has an empty row.
+    /// bin. It is not sorted by `j`; [`RowGrid::for_rows_by_index`] is.
+    /// It depends on the grid alone, so splitting a range does not change
+    /// what any row holds or the order inside it. A masked point has an
+    /// empty row.
     ///
     /// Returns [`Error::IndexOutOfRange`] before any visit when `rows`
     /// runs past [`RowGrid::points`], [`Error::Overflow`] when a shift
@@ -459,6 +461,80 @@ impl RowGrid {
                 self.row(i, half, None, None, &mut scratch, &mut visit)?
             {
                 return Ok(ControlFlow::Break(stop));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// [`RowGrid::for_rows`] with each row in ascending order of `j`, and
+    /// the images of one `j` in ascending order of their shift, compared
+    /// axis by axis.
+    ///
+    /// The entries are the same, with the same bits. The order depends on
+    /// the pairs alone, not on the bins, so two grids that hold the same
+    /// points agree on it. One row is held at a time while it is put in
+    /// order. [`Error::OutOfMemory`] also covers that row.
+    ///
+    /// ```
+    /// use linkcell::{Cell, PbcQuery, RowGrid};
+    ///
+    /// # fn main() -> Result<(), linkcell::Error> {
+    /// let sim = Cell::ortho(2.0, 9.0, 9.0)?;
+    /// let xyz = [[1.0, 1.0, 1.0], [0.2, 1.0, 1.0]];
+    /// let grid = RowGrid::build(&xyz, &sim, &PbcQuery::periodic(2.1))?;
+    /// let mut row = Vec::new();
+    /// grid.for_rows_by_index(0..1, false, |r| row.push((r.j, r.shift[0])))?;
+    /// assert_eq!(row, [(0, -1), (0, 1), (1, 0), (1, 1)]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn for_rows_by_index(
+        &self,
+        rows: Range<usize>,
+        half: bool,
+        mut visit: impl FnMut(&Row),
+    ) -> Result<(), Error> {
+        let walked = self.try_for_rows_by_index(rows, half, |row| {
+            visit(row);
+            ControlFlow::<()>::Continue(())
+        })?;
+        debug_assert!(walked.is_continue());
+        Ok(())
+    }
+
+    /// [`RowGrid::for_rows_by_index`] with a visit that can stop the walk,
+    /// as in [`RowGrid::try_for_rows`].
+    pub fn try_for_rows_by_index<B>(
+        &self,
+        rows: Range<usize>,
+        half: bool,
+        mut visit: impl FnMut(&Row) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B>, Error> {
+        if rows.start >= rows.end {
+            return Ok(ControlFlow::Continue(()));
+        }
+        if rows.end > self.points {
+            return Err(Error::IndexOutOfRange);
+        }
+        let mut scratch = Scratch::default();
+        let mut order = RowOrder::default();
+        let mut held: Vec<Row> = Vec::new();
+        for i in rows {
+            held.clear();
+            let gathered = self.row(i, half, None, None, &mut scratch, &mut |row: &Row| {
+                if held.len() == held.capacity() && try_hold(&mut held, 1).is_err() {
+                    return ControlFlow::Break(());
+                }
+                held.push(*row);
+                ControlFlow::Continue(())
+            })?;
+            if gathered.is_break() {
+                return Err(Error::OutOfMemory);
+            }
+            for &k in order.of(&held, self.points)? {
+                if let ControlFlow::Break(stop) = visit(&held[k as usize]) {
+                    return Ok(ControlFlow::Break(stop));
+                }
             }
         }
         Ok(ControlFlow::Continue(()))

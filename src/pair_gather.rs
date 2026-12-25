@@ -18,7 +18,7 @@
 //! bins around an inner bin are nine runs of three bins, read with one
 //! expression.
 
-use super::{bin_gap, gaps_too_far, keep_dir, Binned, Coords, Grid};
+use super::{bin_gap, gaps_too_far, keep_dir, try_hold, Binned, Coords, Grid, Row};
 use crate::bins;
 use crate::cell::Cell;
 #[cfg(target_arch = "x86_64")]
@@ -1330,26 +1330,22 @@ unsafe fn scan8<const D2: bool, const HALF: bool>(
 /// the row per entry when it is in no order.
 const SHORT: usize = 24;
 
-/// Buffers [`finish_row`] keeps for the next row.
+/// A set of columns, read back in order.
 ///
-/// The columns of a long row are a set of bits, one per atom. Each upper
-/// level has one bit per word of the level below, set when that word is not
-/// zero, so a row reads only the words it wrote. Between rows every bit is
-/// zero.
+/// One bit per atom. Each upper level has one bit per word of the level
+/// below, set when that word is not zero, so a row reads only the words it
+/// wrote. Between rows every bit is zero.
 #[derive(Default)]
-pub(super) struct RowSort {
+struct ColumnSet {
     words: Vec<u64>,
     tops: Vec<u64>,
     roots: Vec<u64>,
     /// Per word, how many columns of the row lie in the words before it.
     /// Read only for a word of the row.
     ranks: Vec<u32>,
-    /// The row as it came.
-    cols: Vec<i32>,
-    d2: Vec<f64>,
 }
 
-impl RowSort {
+impl ColumnSet {
     /// Make room for columns below `n`.
     fn hold(&mut self, n: usize) {
         let words = n.div_ceil(64);
@@ -1360,6 +1356,59 @@ impl RowSort {
             self.roots.resize(words.div_ceil(64 * 64), 0);
         }
     }
+
+    #[inline(always)]
+    fn insert(&mut self, c: usize) {
+        self.words[c >> 6] |= 1 << (c & 63);
+        self.tops[c >> 12] |= 1 << (c >> 6 & 63);
+        self.roots[c >> 18] |= 1 << (c >> 12 & 63);
+    }
+
+    /// Give each column to `each` with its place, in order, and return
+    /// how many there are. With `KEEP` the lowest level stays for
+    /// [`Self::place`], until [`Self::remove`] of every column.
+    #[inline(always)]
+    fn read<const KEEP: bool>(&mut self, mut each: impl FnMut(usize, usize)) -> usize {
+        let mut place = 0;
+        for (r, root) in self.roots.iter_mut().enumerate() {
+            for t in bits(std::mem::take(root)) {
+                let t = r << 6 | t;
+                for w in bits(std::mem::take(&mut self.tops[t])) {
+                    let w = t << 6 | w;
+                    self.ranks[w] = place as u32;
+                    for c in bits(self.words[w]) {
+                        each(place, w << 6 | c);
+                        place += 1;
+                    }
+                    if !KEEP {
+                        self.words[w] = 0;
+                    }
+                }
+            }
+        }
+        place
+    }
+
+    /// How many columns of the set lie below `c`.
+    #[inline(always)]
+    fn place(&self, c: usize) -> usize {
+        let below = self.words[c >> 6] & ((1 << (c & 63)) - 1);
+        self.ranks[c >> 6] as usize + below.count_ones() as usize
+    }
+
+    #[inline(always)]
+    fn remove(&mut self, c: usize) {
+        self.words[c >> 6] = 0;
+    }
+}
+
+/// Buffers [`finish_row`] keeps for the next row.
+#[derive(Default)]
+pub(super) struct RowSort {
+    set: ColumnSet,
+    /// The row as it came.
+    cols: Vec<i32>,
+    d2: Vec<f64>,
 }
 
 /// Sort a row by column and, when `repeat`, keep the nearest image of
@@ -1422,7 +1471,7 @@ fn finish_long_row(
     n: usize,
     sort: &mut RowSort,
 ) -> usize {
-    sort.hold(n);
+    sort.set.hold(n);
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("popcnt") {
         // Safety: the CPU has the instruction.
@@ -1451,66 +1500,120 @@ unsafe fn by_column_popcnt(
 #[inline(always)]
 fn by_column(cols: &mut [i32], d2: Option<&mut [f64]>, repeat: bool, sort: &mut RowSort) -> usize {
     let RowSort {
-        words,
-        tops,
-        roots,
-        ranks,
+        set,
         cols: from,
         d2: from_d2,
     } = sort;
     for &c in &*cols {
-        let c = c as usize;
-        words[c >> 6] |= 1 << (c & 63);
-        tops[c >> 12] |= 1 << (c >> 6 & 63);
-        roots[c >> 18] |= 1 << (c >> 12 & 63);
-    }
-    if d2.is_some() {
-        from.clear();
-        from.extend_from_slice(cols);
-    }
-    let mut kept = 0;
-    for (r, root) in roots.iter_mut().enumerate() {
-        for t in bits(std::mem::take(root)) {
-            let t = r << 6 | t;
-            for w in bits(std::mem::take(&mut tops[t])) {
-                let w = t << 6 | w;
-                ranks[w] = kept as u32;
-                for c in bits(words[w]) {
-                    cols[kept] = (w << 6 | c) as i32;
-                    kept += 1;
-                }
-                if d2.is_none() {
-                    words[w] = 0;
-                }
-            }
-        }
+        set.insert(c as usize);
     }
     let Some(d2) = d2 else {
-        return kept;
+        return set.read::<false>(|at, c| cols[at] = c as i32);
     };
+    from.clear();
+    from.extend_from_slice(cols);
     from_d2.clear();
     from_d2.extend_from_slice(d2);
-    let place = |c: i32| {
-        let c = c as usize;
-        let below = words[c >> 6] & ((1 << (c & 63)) - 1);
-        ranks[c >> 6] as usize + below.count_ones() as usize
-    };
+    let kept = set.read::<true>(|at, c| cols[at] = c as i32);
     if repeat {
         // Every stored distance is below a squared cutoff, so finite.
         d2[..kept].fill(f64::INFINITY);
         for (&c, &d) in from.iter().zip(&*from_d2) {
-            let least = &mut d2[place(c)];
+            let least = &mut d2[set.place(c as usize)];
             *least = if d < *least { d } else { *least };
         }
     } else {
         for (&c, &d) in from.iter().zip(&*from_d2) {
-            d2[place(c)] = d;
+            d2[set.place(c as usize)] = d;
         }
     }
     for &c in &*from {
-        words[c as usize >> 6] = 0;
+        set.remove(c as usize);
     }
     kept
+}
+
+/// Orders the entries of one row by target, then by shift.
+#[derive(Default)]
+pub(super) struct RowOrder {
+    set: ColumnSet,
+    /// First place of each target, for a row where one comes twice.
+    starts: Vec<u32>,
+    order: Vec<u32>,
+}
+
+impl RowOrder {
+    /// Where the entries of `row` stand in it, in order. Every target is
+    /// below `n`, and no two entries have the same target and shift.
+    pub(super) fn of(&mut self, row: &[Row], n: usize) -> Result<&[u32], Error> {
+        let len = u32::try_from(row.len()).map_err(|_| Error::Overflow)?;
+        self.order.clear();
+        try_hold(&mut self.order, row.len())?;
+        self.order.extend(0..len);
+        if row.len() <= SHORT {
+            self.order.sort_unstable_by_key(|&k| {
+                let entry = &row[k as usize];
+                (entry.j, entry.shift)
+            });
+            return Ok(&self.order);
+        }
+        try_hold(&mut self.starts, row.len() + 1)?;
+        self.set.hold(n);
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("popcnt") {
+            // Safety: the CPU has the instruction.
+            unsafe { self.long_popcnt(row) };
+            return Ok(&self.order);
+        }
+        self.long(row);
+        Ok(&self.order)
+    }
+
+    /// [`Self::long`] with the instruction that counts bits.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "popcnt")]
+    unsafe fn long_popcnt(&mut self, row: &[Row]) {
+        self.long(row);
+    }
+
+    /// Put each entry at the number of entries with a lower target. Only
+    /// the entries of one target are compared.
+    #[inline(always)]
+    fn long(&mut self, row: &[Row]) {
+        let RowOrder { set, starts, order } = self;
+        for entry in row {
+            set.insert(entry.j);
+        }
+        let targets = set.read::<true>(|_, _| ());
+        if targets == row.len() {
+            for (k, entry) in row.iter().enumerate() {
+                order[set.place(entry.j)] = k as u32;
+            }
+        } else {
+            starts.clear();
+            starts.resize(targets + 1, 0);
+            for entry in row {
+                starts[set.place(entry.j) + 1] += 1;
+            }
+            for t in 1..=targets {
+                starts[t] += starts[t - 1];
+            }
+            for (k, entry) in row.iter().enumerate() {
+                let next = &mut starts[set.place(entry.j)];
+                order[*next as usize] = k as u32;
+                *next += 1;
+            }
+            // Each start has moved to the start of the target after it.
+            let mut from = 0;
+            for &to in &starts[..targets] {
+                order[from..to as usize].sort_unstable_by_key(|&k| row[k as usize].shift);
+                from = to as usize;
+            }
+        }
+        for entry in row {
+            set.remove(entry.j);
+        }
+    }
 }
 
 /// The set bits of `word`, from the lowest.
@@ -1800,7 +1903,7 @@ mod tests {
             let kept = finish_row(&mut c, Some(&mut d), false, n, &mut sort);
             assert_eq!(kept, want.len());
             assert_eq!(entries(&c, &d), want, "{len} among {n} once each");
-            assert!(sort.words.iter().all(|&w| w == 0));
+            assert!(sort.set.words.iter().all(|&w| w == 0));
         }
     }
 
