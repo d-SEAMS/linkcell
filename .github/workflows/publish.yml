@@ -12,14 +12,32 @@ defaults:
   run:
     shell: bash
 
+# Sibling checkouts: the sibling changes used here must land on those remotes first.
 jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: develop
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: main
+          path: minimage
       - name: The tag names the version
         if: github.ref_type == 'tag'
         run: python3 scripts/check-versions.py --tag "$GITHUB_REF_NAME"

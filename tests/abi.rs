@@ -1308,7 +1308,7 @@ fn c_rows(xyz: &[f64], box_c: &LcCell, cutoff: f64, half: c_int) -> Vec<(i32, i3
 #[test]
 fn c_rows_match_the_rust_list() {
     let xyz = lattice_xyz(9, 18.0);
-    let pts: Vec<[f64; 3]> = xyz.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let pts: Vec<[f64; 3]> = xyz.as_chunks::<3>().0.to_vec();
     let cell = linkcell::Cell::ortho(18.0, 18.0, 18.0).unwrap();
     let box_c = ortho_c(18.0, 18.0, 18.0);
     for half in [false, true] {
@@ -2540,7 +2540,7 @@ fn lc_nd_subnormal_squares_match_a_full_scan() {
     let radii = [0.0, 1.0e-163, 16.0e-163, 27.0e-163, 28.0e-163, 1.0e-161];
     for (d, period) in [(1, 0.0), (1, 1.0), (2, 0.0), (2, 1.0), (48, 0.0)] {
         let data: Vec<f64> = (0..n)
-            .flat_map(|i| std::iter::repeat(i as f64 * 1.0e-163).take(d))
+            .flat_map(|i| std::iter::repeat_n(i as f64 * 1.0e-163, d))
             .collect();
         let periods = vec![period; d];
         let idx = build_nd_index(&data, n, d, Some(&periods));
@@ -2573,7 +2573,7 @@ fn lc_nd_subnormal_squares_match_a_full_scan() {
 fn lc_nd_build_huge_dims_fails_and_leaves_null_out() {
     let sample = [0.0f64, 0.0, 0.0, 0.0];
     let build = |n: usize, d: usize| {
-        let mut out = 0x1usize as *mut LcNdIndex;
+        let mut out = std::ptr::dangling_mut::<LcNdIndex>();
         let rc = unsafe { lc_nd_build(sample.as_ptr(), n, d, std::ptr::null(), &mut out) };
         (rc, out)
     };

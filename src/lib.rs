@@ -205,7 +205,8 @@ mod vesin_abi;
 pub use vesin_abi::{NeighborCalc, VesinOptions};
 
 pub use cell::{
-    dist2_many, dist2_ortho_diffs, dist2_pairs, reduce_pairs, reduce_pairs_packed, wrap_many, Cell,
+    dist2_many, dist2_ortho_diffs, dist2_pairs, open_dist2_many, open_pair_distances, reduce_pairs,
+    reduce_pairs_packed, wrap_many, Cell,
 };
 pub use error::Error;
 pub use knearest::{
