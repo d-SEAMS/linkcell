@@ -100,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-abi3-${{ matrix.name }}
-          path: ./wheelhouse/*.whl
+          path: linkcell/wheelhouse/*.whl
 
   # One abi3t wheel per platform (CPython 3.15+ GIL and free-threaded).
   # abi3audit --strict still treats PEP 793 PyModExport / PyType_FromSlots
@@ -168,7 +168,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-abi3t-${{ matrix.name }}
-          path: ./wheelhouse/*.whl
+          path: linkcell/wheelhouse/*.whl
 
   sdist:
     name: Source distribution
@@ -211,7 +211,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
-          path: dist/*.tar.gz
+          path: linkcell/dist/*.tar.gz
 
   # Trusted publisher: PyPI project linkcell, repo d-SEAMS/linkcell,
   # workflow wheels.yml, environment (Any). Do not set `environment:`
