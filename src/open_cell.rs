@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use crate::bins::certify;
 use crate::cell::periodic_face_collapsed;
 use crate::pairs::sift::Plans;
-use crate::pairs::{in_pool, keep_half, Pair};
+use crate::pairs::{in_pool, keep_half, try_hold, Pair};
 use crate::simd::Path;
 use crate::{Cell, Error};
 
@@ -490,16 +490,33 @@ struct Frame {
     any_image: bool,
 }
 
-struct Link {
-    dst: u32,
+/// The bins one image of the frame can pair a bin with, as offsets from
+/// that bin.
+struct Image {
     shift: [i32; 3],
+    /// Least and largest offset on each axis.
+    lo: [i32; 3],
+    hi: [i32; 3],
+    /// Where its runs end. They start where those of the image before end.
+    end: usize,
 }
 
+/// Offsets `lo..=hi` on x, at one offset on y and z.
+struct Run {
+    dy: i32,
+    dz: i32,
+    lo: i32,
+    hi: i32,
+}
+
+/// Partner bins. The gap between two bins depends on their offset and the
+/// shift and not on where they sit, so one table serves every bin, and its
+/// size does not follow the number of bins.
 struct Stencil {
     key: Key,
-    off: Vec<u32>,
-    links: Vec<Link>,
-    /// The partner rows of a fully open frame. `None` when `links` holds
+    images: Vec<Image>,
+    runs: Vec<Run>,
+    /// The partner rows of a fully open frame. `None` when `images` holds
     /// the stencil.
     open: Option<OpenReach>,
 }
@@ -825,19 +842,6 @@ fn local_of(flat: usize, dims: [i32; 3]) -> [i32; 3] {
     [x, y, z]
 }
 
-fn flat_of(local: [i32; 3], dims: [i32; 3]) -> Option<usize> {
-    if local[0] < 0 || local[1] < 0 || local[2] < 0 {
-        return None;
-    }
-    if local[0] >= dims[0] || local[1] >= dims[1] || local[2] >= dims[2] {
-        return None;
-    }
-    Some(
-        ((local[2] as usize * dims[1] as usize) + local[1] as usize) * dims[0] as usize
-            + local[0] as usize,
-    )
-}
-
 fn build_stencil(
     frame: &Frame,
     cell: &Cell,
@@ -845,10 +849,15 @@ fn build_stencil(
     key: Key,
 ) -> Result<Stencil, Error> {
     let repeats = key.repeats;
-    let ncell = frame.off.len() - 1;
     let edge = frame.edge;
-    let reach = stencil_reach(query.cutoff, edge)?;
-    let mut shifts = Vec::new();
+    let reach = i64::from(stencil_reach(query.cutoff, edge)?);
+    let far = (0..3).fold(0.0f64, |far, a| {
+        let first = f64::from(frame.origin[a]);
+        far.max(first.abs())
+            .max((first + f64::from(frame.dims[a])).abs())
+    });
+    let mut images = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
     for sa in -repeats[0]..=repeats[0] {
         for sb in -repeats[1]..=repeats[1] {
             for sc in -repeats[2]..=repeats[2] {
@@ -858,72 +867,70 @@ fn build_stencil(
                 } else {
                     cell.lattice_shift(sa, sb, sc)
                 };
-                shifts.push((shift, delta));
-            }
-        }
-    }
-    let scan_all = (ncell as u64).saturating_mul(shifts.len() as u64) <= 250_000;
-    let mut off = vec![0u32; ncell + 1];
-    let mut links = Vec::new();
-    for src in 0..ncell {
-        let src_local = local_of(src, frame.dims);
-        for &(shift, delta) in &shifts {
-            if scan_all {
-                for dst in 0..ncell {
-                    let dst_local = local_of(dst, frame.dims);
-                    if cells_too_far(
-                        src_local,
-                        dst_local,
-                        frame.origin,
-                        edge,
-                        delta,
-                        query.cutoff,
-                    ) {
-                        continue;
-                    }
-                    links.push(Link {
-                        dst: dst as u32,
-                        shift,
-                    });
+                // Offsets between two bins of the frame that this image can
+                // bring within reach. Most images of a slanted cell have none.
+                let mut from = [0i64; 3];
+                let mut to = [0i64; 3];
+                let mut span = far * edge;
+                for a in 0..3 {
+                    let center = -(delta[a] / edge).round() as i64;
+                    let most = i64::from(frame.dims[a]) - 1;
+                    from[a] = center.saturating_sub(reach).max(-most);
+                    to[a] = center.saturating_add(reach).min(most);
+                    span = span.max(delta[a].abs());
                 }
-            } else {
-                let center = [
-                    src_local[0] - (delta[0] / edge).round() as i32,
-                    src_local[1] - (delta[1] / edge).round() as i32,
-                    src_local[2] - (delta[2] / edge).round() as i32,
-                ];
-                for dz in -reach..=reach {
-                    for dy in -reach..=reach {
-                        for dx in -reach..=reach {
-                            let dst_local = [center[0] + dx, center[1] + dy, center[2] + dz];
-                            let Some(dst) = flat_of(dst_local, frame.dims) else {
-                                continue;
-                            };
-                            if cells_too_far(
-                                src_local,
-                                dst_local,
-                                frame.origin,
-                                edge,
-                                delta,
-                                query.cutoff,
-                            ) {
-                                continue;
-                            }
-                            links.push(Link {
-                                dst: dst as u32,
-                                shift,
-                            });
+                if (0..3).any(|a| from[a] > to[a]) {
+                    continue;
+                }
+                let (from, to) = (from.map(|v| v as i32), to.map(|v| v as i32));
+                // An atom lies in its bin but for the rounding of its
+                // coordinate over the edge.
+                let cutoff = query.cutoff + 16.0 * f64::EPSILON * span;
+                let near = |dx: i32, dy: i32, dz: i32| {
+                    !cells_too_far([0; 3], [dx, dy, dz], [0; 3], edge, delta, cutoff)
+                };
+                let first = runs.len();
+                let mut lo = [i32::MAX; 3];
+                let mut hi = [i32::MIN; 3];
+                for dz in from[2]..=to[2] {
+                    for dy in from[1]..=to[1] {
+                        // The gap falls and then grows along x.
+                        let Some(x0) = (from[0]..=to[0]).find(|&dx| near(dx, dy, dz)) else {
+                            continue;
+                        };
+                        let x1 = (x0..=to[0]).rev().find(|&dx| near(dx, dy, dz));
+                        let x1 = x1.unwrap_or(x0);
+                        try_hold(&mut runs, 1)?;
+                        runs.push(Run {
+                            dy,
+                            dz,
+                            lo: x0,
+                            hi: x1,
+                        });
+                        for (a, (low, high)) in
+                            [(x0, x1), (dy, dy), (dz, dz)].into_iter().enumerate()
+                        {
+                            lo[a] = lo[a].min(low);
+                            hi[a] = hi[a].max(high);
                         }
                     }
                 }
+                if runs.len() > first {
+                    try_hold(&mut images, 1)?;
+                    images.push(Image {
+                        shift,
+                        lo,
+                        hi,
+                        end: runs.len(),
+                    });
+                }
             }
         }
-        off[src + 1] = links.len() as u32;
     }
     Ok(Stencil {
         key,
-        off,
-        links,
+        images,
+        runs,
         open: None,
     })
 }
@@ -956,8 +963,8 @@ fn build_open_stencil(edge: f64, cutoff: f64, key: Key, need: [i32; 2]) -> Resul
     }
     Ok(Stencil {
         key,
-        off: Vec::new(),
-        links: Vec::new(),
+        images: Vec::new(),
+        runs: Vec::new(),
         open: Some(OpenReach { reach, ext, width }),
     })
 }
@@ -984,6 +991,37 @@ fn row_width(dy: i32, dz: i32, reach: i32, edge: f64, cutoff: f64) -> i32 {
 }
 
 impl Stencil {
+    /// `visit` of each partner bin of bin `src` of a frame of `dims` bins,
+    /// with the shift that brings it near: shift by shift, and for each in
+    /// ascending order of the bins.
+    #[inline(always)]
+    fn partners(&self, src: usize, dims: [i32; 3], mut visit: impl FnMut(usize, [i32; 3])) {
+        let at = local_of(src, dims);
+        if let Some(open) = &self.open {
+            return open_partners(dims, open, at, |dst| visit(dst, [0; 3]));
+        }
+        let mut first = 0;
+        for image in &self.images {
+            let runs = &self.runs[first..image.end];
+            first = image.end;
+            if (0..3).any(|a| at[a] + image.hi[a] < 0 || at[a] + image.lo[a] >= dims[a]) {
+                continue;
+            }
+            for run in runs {
+                let (y, z) = (at[1] + run.dy, at[2] + run.dz);
+                if y < 0 || y >= dims[1] || z < 0 || z >= dims[2] {
+                    continue;
+                }
+                let row = (z as usize * dims[1] as usize + y as usize) * dims[0] as usize;
+                let from = (at[0] + run.lo).max(0);
+                let to = (at[0] + run.hi).min(dims[0] - 1);
+                for x in from..=to {
+                    visit(row + x as usize, image.shift);
+                }
+            }
+        }
+    }
+
     fn covers(&self, frame: &Frame) -> bool {
         let Some(open) = &self.open else {
             return true;
@@ -1091,16 +1129,18 @@ fn walk(
 ) -> Result<Hits, Error> {
     let cut2 = strict_cut2(query);
     let mut hits = Vec::new();
+    let mut partners = Vec::new();
     for src in 0..frame.off.len() - 1 {
         let src_atoms = &frame.occ[frame.off[src] as usize..frame.off[src + 1] as usize];
         if src_atoms.is_empty() {
             continue;
         }
-        for link in &stencil.links[stencil.off[src] as usize..stencil.off[src + 1] as usize] {
-            let dst = link.dst as usize;
+        partners.clear();
+        stencil.partners(src, frame.dims, |dst, shift| partners.push((dst, shift)));
+        for &(dst, shift) in &partners {
             let dst_atoms = &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize];
             pair_bins(
-                frame, cell, query, cut2, src_atoms, dst_atoms, link.shift, &mut hits,
+                frame, cell, query, cut2, src_atoms, dst_atoms, shift, &mut hits,
             )?;
         }
     }
@@ -1108,8 +1148,7 @@ fn walk(
 }
 
 /// The partner bins of the bin at `[x, y, z]`: its partner rows clipped
-/// to the frame, in ascending flat order, which is the order of a
-/// per-bin link list.
+/// to the frame, in ascending flat order.
 #[inline(always)]
 fn open_partners(dims: [i32; 3], open: &OpenReach, at: [i32; 3], mut visit: impl FnMut(usize)) {
     let [x, y, z] = at;
@@ -1258,17 +1297,9 @@ impl MixedRows {
                 continue;
             }
             let mut around = 0u64;
-            if let Some(open) = &self.stencil.open {
-                open_partners(frame.dims, open, local_of(src, frame.dims), |dst| {
-                    around += count(dst);
-                });
-            } else {
-                let links = &self.stencil.links
-                    [self.stencil.off[src] as usize..self.stencil.off[src + 1] as usize];
-                for link in links {
-                    around += count(link.dst as usize);
-                }
-            }
+            self.stencil.partners(src, frame.dims, |dst, _| {
+                around += count(dst);
+            });
             total = total.saturating_add(here.saturating_mul(around.saturating_sub(1)));
         }
         total
@@ -1309,13 +1340,13 @@ impl MixedRows {
             return walk.row(i, src, half, &self.plans, scratch, visit);
         }
         let pi = frame.pos[i];
-        let links =
-            &self.stencil.links[self.stencil.off[src] as usize..self.stencil.off[src + 1] as usize];
-        for link in links {
-            let dst = link.dst as usize;
+        let mut partners = Vec::new();
+        self.stencil
+            .partners(src, frame.dims, |dst, shift| partners.push((dst, shift)));
+        for &(dst, step) in &partners {
             for &ja in &frame.occ[frame.off[dst] as usize..frame.off[dst + 1] as usize] {
                 let j = ja as usize;
-                if j == i && (link.shift == [0, 0, 0] || self.exclude_self) {
+                if j == i && (step == [0, 0, 0] || self.exclude_self) {
                     continue;
                 }
                 if half && j < i {
@@ -1324,18 +1355,18 @@ impl MixedRows {
                 let pj = frame.pos[j];
                 let (shift, (d, dist2)) = match i.cmp(&j) {
                     std::cmp::Ordering::Less => {
-                        let shift = reported_shift(frame, i, j, link.shift)?;
+                        let shift = reported_shift(frame, i, j, step)?;
                         (shift, image_vector(pj, shift_vector(&self.cell, shift), pi))
                     }
                     std::cmp::Ordering::Greater => {
-                        let back = neg_shift(link.shift).ok_or(Error::Overflow)?;
+                        let back = neg_shift(step).ok_or(Error::Overflow)?;
                         let walked = reported_shift(frame, j, i, back)?;
                         let shift = neg_shift(walked).ok_or(Error::Overflow)?;
                         let (d, dist2) = image_vector(pi, shift_vector(&self.cell, walked), pj);
                         (shift, (d.map(|v| -v), dist2))
                     }
                     std::cmp::Ordering::Equal => {
-                        let shift = link.shift;
+                        let shift = step;
                         if keep_half(i, i, shift) {
                             (shift, image_vector(pi, shift_vector(&self.cell, shift), pi))
                         } else {
@@ -1357,6 +1388,84 @@ impl MixedRows {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod partner_tests {
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    use super::{
+        build_stencil, cell_for_pbc, cells_too_far, local_of, place, repeats_of, Key, PbcQuery,
+    };
+
+    /// The table gives every bin the partners that a test of all bins under
+    /// all shifts gives it, in the same order.
+    #[test]
+    fn a_table_of_offsets_has_the_partners_of_every_bin() {
+        let mut rng = StdRng::seed_from_u64(71);
+        let mut partners = 0usize;
+        for case in 0..70 {
+            let periodic = [1, 2, 4, 3, 5, 6, 7][case % 7];
+            let periodic = [0, 1, 2].map(|a| periodic >> a & 1 == 1);
+            let mut edge = || rng.random_range(2.0..6.0);
+            let (a, b, c) = (edge(), edge(), edge());
+            let mut lean = || rng.random_range(-6.0..6.0);
+            let rows = [[a, 0.0, 0.0], [lean(), b, 0.0], [lean(), lean(), c]];
+            let cell = cell_for_pbc(rows, [0.0; 3], periodic).unwrap();
+            let xyz: Vec<[f64; 3]> = (0..12)
+                .map(|_| [0; 3].map(|_| rng.random_range(-2.0..5.0)))
+                .collect();
+            let cutoff = rng.random_range(1.2..4.0);
+            let query = PbcQuery::new(periodic, cutoff)
+                .cell_hint(Some(cutoff * rng.random_range(0.6..1.3)));
+            let frame = place(&xyz, &cell, &query).unwrap();
+            let repeats = repeats_of(&cell, periodic, cutoff).unwrap();
+            let key = Key {
+                edge: 0,
+                cut: 0,
+                periodic: [0; 3],
+                origin: frame.origin,
+                dims: frame.dims,
+                repeats,
+                box_bits: [0; 12],
+            };
+            let table = build_stencil(&frame, &cell, &query, key).unwrap();
+            let bins = frame.off.len() - 1;
+            for src in 0..bins {
+                let mut found = Vec::new();
+                table.partners(src, frame.dims, |dst, shift| found.push((dst, shift)));
+                let mut found = found.into_iter().peekable();
+                let far = |dst, shift: [i32; 3], cutoff| {
+                    cells_too_far(
+                        local_of(src, frame.dims),
+                        local_of(dst, frame.dims),
+                        frame.origin,
+                        frame.edge,
+                        cell.lattice_shift(shift[0], shift[1], shift[2]),
+                        cutoff,
+                    )
+                };
+                for sa in -repeats[0]..=repeats[0] {
+                    for sb in -repeats[1]..=repeats[1] {
+                        for sc in -repeats[2]..=repeats[2] {
+                            for dst in 0..bins {
+                                let link = (dst, [sa, sb, sc]);
+                                if found.next_if_eq(&link).is_some() {
+                                    // A gap at the cutoff may round either way.
+                                    assert!(!far(dst, link.1, cutoff + 1.0e-9), "{case}");
+                                    partners += 1;
+                                } else {
+                                    assert!(far(dst, link.1, cutoff), "{case} {src} {link:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+                assert_eq!(found.next(), None, "{case} {src}");
+            }
+        }
+        assert!(partners > 10_000, "{partners}");
     }
 }
 

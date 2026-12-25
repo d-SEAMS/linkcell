@@ -16,7 +16,7 @@
 
 use std::mem::MaybeUninit;
 
-use super::{each_job, local_of, open_partners, placing_jobs, reported_shift, Frame, Stencil};
+use super::{each_job, placing_jobs, reported_shift, Frame, Stencil};
 use crate::pairs::sift::{
     join, keep_run, Cols, Kept, Kind, Plan, Plans, Probe, Sift, Step, Target, EMPTY_BOX, HOLD,
 };
@@ -575,20 +575,12 @@ impl Walk<'_> {
     fn partners(&self, src: usize, into: &mut Vec<(usize, [i32; 3])>) {
         let off = &self.slots.offsets;
         into.clear();
-        let mut add = |dst: usize, shift: [i32; 3]| {
+        let add = |dst: usize, shift: [i32; 3]| {
             if off[dst] < off[dst + 1] {
                 into.push((dst, shift));
             }
         };
-        if let Some(open) = &self.stencil.open {
-            let dims = self.frame.dims;
-            open_partners(dims, open, local_of(src, dims), |dst| add(dst, [0; 3]));
-        } else {
-            let (lo, hi) = (self.stencil.off[src], self.stencil.off[src + 1]);
-            for link in &self.stencil.links[lo as usize..hi as usize] {
-                add(link.dst as usize, link.shift);
-            }
-        }
+        self.stencil.partners(src, self.frame.dims, add);
     }
 
     #[inline(always)]
