@@ -1,6 +1,6 @@
 # linkcell
 
-The Rust crate depends on sibling checkouts of rgsafemath and minimage 0.3.5 beside this repository. Those sibling changes are not on the remotes yet, so the siblings must land before a lone checkout of this repository can resolve them. CI fetches those sibling repositories beside linkcell.
+The Rust crate depends on sibling checkouts of rgsafemath and minimage beside this repository. CI fetches those sibling repositories beside linkcell.
 
 <p align="center">
   <img src="assets/branding/linkcell-logo-light.svg" width="360" alt="linkcell">
