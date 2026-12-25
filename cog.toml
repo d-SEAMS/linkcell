@@ -1,6 +1,4 @@
 # Towncrier owns CHANGELOG.md. Fragments live in changelog.d/.
-# A release commit updates the version lockstep surfaces, then runs
-# `towncrier build --version X.Y.Z`. The vX.Y.Z tag publishes.
 from_latest_tag = true
 ignore_merge_commits = true
 ignore_fixup_commits = true
@@ -11,8 +9,9 @@ branch_whitelist = ["main"]
 tag_prefix = "v"
 skip_untracked = false
 
-pre_bump_hooks = []
-post_bump_hooks = []
+pre_bump_hooks = [
+  "uv run -q https://raw.githubusercontent.com/stackhands/.github/3a6e71bfc27ba019d768fbd91511a2feb149cd07/tools/release/prepare.py {{version}}",
+]
 
 [git_hooks]
 

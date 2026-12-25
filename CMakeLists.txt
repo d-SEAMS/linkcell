@@ -1,24 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Version source of truth: Cargo.toml [package].version.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" _linkcell_cargo_toml)
-set(LINKCELL_VERSION "")
-foreach(_line ${_linkcell_cargo_toml})
-  if(_line MATCHES "^version = \"([0-9]+\\.[0-9]+\\.[0-9]+.*)\"")
-    set(LINKCELL_VERSION "${CMAKE_MATCH_1}")
-    break()
-  endif()
-endforeach()
-if(LINKCELL_VERSION STREQUAL "")
-  message(FATAL_ERROR "could not parse version from ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml")
-endif()
-unset(_linkcell_cargo_toml)
-unset(_line)
-
-string(REGEX REPLACE "([0-9]*)\\.([0-9]*)\\.([0-9]*).*" "\\1.\\2.\\3"
-  LINKCELL_CMAKE_VERSION "${LINKCELL_VERSION}")
-project(linkcell VERSION ${LINKCELL_CMAKE_VERSION} LANGUAGES C CXX)
-set(PROJECT_VERSION ${LINKCELL_VERSION})
+project(linkcell VERSION 0.9.1 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

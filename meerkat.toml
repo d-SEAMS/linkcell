@@ -1,0 +1,12 @@
+[version]
+files = [
+  { path = "README.md", text = "revision = v{version}" },
+  { path = "README.md", text = "find_package(linkcell {minor} " },
+  { path = "docs/orgmode/how-to/embed-c.org", text = "revision = v{version}" },
+  { path = "docs/orgmode/how-to/embed-c.org", text = "find_package(linkcell {minor} " },
+  { path = "docs/orgmode/how-to/embed-cpp.org", text = "find_package(linkcell {minor} " },
+  { path = "docs/orgmode/how-to/load-at-run-time.org", text = "revision = v{version}" },
+  { path = "packaging/linkcell-headers.wrap", text = "revision = v{version}" },
+  { path = "tests/cmake-consumer/CMakeLists.txt", text = "find_package(linkcell {minor} " },
+  { path = "tests/python/test_knearest.py", text = '__version__ == "{version}"' },
+]
