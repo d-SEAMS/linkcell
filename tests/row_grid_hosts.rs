@@ -735,14 +735,25 @@ fn the_cdylib_path_is_the_profile_library_cargo_reports() {
     let lib = host_lib();
     let target = metadata_target_directory();
     let profile = env!("LINKCELL_PROFILE");
-    let expected = target.join(profile).join("liblinkcell.so");
+    let build_target = std::env::var("CARGO_BUILD_TARGET").unwrap_or_default();
+    let build_target = build_target.trim();
+    let profile_dir = if build_target.is_empty() {
+        target.join(profile)
+    } else if build_target.ends_with(".json") {
+        let stem = Path::new(build_target)
+            .file_stem()
+            .expect("CARGO_BUILD_TARGET file stem");
+        target.join(stem).join(profile)
+    } else {
+        target.join(build_target).join(profile)
+    };
+    let expected = profile_dir.join("liblinkcell.so");
     println!("cdylib {}", lib.shared.display());
     assert_eq!(
         lib.shared.canonicalize().expect("cdylib"),
         expected.canonicalize().expect("profile library"),
     );
-    let nested = target
-        .join(profile)
+    let nested = profile_dir
         .join("build")
         .join("linkcell")
         .join(profile);
