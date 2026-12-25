@@ -15,11 +15,11 @@
 //! image of each column.
 
 use super::gather::{finish_row, gather, Gathered, RowSort};
-use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold, Pair};
+use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold};
 #[cfg(test)]
 use super::{plan_unshifted, Found, Scratch};
 use crate::cell::Cell;
-use crate::open_cell::{pairs_within_pbc, PbcQuery};
+use crate::open_cell::{open_hits, Hit, Hits, PbcQuery};
 use crate::Error;
 
 /// Cutoff neighbours of every point as CSR rows.
@@ -370,7 +370,7 @@ enum Source {
     /// kept as the reference the gathered rows are tested against.
     #[cfg(test)]
     Found(Found),
-    Pairs(Vec<Pair>),
+    Open(Hits),
 }
 
 impl Source {
@@ -393,7 +393,7 @@ impl Source {
             .half(true)
             .closed(query.closed)
             .exclude_self_images(true);
-        Ok(Source::Pairs(pairs_within_pbc(xyz, cell, &half)?))
+        Ok(Source::Open(open_hits(xyz, cell, &half, |hits| hits)?))
     }
 
     /// The hits in at most `most` lanes, in search order.
@@ -411,11 +411,14 @@ impl Source {
                     })
                     .collect()
             }
-            Source::Pairs(rows) => {
-                let count = width().clamp(1, most);
+            Source::Open(hits) => {
+                let chunks = hits.chunks();
+                let count = chunks.len().clamp(1, most);
                 (0..count)
                     .map(|t| {
-                        Lane::Pairs(&rows[rows.len() * t / count..rows.len() * (t + 1) / count])
+                        Lane::Open(
+                            &chunks[chunks.len() * t / count..chunks.len() * (t + 1) / count],
+                        )
                     })
                     .collect()
             }
@@ -428,7 +431,7 @@ impl Source {
 enum Lane<'a> {
     #[cfg(test)]
     Hits(&'a [Scratch]),
-    Pairs(&'a [Pair]),
+    Open(&'a [Vec<Hit>]),
 }
 
 impl Lane<'_> {
@@ -436,7 +439,7 @@ impl Lane<'_> {
         match self {
             #[cfg(test)]
             Lane::Hits(chunks) => chunks.iter().map(|c| c.js.len()).sum(),
-            Lane::Pairs(rows) => rows.len(),
+            Lane::Open(chunks) => chunks.iter().map(Vec::len).sum(),
         }
     }
 
@@ -451,9 +454,9 @@ impl Lane<'_> {
                     }
                 }
             }
-            Lane::Pairs(rows) => {
-                for pair in rows.iter() {
-                    visit(pair.i as u32, pair.j as u32, pair.dist2);
+            Lane::Open(chunks) => {
+                for hit in chunks.iter().flatten() {
+                    visit(hit.i, hit.j, hit.dist2);
                 }
             }
         }
@@ -954,7 +957,7 @@ mod tests {
             .cell_hint(query.cell_hint)
             .closed(query.closed);
         let mut rows = vec![std::collections::BTreeMap::<i32, f64>::new(); xyz.len()];
-        for pair in pairs_within_pbc(xyz, cell, &full).unwrap() {
+        for pair in crate::pairs_within_pbc(xyz, cell, &full).unwrap() {
             if pair.i == pair.j || (query.half && pair.j < pair.i) {
                 continue;
             }

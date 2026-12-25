@@ -68,6 +68,16 @@ features = ["avx2", "avx"]
 reason = "AVX2 row walk: picks slots and runs. The scalar expression gives every reported distance."
 
 [[allow]]
+symbol = 'linkcell::.*open_range_avx512.*'
+features = ["avx512f", "avx512vl", "avx2", "avx", "popcnt"]
+reason = "AVX-512 pair walk of an open cell: picks slots. The scalar expression gives every reported distance."
+
+[[allow]]
+symbol = 'linkcell::.*open_range_avx2.*'
+features = ["avx2", "avx"]
+reason = "AVX2 pair walk of an open cell: picks slots. The scalar expression gives every reported distance."
+
+[[allow]]
 symbol = 'linkcell::.*avx2_scan.*'
 features = ["avx2", "avx", "fma"]
 reason = "AVX2 pair tile. Two vectors cover each 8-wide block. FMA screens only."

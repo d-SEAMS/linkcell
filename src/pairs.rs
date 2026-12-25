@@ -31,7 +31,7 @@ mod csr;
 mod rows;
 
 #[path = "pair_sift.rs"]
-mod sift;
+pub(crate) mod sift;
 #[cfg(feature = "capi")]
 pub(crate) use csr::{check as csr_check, csr_rows, CsrDest, CsrWrite};
 pub use csr::{pairs_within_csr, PairCsr};
@@ -356,13 +356,13 @@ fn columns_fit(rows: usize) -> bool {
 
 /// Reserve `additional` slots, or [`Error::OutOfMemory`] when the
 /// size does not fit the address space or the allocator refuses the block.
-fn try_hold<T>(buf: &mut Vec<T>, additional: usize) -> Result<(), Error> {
+pub(crate) fn try_hold<T>(buf: &mut Vec<T>, additional: usize) -> Result<(), Error> {
     buf.try_reserve(additional).map_err(|_| Error::OutOfMemory)
 }
 
 /// Clear `buf` and make room for `rows` rows. An allocation that has the
 /// room stays as it is.
-fn room_for<T>(buf: &mut Vec<T>, rows: usize) -> Result<(), Error> {
+pub(crate) fn room_for<T>(buf: &mut Vec<T>, rows: usize) -> Result<(), Error> {
     buf.clear();
     if buf.capacity() < rows {
         try_hold(buf, rows)?;
@@ -1023,7 +1023,7 @@ fn bin_atoms(
 
 /// Threads for one search with `hits` expected pairs: one without
 /// `parallel`, or when the search is too short to pay for waking the pool.
-fn walk_threads(hits: usize) -> usize {
+pub(crate) fn walk_threads(hits: usize) -> usize {
     #[cfg(feature = "parallel")]
     {
         let threads = crate::pool_width().max(1);

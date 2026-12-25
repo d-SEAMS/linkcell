@@ -83,7 +83,7 @@ struct Run {
 
 /// How a row reads a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     /// No shift: `q - p`, which squares to the same bits in either role.
     Plain,
     /// The row's atom is the walk's source: `q - (p - shift)`.
@@ -94,13 +94,13 @@ pub(super) enum Kind {
 
 /// A run of bins at a fixed flat offset from the bin being walked.
 #[derive(Clone, Copy)]
-pub(super) struct Step {
-    pub(super) rel: isize,
-    pub(super) bins: usize,
-    pub(super) kind: Kind,
+pub(crate) struct Step {
+    pub(crate) rel: isize,
+    pub(crate) bins: usize,
+    pub(crate) kind: Kind,
     /// The shift, in cells.
-    pub(super) s: [i32; 3],
-    pub(super) shift: [f64; 3],
+    pub(crate) s: [i32; 3],
+    pub(crate) shift: [f64; 3],
 }
 
 /// A buffer several jobs write at disjoint slots.
@@ -885,11 +885,11 @@ struct Out {
 
 /// Slot columns: positions and atom numbers.
 #[derive(Clone, Copy)]
-pub(super) struct Cols {
-    pub(super) x: *const f64,
-    pub(super) y: *const f64,
-    pub(super) z: *const f64,
-    pub(super) id: *const u32,
+pub(crate) struct Cols {
+    pub(crate) x: *const f64,
+    pub(crate) y: *const f64,
+    pub(crate) z: *const f64,
+    pub(crate) id: *const u32,
 }
 
 impl Coords {
