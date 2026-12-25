@@ -25,7 +25,7 @@ env:
   # The sibling crates of a build from the repository. They move with a
   # release, so that a merge over there does not break a build here.
   MINIMAGE_REF: e69ad52f25da65e44d95ae2308444a2a3e8bc437 # minimage 0.3.7
-  RGSAFEMATH_REF: 124198a25564229dcedbcea110ee68c2479eda11 # rgsafemath 0.13.1
+  RGSAFEMATH_REF: 890d3039e428e20ba20763530a26870da1871c85 # rgsafemath 0.13.1
 
 jobs:
   build:
