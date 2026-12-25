@@ -572,7 +572,9 @@ impl ReplicaList {
         let mut spread2 = 0.0;
         for (a, centre) in centroid.iter().enumerate() {
             for b in 0..self.beads {
-                let d2 = self.cell.dist2(*centre, xyz[b * self.atoms + a]);
+                // The Euclidean candidate. On a skewed cell the fractional
+                // wrap can be far longer than the nearest image.
+                let d2 = self.cell.dist2_euclidean(*centre, xyz[b * self.atoms + a]);
                 if !d2.is_finite() {
                     return Err(Error::NonFinite);
                 }
@@ -704,6 +706,23 @@ mod tests {
             .collect();
         v.sort_unstable();
         v
+    }
+
+    /// The bead centroid keeps the candidate of an undecided nearest image.
+    #[test]
+    fn an_undecided_bead_image_builds_its_list() {
+        let cell = Cell::from_vectors(
+            [4.1, 0.3, 0.0],
+            [4.1e7, 3.0e6 + 6.0, 0.0],
+            [0.0, 0.0, 7.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+        let rep = ReplicaList::build(&xyz, 2, cell, 1.0, 0.0, true).unwrap();
+        let centre = rep.centroid()[0];
+        assert!(centre.iter().all(|x| x.is_finite()), "{centre:?}");
+        assert!((rep.spread() - 1.5).abs() < 1e-6, "{}", rep.spread());
     }
 
     #[test]
