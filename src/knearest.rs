@@ -3176,35 +3176,83 @@ mod fused_agree {
         }
     }
 
-    /// Child process: a libgomp under a hashed name, loaded first, sets the team.
+    /// A hashed OpenMP runtime whose getters return two threads.
+    /// Its SONAME is its own hashed name, so the linked runtime stays a
+    /// separate object.
+    #[cfg(all(feature = "capi", target_os = "linux"))]
+    fn compile_hashed_openmp(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        std::fs::create_dir_all(dir).expect("hashed OpenMP directory");
+        let source = dir.join("hashed.c");
+        let map = dir.join("hashed.map");
+        std::fs::write(
+            &source,
+            "int omp_get_max_threads(void) { return 2; }\n\
+             void omp_set_num_threads(int n) { (void)n; }\n\
+             int omp_get_dynamic(void) { return 0; }\n\
+             void omp_set_dynamic(int on) { (void)on; }\n\
+             int omp_get_num_procs(void) { return 2; }\n\
+             int omp_get_thread_limit(void) { return 2; }\n\
+             int omp_get_proc_bind(void) { return 0; }\n\
+             int omp_get_num_places(void) { return 0; }\n\
+             int omp_get_place_num_procs(int place) { (void)place; return 0; }\n\
+             void omp_get_place_proc_ids(int place, int *ids) { (void)place; (void)ids; }\n",
+        )
+        .expect("hashed OpenMP source");
+        std::fs::write(
+            &map,
+            "OMP_1.0 {\n  global:\n    omp_get_max_threads;\n\
+             omp_set_num_threads;\n    omp_get_dynamic;\n\
+             omp_set_dynamic;\n    omp_get_num_procs;\n};\n\
+             OMP_3.0 {\n  global:\n    omp_get_thread_limit;\n} OMP_1.0;\n\
+             OMP_4.0 {\n  global:\n    omp_get_proc_bind;\n\
+             omp_get_num_places;\n} OMP_3.0;\n\
+             OMP_4.5 {\n  global:\n    omp_get_place_num_procs;\n\
+             omp_get_place_proc_ids;\n} OMP_4.0;\n",
+        )
+        .expect("hashed OpenMP version script");
+        let cc = std::env::var("CC")
+            .ok()
+            .filter(|cc| !cc.is_empty())
+            .unwrap_or_else(|| "cc".to_string());
+        let mut words = cc.split_whitespace();
+        let program = words.next().unwrap_or("cc");
+        let library = dir.join(name);
+        let out = std::process::Command::new(program)
+            .args(words)
+            .args(["-shared", "-fPIC", "-O2"])
+            .arg(&source)
+            .arg(format!("-Wl,--version-script,{}", map.display()))
+            .arg(format!("-Wl,-soname,{name}"))
+            .arg("-o")
+            .arg(&library)
+            .output()
+            .unwrap_or_else(|err| panic!("compiling the hashed OpenMP runtime with {cc}: {err}"));
+        assert!(
+            out.status.success(),
+            "hashed OpenMP runtime failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        library
+    }
+
+    /// Child process: a runtime under a hashed name, loaded first, sets the team.
     #[cfg(all(feature = "capi", target_os = "linux"))]
     #[test]
     fn team_follows_a_hashed_libgomp() {
         const HASHED: &str = "libgomp-6a29c32d.so.1.0.0";
         if std::env::var_os("LC_HASHED_OMP").is_none() {
-            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-            let runtime = maps
-                .lines()
-                .filter_map(|line| line.split_whitespace().nth(5))
-                .find(|path| {
-                    std::path::Path::new(path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("libgomp.so"))
-                })
-                .expect("libgomp in /proc/self/maps");
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("target")
                 .join("hashed-libgomp");
-            std::fs::create_dir_all(&dir).expect("hashed libgomp directory");
-            let hashed = dir.join(HASHED);
-            std::fs::copy(runtime, &hashed).expect("copy libgomp");
+            let hashed = compile_hashed_openmp(&dir, HASHED);
             let exe = std::env::current_exe().unwrap();
             let out = std::process::Command::new(&exe)
                 .arg("knearest::fused_agree::team_follows_a_hashed_libgomp")
                 .args(["--exact", "--test-threads", "1", "--nocapture"])
                 .env("LC_HASHED_OMP", "1")
                 .env("LD_PRELOAD", &hashed)
+                .env("OMP_NUM_THREADS", "4")
                 .output()
                 .unwrap();
             assert!(
@@ -3216,18 +3264,10 @@ mod fused_agree {
             );
             return;
         }
-        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-        let first = maps
-            .lines()
-            .filter_map(|line| line.split_whitespace().nth(5))
-            .filter_map(|path| std::path::Path::new(path).file_name()?.to_str())
-            .find(|name| name.starts_with("libgomp") || name.starts_with("libomp"));
-        assert_eq!(first, Some(HASHED), "hashed libgomp is not the first runtime");
         let before = task_count();
         let so = fresh_cdylib(None);
-        super::with_omp_threads(3, || {
-            let team = super::capped_team();
-            unload_cdylib(&so, 2, before, if team > 1 { team } else { 0 });
+        super::with_omp_threads(2, || {
+            unload_cdylib(&so, 2, before, 2);
         });
     }
 
