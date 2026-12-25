@@ -10,10 +10,31 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
-## [0.9.1] - 2026-12-24
+## [0.9.1] - 2026-12-25
+
+### Added
+
+- `RowGrid::for_rows_by_index` and `try_for_rows_by_index`, `rows_by_index` of `lc_row_ops`, and `linkcell::RowGrid::for_rows_by_index` in C++ visit the entries of `for_rows` with each row in ascending order of neighbour index, then of shift. `for_rows` and `rows` keep their order. `LC_ABI_MINOR` is 3; a library before it has a null `rows_by_index`.
+
+### Changed
+
+- A periodic cutoff search (`pairs_within`, `pairs_within_csr`, `RowGrid`, `partition`, and their C, C++ and Python calls) of a slab, a rod or any cell with an axis shorter than the cutoff no longer cuts the other axes into bins as short as that axis. A pair list of such a cell takes about half the time. The pairs stay the same. The rows of such a cell come in another order than before, a distance can differ in its last bits, and `partition` has fewer, larger bins. Other cells keep their rows, their order, and their bits.
+- A search with an open axis (`pairs_open`, `pairs_within_pbc`, `pairs_within_csr`, `RowGrid`, and their C calls) tests several atoms at a time, leaves out the bins past the cutoff by the box of their atoms, and splits across threads. The rows, their order, and the bits of every distance stay the same. `RowGrid` keeps up to 65,536 runs of bins between visits on such a cell too.
+- The default build requires rgsafemath-core 0.13.1 and minimage 0.3.7.
+- `RowGrid` and `lc_row_ops` walk the rows of a periodic cell faster, most of all in a cell shorter than twice the cutoff. The rows, their order, and the bits of every distance stay the same. In a cell a few cutoffs wide the grid keeps up to 65,536 runs of images between visits.
+- `pairs_within_csr` and `lc_pairs_within_csr` put the columns of a row in order without comparing them, in time in proportion to its length. A search with some 200 neighbours per atom takes some 60 % less time in a periodic cell and 40 % less with open axes. The rows and the bits of every distance stay the same.
 
 ### Fixed
 
+- A cutoff search with one or two periodic axes no longer takes minutes when few atoms spread over many bins, and no longer stores a partner list for each bin. It compared every bin with every other bin: 252 atoms in 57,000 bins took over a minute, and now take milliseconds. The partner bins of such a cell are now one table of offsets for all bins, built from the images that come near the atoms, which also makes films of a very slanted cell as fast as those of its short cell. The rows, their order and their bits do not change.
+- A periodic cutoff search (`pairs_within`, `pairs_within_csr`, `RowGrid`, and their C, C++ and Python calls) of a very slanted cell no longer takes memory and time that grow with the slant, and no longer stops with `periodic image count exceeds 2^24`. A cell whose volume is at least 8 times the product of its face widths is searched in the short vectors of the same lattice, and every shift is reported in the vectors given. The rows of such a cell come in another order than before, and a distance can differ in its last bits. Other cells keep their rows, their order, and their bits.
+- A replica list measures its bead spread with the Euclidean nearest image.
+  On a skewed cell the fractional wrap can be far longer than that image.
+- An undecided nearest image from minimage becomes `Error::UndecidedImage`.
+  The neighbour searches keep the finite distance of the candidate minimage found.
+  A row grid keeps that candidate and returns success.
+  `Error::UndecidedImage` maps to `LC_STATUS_UNDECIDED` (10).
+- `open_dist2_many` and `open_pair_distances` follow `LINKCELL_SIMD`: only the AVX-512 path runs the rgsafemath-core kernels. `dist2_many` and `wrap_many` are minimage's again, so a forced `MINIMAGE_SIMD` path, a difference of many boxes and a nearly orthorhombic cell store the bits of the single-pair calls.
 - The k-nearest team reads the OpenMP runtime the process loaded first.
   That runtime is the first libgomp or libomp on the loader's list,
   including a hashed name such as `libgomp-<hash>.so.1.0.0`.
