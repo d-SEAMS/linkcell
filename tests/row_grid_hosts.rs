@@ -753,10 +753,7 @@ fn the_cdylib_path_is_the_profile_library_cargo_reports() {
         lib.shared.canonicalize().expect("cdylib"),
         expected.canonicalize().expect("profile library"),
     );
-    let nested = profile_dir
-        .join("build")
-        .join("linkcell")
-        .join(profile);
+    let nested = profile_dir.join("build").join("linkcell").join(profile);
     assert!(
         !nested.exists(),
         "nested target directory {}",
