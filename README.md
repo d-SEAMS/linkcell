@@ -226,7 +226,7 @@ Map: [docs/orgmode/index.org](docs/orgmode/index.org).
   The box grows until the k-th neighbour is no farther than the nearest unvisited face.
 - A cutoff pair list is `pairs_within` / `lc_pairs_within` / `linkcell.pairs_within`: atom-image rows with the caller's shift `S`.
   `knearest` is the k-nearest list.
-  `pairs_within_columns`, `lc_pairs_within_rows`, and the Python call write the `ijS` columns or `lc_pair` rows straight from the search, and a C count query keeps its search for the fill that follows on the same thread.
+  `pairs_within_columns`, `lc_pairs_within_rows`, `lc_pairs_within_pbc`, and the Python call write the `ijS` columns or `lc_pair` rows straight from the search, and a C count query keeps its search for the fill that follows on the same thread.
 - `RowGrid` / the `build` operation of `lc_row_ops` keeps the bins of a cutoff search and stores no pair.
   `for_rows` / `rows` visits the rows of a range of points through a callback, and `for_point` / `point` the row of one point, with the shifts and distances of `pairs_within_pbc`.
   Each entry carries the shift, the vector `r_j - r_i`, and the squared distance, in bin order, and a callback can stop the walk.

@@ -2438,6 +2438,31 @@ impl Scratch {
         self.reserve_more(hits);
     }
 
+    /// Drop every hit past `most`, and with `apart` every hit of an atom
+    /// with its own image. The others keep their order.
+    #[cfg_attr(not(feature = "capi"), allow(dead_code))]
+    fn hold_to(&mut self, most: f64, apart: bool) {
+        let own = |s: &Self| s.atom.iter().zip(&s.js).any(|(a, j)| a == j);
+        if !self.d2.iter().any(|&d| d > most) && !(apart && own(self)) {
+            return;
+        }
+        let (mut at, mut lo) = (0, 0);
+        for end in &mut self.run_end {
+            for k in lo..*end {
+                let (a, j, d) = (self.atom[k], self.js[k], self.d2[k]);
+                if d <= most && !(apart && a == j) {
+                    (self.atom[at], self.js[at], self.d2[at]) = (a, j, d);
+                    at += 1;
+                }
+            }
+            lo = *end;
+            *end = at;
+        }
+        self.atom.truncate(at);
+        self.js.truncate(at);
+        self.d2.truncate(at);
+    }
+
     fn reserve_more(&mut self, extra: usize) {
         let need = self.js.len().saturating_add(extra);
         if self.js.capacity() < need {
@@ -2498,6 +2523,12 @@ impl std::ops::Deref for Hits {
 
     fn deref(&self) -> &[Scratch] {
         &self.bufs[..self.used]
+    }
+}
+
+impl std::ops::DerefMut for Hits {
+    fn deref_mut(&mut self) -> &mut [Scratch] {
+        &mut self.bufs[..self.used]
     }
 }
 
@@ -2772,6 +2803,23 @@ impl Found {
                 lo = hi;
             }
         });
+    }
+
+    /// Drop every row with `dist2 > most`, and with `apart` every row of an
+    /// atom with its own image.
+    #[cfg_attr(not(feature = "capi"), allow(dead_code))]
+    pub(crate) fn hold_to(&mut self, most: f64, apart: bool) {
+        #[cfg(feature = "parallel")]
+        if self.chunks.len() > 1 && !crate::on_caller() {
+            use rayon::prelude::*;
+            self.chunks
+                .par_iter_mut()
+                .for_each(|chunk| chunk.hold_to(most, apart));
+            return;
+        }
+        for chunk in self.chunks.iter_mut() {
+            chunk.hold_to(most, apart);
+        }
     }
 
     /// The hits to ask [`in_pool`] for before the rows are written: none

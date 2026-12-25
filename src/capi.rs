@@ -1200,14 +1200,11 @@ pub unsafe extern "C" fn lc_pairs_within_rows(
     if out_count.is_null() {
         return fail_msg("null pointer");
     }
-    // Safety: the caller gave `cap >= rows` rows.
     let rows_out = RowOut(out);
     let whole = !out.is_null();
     let fits = move |rows: usize| whole && cap >= rows;
-    let write = move |found: &crate::pairs::Found| {
-        let out = rows_out.get();
-        unsafe { found.write_rows(out, |i, j, shift, dist2| lc_pair { i, j, shift, dist2 }) }
-    };
+    // Safety: the caller gave `cap >= rows` rows.
+    let write = move |found: &crate::pairs::Found| unsafe { rows_out.write(found) };
     let made = unsafe { pairs_call(xyz, n, simbox, cutoff, mask, cell_hint, half, fits, write) };
     let (key, found) = match made {
         Ok(v) => v,
@@ -2947,7 +2944,9 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
             box_bits(unsafe { &*simbox })
         },
     };
-    let rows = if let Some(parked) = take_open(key) {
+    let list = if let Some(parked) = take_open(key) {
+        // Safety: a non-null `out` is writable for `cap` rows.
+        unsafe { parked.fill(out, cap) };
         parked
     } else {
         let mask_vec: Option<Vec<bool>> = mask_raw.map(|m| m.iter().map(|&v| v != 0).collect());
@@ -2959,29 +2958,66 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
         query.mask = mask_vec.as_deref();
         // Safety: a non-null `out` is writable for `cap` rows.
         match unsafe { open_rows(pts, simbox, &query, out, cap) } {
-            Ok(OpenRows::Written(rows)) => {
-                unsafe { *out_count = rows };
-                clear_error();
-                return 0;
-            }
-            Ok(OpenRows::Owned(rows)) => rows,
+            Ok(list) => list,
             Err(code) => return code,
         }
     };
-    unsafe { *out_count = rows.len() };
+    let rows = list.len();
+    unsafe { *out_count = rows };
     if out.is_null() {
-        park_open(key(), rows);
+        park_open(key(), list);
         clear_error();
         return 0;
     }
-    if cap < rows.len() {
-        park_open(key(), rows);
+    if cap < rows {
+        park_open(key(), list);
         return fail_msg("pair buffer is shorter than the pair count");
     }
-    let dest = unsafe { std::slice::from_raw_parts_mut(out, rows.len()) };
-    dest.copy_from_slice(&rows);
     clear_error();
     0
+}
+
+/// The list of one search, as the search left it.
+enum OpenList {
+    /// This many rows, all in the caller's buffer.
+    Written(usize),
+    /// The rows of a cell with an open axis.
+    Rows(Vec<lc_pair>),
+    /// The hits of a fully periodic cell. No row is written before the
+    /// caller has a buffer for it.
+    Hits(crate::pairs::Found),
+}
+
+impl OpenList {
+    fn len(&self) -> usize {
+        match self {
+            Self::Written(rows) => *rows,
+            Self::Rows(rows) => rows.len(),
+            Self::Hits(found) => found.rows(),
+        }
+    }
+
+    /// Every row in `out`, when it is not null and `cap` rows hold them.
+    ///
+    /// # Safety
+    /// A non-null `out` is writable for `cap` rows.
+    unsafe fn fill(&self, out: *mut lc_pair, cap: usize) {
+        if out.is_null() || cap < self.len() {
+            return;
+        }
+        match self {
+            Self::Written(_) => {}
+            Self::Rows(rows) => unsafe {
+                std::ptr::copy_nonoverlapping(rows.as_ptr(), out, rows.len());
+            },
+            Self::Hits(found) => {
+                let out = RowOut(out);
+                with_late_threads(move || {
+                    crate::pairs::in_pool(found.writing(), move || unsafe { out.write(found) })
+                });
+            }
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -2999,7 +3035,7 @@ struct OpenKey {
 
 struct ParkedOpen {
     key: OpenKey,
-    rows: Vec<lc_pair>,
+    list: OpenList,
 }
 
 thread_local! {
@@ -3018,17 +3054,17 @@ fn xyz_bits(xyz: &[[f64; 3]]) -> Vec<u64> {
 
 /// The rows of a query or a short fill with the same inputs. `key` is not
 /// formed when this thread holds none.
-fn take_open(key: impl FnOnce() -> OpenKey) -> Option<Vec<lc_pair>> {
+fn take_open(key: impl FnOnce() -> OpenKey) -> Option<OpenList> {
     let parked = PARKED_OPEN
         .try_with(|slot| slot.borrow_mut().take())
         .ok()
         .flatten()?;
-    (parked.key == key()).then_some(parked.rows)
+    (parked.key == key()).then_some(parked.list)
 }
 
-fn park_open(key: OpenKey, rows: Vec<lc_pair>) {
+fn park_open(key: OpenKey, list: OpenList) {
     let _ = PARKED_OPEN.try_with(|slot| {
-        *slot.borrow_mut() = Some(ParkedOpen { key, rows });
+        *slot.borrow_mut() = Some(ParkedOpen { key, list });
     });
 }
 
@@ -3043,7 +3079,7 @@ unsafe fn open_rows(
     query: &crate::PbcQuery<'_>,
     out: *mut lc_pair,
     cap: usize,
-) -> Result<OpenRows<lc_pair>, c_int> {
+) -> Result<OpenList, c_int> {
     let cell = if query.periodic == [false, false, false] {
         Cell::ortho(1.0, 1.0, 1.0).map_err(|err| fail(err.into()))?
     } else {
@@ -3061,17 +3097,20 @@ unsafe fn open_rows(
     };
     // The caller refused a point count past `c_int`.
     if query.periodic == [true, true, true] {
-        let found =
-            with_late_threads(|| crate::pairs_within_pbc(pts, &cell, query)).map_err(fail)?;
-        let mut rows = Vec::new();
-        crate::pairs::try_hold(&mut rows, found.len()).map_err(fail)?;
-        rows.extend(found.into_iter().map(|pair| lc_pair {
-            i: pair.i as c_int,
-            j: pair.j as c_int,
-            shift: pair.shift,
-            dist2: pair.dist2,
-        }));
-        return Ok(OpenRows::Owned(rows));
+        let to = RowOut(out);
+        let whole = !out.is_null();
+        let cell = &cell;
+        let found = with_late_threads(move || {
+            crate::open_cell::check(pts, query)?;
+            crate::open_cell::periodic_hits(pts, cell, query, move |found| {
+                if whole && found.rows() <= cap {
+                    // Safety: `out` holds the rows.
+                    unsafe { to.write(found) };
+                }
+            })
+        })
+        .map_err(fail)?;
+        return Ok(OpenList::Hits(found));
     }
     let out = Dest(out);
     with_late_threads(|| {
@@ -3087,6 +3126,10 @@ unsafe fn open_rows(
             // Safety: `out` is null or writable for `cap` rows.
             unsafe { hits.into_rows(query.half, &out, cap, row) }
         })?
+    })
+    .map(|rows| match rows {
+        OpenRows::Written(rows) => OpenList::Written(rows),
+        OpenRows::Owned(rows) => OpenList::Rows(rows),
     })
     .map_err(fail)
 }
@@ -3449,8 +3492,10 @@ impl ColumnOut {
 struct RowOut(*mut lc_pair);
 unsafe impl Send for RowOut {}
 impl RowOut {
-    fn get(self) -> *mut lc_pair {
-        self.0
+    /// # Safety
+    /// The buffer has room for every row of `found`.
+    unsafe fn write(self, found: &crate::pairs::Found) {
+        unsafe { found.write_rows(self.0, |i, j, shift, dist2| lc_pair { i, j, shift, dist2 }) }
     }
 }
 
