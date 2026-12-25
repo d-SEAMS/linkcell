@@ -26,7 +26,14 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <link.h>
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 /* Linux sleeps on a futex and places workers with CPU affinity masks.
  * macOS has neither: its barrier sleeps on a condition variable, and a
@@ -251,9 +258,10 @@ static void passive_barrier(LcBar *bar, int nt) {
 }
 
 /* The OpenMP runtime this team reads. A shared liblinkcell can carry a
- * second copy of that runtime. RTLD_DEFAULT names the copy the process
- * loaded first, which is the host's runtime when the host already uses
- * OpenMP. When that lookup finds nothing, the linked runtime is used. */
+ * second copy of that runtime. dlsym(RTLD_DEFAULT) follows the caller's
+ * scope, so a deep bind still returns that copy. The copy the process
+ * loaded first is the first libgomp or libomp on the loader's list.
+ * When that lookup finds nothing, the linked runtime is used. */
 typedef struct {
     int (*max_threads)(void);
     int (*dynamic)(void);
@@ -268,10 +276,77 @@ typedef struct {
 static LcOmp g_omp;
 static pthread_once_t g_omp_once = PTHREAD_ONCE_INIT;
 
-static void *host_omp_symbol(const char *name) {
 #if defined(__linux__) || defined(__APPLE__)
-    return dlsym(RTLD_DEFAULT, name);
+static int openmp_runtime_path(const char *path) {
+    const char *base;
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    base = strrchr(path, '/');
+    base = base != NULL ? base + 1 : path;
+    return strncmp(base, "libgomp.so", 10) == 0 ||
+           strncmp(base, "libomp.so", 9) == 0 ||
+           strncmp(base, "libgomp.", 8) == 0 ||
+           strncmp(base, "libomp.", 7) == 0;
+}
+#endif
+
+#if defined(__linux__)
+struct LcRuntimePath {
+    char path[4096];
+    int have;
+};
+
+static int consider_runtime(struct dl_phdr_info *info, size_t size,
+                            void *data) {
+    struct LcRuntimePath *found = data;
+    size_t len;
+    (void)size;
+    if (found->have || !openmp_runtime_path(info->dlpi_name)) {
+        return found->have;
+    }
+    len = strlen(info->dlpi_name);
+    if (len + 1 > sizeof found->path) {
+        return 0;
+    }
+    memcpy(found->path, info->dlpi_name, len + 1);
+    found->have = 1;
+    return 1;
+}
+
+static void *open_first_runtime(void) {
+    struct LcRuntimePath found;
+    found.have = 0;
+    found.path[0] = '\0';
+    dl_iterate_phdr(consider_runtime, &found);
+    if (!found.have) {
+        return NULL;
+    }
+    /* dlopen from the callback deadlocks on the loader lock. */
+    return dlopen(found.path, RTLD_NOW | RTLD_NOLOAD);
+}
+#elif defined(__APPLE__)
+static void *open_first_runtime(void) {
+    uint32_t i;
+    uint32_t count = _dyld_image_count();
+    for (i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (openmp_runtime_path(name)) {
+            return dlopen(name, RTLD_NOW | RTLD_NOLOAD);
+        }
+    }
+    return NULL;
+}
+#endif
+
+static void *host_omp_symbol(void *handle, const char *name) {
+#if defined(__linux__) || defined(__APPLE__)
+    if (handle == NULL) {
+        return NULL;
+    }
+    return dlsym(handle, name);
 #else
+    (void)handle;
     (void)name;
     return NULL;
 #endif
@@ -279,6 +354,11 @@ static void *host_omp_symbol(const char *name) {
 
 static void bind_host_omp(void) {
     void *sym;
+#if defined(__linux__) || defined(__APPLE__)
+    void *handle = open_first_runtime();
+#else
+    void *handle = NULL;
+#endif
     g_omp.max_threads = omp_get_max_threads;
     g_omp.dynamic = omp_get_dynamic;
     g_omp.num_procs = omp_get_num_procs;
@@ -287,35 +367,35 @@ static void bind_host_omp(void) {
     g_omp.num_places = omp_get_num_places;
     g_omp.place_num_procs = omp_get_place_num_procs;
     g_omp.place_proc_ids = omp_get_place_proc_ids;
-    sym = host_omp_symbol("omp_get_max_threads");
+    sym = host_omp_symbol(handle, "omp_get_max_threads");
     if (sym != NULL) {
         g_omp.max_threads = (int (*)(void))sym;
     }
-    sym = host_omp_symbol("omp_get_dynamic");
+    sym = host_omp_symbol(handle, "omp_get_dynamic");
     if (sym != NULL) {
         g_omp.dynamic = (int (*)(void))sym;
     }
-    sym = host_omp_symbol("omp_get_num_procs");
+    sym = host_omp_symbol(handle, "omp_get_num_procs");
     if (sym != NULL) {
         g_omp.num_procs = (int (*)(void))sym;
     }
-    sym = host_omp_symbol("omp_get_thread_limit");
+    sym = host_omp_symbol(handle, "omp_get_thread_limit");
     if (sym != NULL) {
         g_omp.thread_limit = (int (*)(void))sym;
     }
-    sym = host_omp_symbol("omp_get_proc_bind");
+    sym = host_omp_symbol(handle, "omp_get_proc_bind");
     if (sym != NULL) {
         g_omp.proc_bind = (omp_proc_bind_t (*)(void))sym;
     }
-    sym = host_omp_symbol("omp_get_num_places");
+    sym = host_omp_symbol(handle, "omp_get_num_places");
     if (sym != NULL) {
         g_omp.num_places = (int (*)(void))sym;
     }
-    sym = host_omp_symbol("omp_get_place_num_procs");
+    sym = host_omp_symbol(handle, "omp_get_place_num_procs");
     if (sym != NULL) {
         g_omp.place_num_procs = (int (*)(int))sym;
     }
-    sym = host_omp_symbol("omp_get_place_proc_ids");
+    sym = host_omp_symbol(handle, "omp_get_place_proc_ids");
     if (sym != NULL) {
         g_omp.place_proc_ids = (void (*)(int, int *))sym;
     }

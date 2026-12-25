@@ -3158,8 +3158,21 @@ mod fused_agree {
 
         #[cfg(feature = "capi")]
         {
-            let so = fresh_cdylib();
-            unload_cdylib(&so, before, restored_workers);
+            let so = fresh_cdylib(None);
+            unload_cdylib(&so, 2, before, restored_workers);
+            // glibc and musl RTLD_DEEPBIND. The stub is a second runtime
+            // with libgomp's symbol versions. The team still follows the
+            // runtime the process loaded first.
+            #[cfg(target_os = "linux")]
+            {
+                const RTLD_NOW: i32 = 2;
+                const RTLD_DEEPBIND: i32 = 8;
+                let stub = compile_openmp_stub();
+                let so = fresh_cdylib(Some(&stub));
+                super::with_omp_threads(2, || {
+                    unload_cdylib(&so, RTLD_NOW | RTLD_DEEPBIND, before, 2);
+                });
+            }
         }
     }
 
@@ -3347,10 +3360,19 @@ mod fused_agree {
     /// with, and return that library. A `liblinkcell.so` left by an
     /// earlier build is not used.
     #[cfg(feature = "capi")]
-    fn fresh_cdylib() -> std::path::PathBuf {
+    fn fresh_cdylib(stub: Option<&std::path::Path>) -> std::path::PathBuf {
         let cargo = env!("CARGO");
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let mut cmd = std::process::Command::new(cargo);
+        if let Some(stub) = stub {
+            let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("cdylib-probe-stub");
+            cmd.arg("--target-dir").arg(target);
+            cmd.env("LINKCELL_OMP_STUB", stub);
+        } else {
+            cmd.env_remove("LINKCELL_OMP_STUB");
+        }
         cmd.args([
             "build",
             "--lib",
@@ -3399,16 +3421,70 @@ mod fused_agree {
         so
     }
 
-    fn unload_cdylib(so: &std::path::Path, before: usize, team: usize) {
+    /// A second OpenMP runtime. Every getter the team calls returns one
+    /// thread, and the symbols carry libgomp's versions.
+    #[cfg(all(feature = "capi", target_os = "linux"))]
+    fn compile_openmp_stub() -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("cdylib-stub");
+        std::fs::create_dir_all(&dir).expect("stub directory");
+        let source = dir.join("stub.c");
+        let map = dir.join("stub.map");
+        std::fs::write(
+            &source,
+            "int omp_get_max_threads(void) { return 1; }\n\
+             int omp_get_dynamic(void) { return 1; }\n\
+             int omp_get_num_procs(void) { return 1; }\n\
+             int omp_get_thread_limit(void) { return 1; }\n\
+             int omp_get_proc_bind(void) { return 0; }\n\
+             int omp_get_num_places(void) { return 0; }\n\
+             int omp_get_place_num_procs(int place) { (void)place; return 0; }\n\
+             void omp_get_place_proc_ids(int place, int *ids) { (void)place; (void)ids; }\n",
+        )
+        .expect("stub source");
+        std::fs::write(
+            &map,
+            "OMP_1.0 {\n  global:\n    omp_get_max_threads;\n\
+             omp_get_dynamic;\n    omp_get_num_procs;\n};\n\
+             OMP_3.0 {\n  global:\n    omp_get_thread_limit;\n} OMP_1.0;\n\
+             OMP_4.0 {\n  global:\n    omp_get_proc_bind;\n} OMP_3.0;\n\
+             OMP_4.5 {\n  global:\n    omp_get_num_places;\n\
+             omp_get_place_num_procs;\n    omp_get_place_proc_ids;\n} OMP_4.0;\n",
+        )
+        .expect("stub version script");
+        let cc = std::env::var("CC")
+            .ok()
+            .filter(|cc| !cc.is_empty())
+            .unwrap_or_else(|| "cc".to_string());
+        let library = dir.join("liblc_omp_stub.so");
+        let out = std::process::Command::new(&cc)
+            .args(["-shared", "-fPIC", "-O2"])
+            .arg(&source)
+            .arg(format!("-Wl,--version-script,{}", map.display()))
+            .arg("-Wl,-soname,liblc_omp_stub.so")
+            .arg("-o")
+            .arg(&library)
+            .output()
+            .unwrap_or_else(|err| panic!("compiling the OpenMP stub with {cc}: {err}"));
+        assert!(
+            out.status.success(),
+            "OpenMP stub failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        dir
+    }
+
+    fn unload_cdylib(so: &std::path::Path, flags: i32, before: usize, team: usize) {
         use std::os::raw::{c_char, c_int, c_void};
         extern "C" {
             fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
             fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
             fn dlclose(handle: *mut c_void) -> c_int;
         }
-        const RTLD_NOW: c_int = 2;
         let path = std::ffi::CString::new(so.to_str().unwrap()).unwrap();
-        let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW) };
+        let handle = unsafe { dlopen(path.as_ptr(), flags) };
         assert!(!handle.is_null(), "dlopen {}", so.display());
         let name = std::ffi::CString::new("lc_knearest").unwrap();
         let sym = unsafe { dlsym(handle, name.as_ptr()) };

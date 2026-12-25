@@ -168,6 +168,27 @@ fn compile_knn_region() -> bool {
         }
         return false;
     }
+    println!("cargo:rerun-if-env-changed=LINKCELL_OMP_STUB");
+    // The cdylib probe links this ahead of the real runtime.
+    // A deep bind then resolves OpenMP in the stub.
+    // An empty value leaves the normal link.
+    if linux {
+        if let Some(stub) = std::env::var_os("LINKCELL_OMP_STUB").filter(|stub| !stub.is_empty()) {
+            let stub = std::path::PathBuf::from(stub);
+            let library = stub.join("liblc_omp_stub.so");
+            if !library.is_file() {
+                panic!(
+                    "LINKCELL_OMP_STUB={} has no liblc_omp_stub.so",
+                    stub.display()
+                );
+            }
+            println!("cargo:rustc-link-search=native={}", stub.display());
+            println!("cargo:rustc-link-arg=-Wl,--push-state,--no-as-needed");
+            println!("cargo:rustc-link-lib=dylib=lc_omp_stub");
+            println!("cargo:rustc-link-arg=-Wl,--pop-state");
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", stub.display());
+        }
+    }
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib={runtime}");
     if linux {
