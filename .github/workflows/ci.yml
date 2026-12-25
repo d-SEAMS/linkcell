@@ -24,11 +24,35 @@ defaults:
   run:
     shell: bash
 
+# Sibling checkouts: the sibling changes used here must land on those remotes first.
+env:
+  # The sibling crates of a build from the repository. They move with a
+  # release, so that a merge over there does not break a build here.
+  MINIMAGE_REF: 1871fb31c8e5b65a53dec89e1d71829e6b7746cb # develop before Error::UndecidedImage
+  RGSAFEMATH_REF: 9e181c77335222a91919c5ed1c6fea8416e91cba # develop at 0.13.0
+
 jobs:
   fmt:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: rustfmt
@@ -46,8 +70,25 @@ jobs:
   # as errors. pages.yml deploys from main only.
   docs:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -83,17 +124,34 @@ jobs:
             --max-concurrency 4
             --accept 200,206,429
             --extensions md,html
-            --root-dir ${{ github.workspace }}/_site
+            --root-dir ${{ github.workspace }}/linkcell/_site
             --exclude '^https://linkcell\.dseams\.info/'
             --exclude '^https://doi\.org/'
-            --exclude-path '_site/api/static\.files'
-            README.md _site
+            --exclude-path 'linkcell/_site/api/static\.files'
+            linkcell/README.md linkcell/_site
           token: ${{ secrets.GITHUB_TOKEN }}
 
   header-check:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       # Pin matches the version comment cbindgen writes into include/linkcell.h.
       - run: cargo install cbindgen --version 0.29.4
@@ -101,8 +159,25 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -112,7 +187,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-py-${{ hashFiles('Cargo.lock', 'python/Cargo.toml') }}
+          key: ${{ runner.os }}-py-${{ hashFiles('linkcell/Cargo.lock', 'linkcell/python/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-py-
       - name: Install Python test deps
@@ -146,9 +221,13 @@ jobs:
             flags: --no-default-features --features cpp
     name: cargo (${{ matrix.os }}, ${{ matrix.crate.name }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - name: CPU flags
         shell: bash
+        working-directory: .
         run: |
           arch=$(uname -m) || exit 1
           echo "arch=$arch"
@@ -174,6 +253,20 @@ jobs:
               ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: clippy
@@ -182,7 +275,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Install Homebrew libomp
@@ -211,17 +304,34 @@ jobs:
 
   scalar-lib:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     env:
       LINKCELL_SIMD: scalar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-scalar-lib-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-scalar-lib-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-scalar-lib-
       - run: cargo test --locked --lib
@@ -233,6 +343,9 @@ jobs:
   scalar-targets:
     name: cargo check (${{ matrix.target }})
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     strategy:
       fail-fast: false
       matrix:
@@ -246,6 +359,20 @@ jobs:
           - target: wasm32-unknown-emscripten
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           targets: ${{ matrix.target }}
@@ -269,6 +396,9 @@ jobs:
   msrv:
     name: msrv (${{ matrix.crate.name }})
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     strategy:
       fail-fast: false
       matrix:
@@ -287,6 +417,20 @@ jobs:
             flags: --features scotch,ptscotch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - name: rust-version
         id: msrv
         run: |
@@ -309,7 +453,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-msrv-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-msrv-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-msrv-
       - run: cargo build --locked --all-targets ${{ matrix.crate.flags }}
@@ -320,8 +464,25 @@ jobs:
   # Python tests pass against it.
   msrv-python:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - name: rust-version
         id: msrv
         run: |
@@ -342,7 +503,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-msrv-py-${{ hashFiles('Cargo.lock', 'python/Cargo.toml') }}
+          key: ${{ runner.os }}-msrv-py-${{ hashFiles('linkcell/Cargo.lock', 'linkcell/python/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-msrv-py-
       - run: cargo build --locked -p linkcell-python
@@ -364,8 +525,25 @@ jobs:
     env:
       CC: clang-21
       CXX: clang++-21
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: clippy
@@ -384,7 +562,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-clang-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-clang-cargo-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-clang-cargo-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -447,8 +625,25 @@ jobs:
     env:
       CC: clang
       CXX: clang++
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -490,8 +685,25 @@ jobs:
     env:
       CC: clang
       CXX: clang++
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -573,15 +785,32 @@ jobs:
   libomp-alias:
     name: cargo (gcc build, libgomp.so.1 -> libomp)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Install LLVM libomp
@@ -614,15 +843,32 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CC: clang
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-clang-distro-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-clang-distro-cargo-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-clang-distro-cargo-
       - name: Install clang and libomp-dev
@@ -653,8 +899,25 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: meson (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Configure MSVC
         if: runner.os == 'Windows'
@@ -665,7 +928,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -681,7 +944,7 @@ jobs:
         shell: bash
       - name: Meson setup
         if: runner.os == 'Windows'
-        run: meson setup build --prefix "$env:GITHUB_WORKSPACE/prefix" --libdir lib
+        run: meson setup build --prefix "$PWD/prefix" --libdir lib
         shell: pwsh
       # Git Bash prepends C:\Program Files\Git\usr\bin. GNU link.exe then
       # shadows the MSVC link.exe that setup-msvc.ps1 put first on Path.
@@ -764,8 +1027,25 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: cmake (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Configure MSVC
         if: runner.os == 'Windows'
@@ -776,7 +1056,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('linkcell/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Install Homebrew libomp
@@ -855,8 +1135,25 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -882,13 +1179,30 @@ jobs:
 
   static-minimage:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
           ref: e01aea038d55472f9363d1bfe3d9d82fa521651f # main, first commit with the minimage_* C ABI prefix
-          path: build/minimage-source
+          path: linkcell/build/minimage-source
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - run: cmake -S tests/static-minimage -B build/static-minimage -DMINIMAGE_SOURCE="$PWD/build/minimage-source"
       - run: cmake --build build/static-minimage --target static_minimage --parallel 2
@@ -896,8 +1210,25 @@ jobs:
 
   isa-build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: linkcell
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: linkcell
+      - name: Check out rgsafemath beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OmniPotentRPC/rgsafemath
+          ref: ${{ env.RGSAFEMATH_REF }}
+          path: rgsafemath
+      - name: Check out minimage beside linkcell
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lode-org/minimage
+          ref: ${{ env.MINIMAGE_REF }}
+          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: CPU flags
         run: |
@@ -913,7 +1244,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unstripped-libs
-          path: isa-audit-input
+          path: linkcell/isa-audit-input
 
   isa-audit:
     needs: isa-build
