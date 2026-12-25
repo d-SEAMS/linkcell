@@ -36,6 +36,12 @@ defaults:
     shell: bash
 
 # Sibling checkouts: the sibling changes used here must land on those remotes first.
+env:
+  # The sibling crates of a build from the repository. They move with a
+  # release, so that a merge over there does not break a build here.
+  MINIMAGE_REF: 1871fb31c8e5b65a53dec89e1d71829e6b7746cb # develop before Error::UndecidedImage
+  RGSAFEMATH_REF: 9e181c77335222a91919c5ed1c6fea8416e91cba # develop at 0.13.0
+
 jobs:
   # One abi3 wheel per platform (CPython 3.12+ GIL).
   abi3:
@@ -68,13 +74,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OmniPotentRPC/rgsafemath
-          ref: develop
+          ref: ${{ env.RGSAFEMATH_REF }}
           path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
-          ref: develop
+          ref: ${{ env.MINIMAGE_REF }}
           path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -140,13 +146,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OmniPotentRPC/rgsafemath
-          ref: develop
+          ref: ${{ env.RGSAFEMATH_REF }}
           path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
-          ref: develop
+          ref: ${{ env.MINIMAGE_REF }}
           path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -194,13 +200,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OmniPotentRPC/rgsafemath
-          ref: develop
+          ref: ${{ env.RGSAFEMATH_REF }}
           path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
-          ref: develop
+          ref: ${{ env.MINIMAGE_REF }}
           path: minimage
       - name: The tag names the version
         if: github.ref_type == 'tag'
