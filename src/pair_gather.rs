@@ -781,8 +781,9 @@ impl<'a> Walker<'a> {
         // Safety: `bin.room` covers every candidate and the wide kernel's
         // last store; the packed list holds `bin.k` and the runs are
         // slots of the grid.
-        let mut len =
-            unsafe { scan_w::<D2, HALF, W>(bin.packed, bin.k, probe, Out { cols, d2s, len: 0 }) };
+        let mut len = unsafe {
+            scan_w::<D2, HALF, W>(bin.packed, 0, bin.k, probe, Out { cols, d2s, len: 0 })
+        };
         let grid = c.cols();
         for run in bin.runs {
             let at = Out { cols, d2s, len };
@@ -798,7 +799,11 @@ impl<'a> Walker<'a> {
                             p[2] - run.shift[2],
                         ];
                         let probe = Probe { p: q, ..probe };
-                        scan::<D2, HALF, false>(grid, run.lo, run.hi, probe, [0.0; 3], at)
+                        if W != 0 {
+                            scan_w::<D2, HALF, W>(grid, run.lo, run.hi, probe, at)
+                        } else {
+                            scan::<D2, HALF, false>(grid, run.lo, run.hi, probe, [0.0; 3], at)
+                        }
                     }
                     Kind::Target => {
                         scan::<D2, HALF, true>(grid, run.lo, run.hi, probe, run.shift, at)
@@ -1229,30 +1234,31 @@ unsafe fn pack_w<const W: usize>(
     }
 }
 
-/// [`scan`] of the first `k` packed candidates with the kernel of `W`
-/// lanes, or one at a time for a `W` with no kernel; nothing for
-/// `W == 0`, whose rows pack nothing.
+/// [`scan`] of candidates `lo..hi` with the kernel of `W` lanes, or one at
+/// a time for a `W` with no kernel; nothing for `W == 0`, whose rows pack
+/// nothing.
 ///
 /// # Safety
 /// As [`scan`], with [`SLACK`] more room, on a CPU with that kernel's
 /// features.
 #[inline(always)]
 unsafe fn scan_w<const D2: bool, const HALF: bool, const W: usize>(
-    packed: Cols,
-    k: usize,
+    from: Cols,
+    lo: usize,
+    hi: usize,
     probe: Probe,
     out: Out,
 ) -> usize {
     #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
     if W == 8 {
-        return unsafe { scan8::<D2, HALF>(packed, 0, k, probe, out) };
+        return unsafe { scan8::<D2, HALF>(from, lo, hi, probe, out) };
     }
     #[cfg(target_arch = "x86_64")]
     if W == 4 {
-        return unsafe { scan4::<D2, HALF>(packed, 0, k, probe, out) };
+        return unsafe { scan4::<D2, HALF>(from, lo, hi, probe, out) };
     }
     if W != 0 {
-        return unsafe { scan::<D2, HALF, false>(packed, 0, k, probe, [0.0; 3], out) };
+        return unsafe { scan::<D2, HALF, false>(from, lo, hi, probe, [0.0; 3], out) };
     }
     out.len
 }
@@ -2172,6 +2178,30 @@ mod tests {
             compare::<true, false>(&mut walk, n, repeat, &label);
             compare::<true, true>(&mut walk, n, repeat, &label);
             compare::<false, false>(&mut walk, n, repeat, &label);
+        }
+    }
+
+    /// Cells shorter than twice the cutoff, where most candidates are
+    /// moved by a boundary: every path stages the rows of the walk that
+    /// tests one candidate at a time, bit for bit.
+    #[test]
+    fn rows_of_a_cell_full_of_images_agree_on_every_path() {
+        for (n, edge, tilt) in [
+            (3, 2.0, 0.0),
+            (37, 5.0, 0.3),
+            (90, 7.5, 0.0),
+            (150, 11.0, -0.2),
+        ] {
+            let label = format!("{n} atoms, edge {edge}, tilt {tilt}");
+            let (xyz, cell) = frame(n, 0, edge, tilt);
+            let n = xyz.len();
+            let binned = super::super::bin_atoms(&xyz, &cell, 6.0, None, None, true)
+                .unwrap()
+                .unwrap();
+            let mut walk = Walker::new(&binned, &cell).unwrap();
+            compare::<true, false>(&mut walk, n, true, &label);
+            compare::<true, true>(&mut walk, n, true, &label);
+            compare::<false, false>(&mut walk, n, true, &label);
         }
     }
 }
