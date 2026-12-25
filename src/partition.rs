@@ -742,7 +742,7 @@ fn prepared(
         }
         n_act += 1;
     }
-    let edge = bins::target_edge(sim, cell_hint, pairs::default_edge(sim, n_act, cutoff));
+    let edge = pairs::search_edge(sim, cell_hint, n_act, cutoff);
     let dims = bins::grid_dims(sim, edge)?;
     let ncell = (dims[0] as usize) * (dims[1] as usize) * (dims[2] as usize);
     let box_w = sim.widths();
