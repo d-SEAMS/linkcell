@@ -3,10 +3,10 @@
 //! [`pairs_within`](crate::pairs_within) and
 //! [`pairs_within_pbc`](crate::pairs_within_pbc) bin the points, search,
 //! and return every row. A [`RowGrid`] keeps the bins and hands the rows
-//! of the points a caller names to a closure, one row at a time. Nothing
-//! but the bins is held between calls, so a list too large to store can
-//! still be walked, and several threads can walk disjoint point ranges
-//! of one grid at once.
+//! of the points a caller names to a closure, one row at a time. No pair
+//! is held between calls, so a list too large to store can still be
+//! walked, and several threads can walk disjoint point ranges of one grid
+//! at once.
 //!
 //! A periodic cell reads each row from the bins around the point's own,
 //! with the bin runs, roles, and shifts of the CSR gather (see
@@ -16,15 +16,21 @@
 //! same shifts, and the same bits in every distance.
 
 use std::ops::{ControlFlow, Range};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::gather::{
     bin_class, bin_steps, stencil_steps, AxisBin, Kind, PointStencil, Reach, Shifts, Step, Walker,
 };
+use super::sift::{join, Plan, Probe, Sift, Target, EMPTY_BOX};
 use super::{
-    bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, ImageOffsets,
+    bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, Grid,
+    ImageOffsets,
 };
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::open_cell::{next_up, MixedRows, PbcQuery};
+use crate::simd::Path;
+use crate::spare::Spare;
 use crate::Error;
 
 /// Axis-aligned bounds in the `site - image` frame (`probe - q`).
@@ -238,9 +244,11 @@ impl RowCursor {
 /// [`RowGrid::for_point`] then visit the rows of the points they are
 /// given and store no pair. The grid holds the folded positions, the
 /// bins, and two indices per point, so its size grows with the number of
-/// points and bins and not with the number of pairs.
+/// points and bins and not with the number of pairs. In a cell only a few
+/// cutoffs wide it also keeps the runs of images the visits looked
+/// through, at most 65,536 of them.
 ///
-/// Both visits take `&self` and write nothing in the grid. Any number of
+/// Both visits take `&self` and change no row of the grid. Any number of
 /// threads may visit one grid at the same time; disjoint point ranges
 /// then cover each row once.
 ///
@@ -810,14 +818,103 @@ fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The runs of the bin a visit read last, for a mesh with no tabulated
-/// runs. Each visit owns one, so the grid stays shared.
+/// What one visit builds. Each visit owns one, so the grid stays shared.
 #[derive(Default)]
 struct Scratch {
+    own: Own,
+    squared: [Vec<f64>; 3],
+    /// Runs the last row may reach, by [`Plan::near`].
+    near: Vec<u32>,
+}
+
+/// The runs of the bin read last, when the grid neither tabulates nor
+/// keeps them.
+#[derive(Default)]
+struct Own {
     bin: Option<usize>,
     axes: [Vec<AxisBin>; 3],
-    squared: [Vec<f64>; 3],
-    steps: Vec<Step>,
+    plan: Plan,
+}
+
+/// Runs a grid keeps between visits, all bins together. Past them a visit
+/// builds the runs of a bin for itself.
+const KEPT_STEPS: usize = 1 << 16;
+
+/// Points in a bin from which its runs are kept and bounded. Below it that
+/// costs more than it saves.
+const SHARED_BIN: usize = 3;
+
+/// The runs of each bin a visit has read, for a mesh with no tabulated
+/// runs. A mesh that small has few bins, and a walk in point order comes
+/// back to each of them for every point it holds.
+struct Plans {
+    /// Box of the slots of each bin: low corner, then high corner.
+    boxes: Vec<[f64; 6]>,
+    of_bin: Vec<OnceLock<Plan>>,
+    /// Runs in `of_bin`, all bins together.
+    kept: AtomicUsize,
+    /// Buffers for plans to come.
+    spare: Mutex<Vec<Plan>>,
+}
+
+/// Buffers of the plans of the last grid dropped.
+static PLAN_POOL: Spare<Vec<Plan>> = Spare::new();
+
+impl Plans {
+    fn new(grid: &Grid) -> Result<Self, Error> {
+        let ncell = grid.offsets.len().saturating_sub(1);
+        let mut boxes = Vec::new();
+        let mut of_bin = Vec::new();
+        try_hold(&mut boxes, ncell)?;
+        try_hold(&mut of_bin, ncell)?;
+        of_bin.resize_with(ncell, OnceLock::new);
+        let co = &grid.coords;
+        for bin in grid.offsets.windows(2) {
+            let mut corners = EMPTY_BOX;
+            for s in bin[0]..bin[1] {
+                let q = [co.x[s], co.y[s], co.z[s]];
+                corners = join(corners, [q[0], q[1], q[2], q[0], q[1], q[2]]);
+            }
+            boxes.push(corners);
+        }
+        Ok(Plans {
+            boxes,
+            of_bin,
+            kept: AtomicUsize::new(0),
+            spare: Mutex::new(PLAN_POOL.take()),
+        })
+    }
+
+    /// Buffers for one plan.
+    fn buffers(&self) -> Plan {
+        let mut spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
+        spare.pop().unwrap_or_default()
+    }
+
+    /// Keep `plan` for bin `c`, or give it back when enough is kept.
+    fn keep(&self, c: usize, plan: Plan) -> Result<&Plan, Plan> {
+        let len = plan.steps.len();
+        if self.kept.fetch_add(len, Ordering::Relaxed) + len > KEPT_STEPS {
+            self.kept.fetch_sub(len, Ordering::Relaxed);
+            return Err(plan);
+        }
+        // Another thread may have kept the same runs first.
+        Ok(self.of_bin[c].get_or_init(|| plan))
+    }
+}
+
+impl Drop for Plans {
+    fn drop(&mut self) {
+        let mut plans =
+            std::mem::take(self.spare.get_mut().unwrap_or_else(PoisonError::into_inner));
+        plans.extend(self.of_bin.drain(..).filter_map(OnceLock::into_inner));
+        let mut held = 0;
+        plans.retain(|plan| {
+            held += plan.steps.capacity();
+            held <= KEPT_STEPS
+        });
+        PLAN_POOL.give(plans);
+    }
 }
 
 /// A fully periodic grid: the bins of the pair walk, the runs of the CSR
@@ -832,6 +929,8 @@ struct PeriodicRows {
     /// The runs of a bin by where it sits on each axis, or empty when
     /// they depend on the bin (see `Walker::new`).
     steps: Vec<Vec<Step>>,
+    /// The runs of a bin when `steps` is empty.
+    plans: Option<Plans>,
     /// Slot of each point in the grid columns, or [`MASKED`].
     slot_of: Vec<u32>,
     /// Bin of each point.
@@ -863,7 +962,7 @@ fn bin_coords(c: usize, n: [i32; 3]) -> Result<[i32; 3], Error> {
 }
 
 /// `(first_bin, point_lo, point_hi)` for one partner run.
-fn partner_run(
+pub(super) fn partner_run(
     off: &[usize],
     c: usize,
     rel: isize,
@@ -930,6 +1029,11 @@ impl PeriodicRows {
         }
         let images = ImageOffsets::new(xyz, cell, binned.active.as_deref(), binned.repeats)?;
         let (width, shifts, steps) = Walker::new(&binned, cell)?.into_tables();
+        let plans = if steps.is_empty() {
+            Some(Plans::new(&binned.grid)?)
+        } else {
+            None
+        };
         slot_of.clear();
         bin_of.clear();
         try_hold(&mut slot_of, n)?;
@@ -964,6 +1068,7 @@ impl PeriodicRows {
             width,
             shifts,
             steps,
+            plans,
             slot_of,
             bin_of,
             exclude_self: query.exclude_self_images,
@@ -1001,19 +1106,39 @@ impl PeriodicRows {
         Ok(total)
     }
 
-    /// The runs of bin `c` at `b`: tabulated, or built into `scratch`.
+    /// The runs of bin `c` at `b`: tabulated, kept, or built into
+    /// `scratch`.
     fn steps_of<'s>(
         &'s self,
         c: usize,
         b: [i32; 3],
         scratch: &'s mut Scratch,
     ) -> Result<&'s [Step], Error> {
-        let grid = &self.binned.grid;
-        if !self.steps.is_empty() {
-            return Ok(&self.steps[bin_class(b, grid.n)]);
+        match &self.plans {
+            None => Ok(&self.steps[bin_class(b, self.binned.grid.n)]),
+            Some(plans) => Ok(&self.plan_of(plans, c, b, &mut scratch.own)?.steps),
         }
-        if scratch.bin != Some(c) {
-            scratch.bin = None;
+    }
+
+    /// The runs of bin `c` at `b`: kept, or built into `own`. They are
+    /// kept, and have boxes, when the bin holds [`SHARED_BIN`] points.
+    fn plan_of<'s>(
+        &'s self,
+        plans: &'s Plans,
+        c: usize,
+        b: [i32; 3],
+        own: &'s mut Own,
+    ) -> Result<&'s Plan, Error> {
+        if let Some(kept) = plans.of_bin.get(c).ok_or(Error::Overflow)?.get() {
+            return Ok(kept);
+        }
+        if own.bin != Some(c) {
+            own.bin = None;
+            let grid = &self.binned.grid;
+            let shared = grid.offsets[c + 1] - grid.offsets[c] >= SHARED_BIN;
+            if own.plan.steps.capacity() == 0 {
+                own.plan = plans.buffers();
+            }
             let reach = Reach {
                 n: grid.n,
                 reach: self.binned.reach,
@@ -1024,10 +1149,18 @@ impl PeriodicRows {
                 cell: &self.cell,
                 offsets: Some(&grid.offsets),
             };
-            bin_steps(&reach, c, b, &mut scratch.axes, &mut scratch.steps)?;
-            scratch.bin = Some(c);
+            bin_steps(&reach, c, b, &mut own.axes, &mut own.plan.steps)?;
+            own.plan.boxes.clear();
+            if shared {
+                own.plan.bound(c, &plans.boxes, grid.max_abs)?;
+            }
+            match plans.keep(c, std::mem::take(&mut own.plan)) {
+                Ok(kept) => return Ok(kept),
+                Err(plan) => own.plan = plan,
+            }
+            own.bin = Some(c);
         }
-        Ok(&scratch.steps)
+        Ok(&own.plan)
     }
 
     /// The runs of bin `c` at `b` that can hold a point within `cut2` of
@@ -1054,7 +1187,7 @@ impl PeriodicRows {
             cell: &self.cell,
             offsets: Some(&grid.offsets),
         };
-        scratch.bin = None;
+        scratch.own.bin = None;
         let folded = self.cell.fractional(p);
         let centre: [f64; 3] = std::array::from_fn(|a| folded[a] * f64::from(grid.n[a]));
         // A re-folded coordinate near a boundary can round into the
@@ -1083,8 +1216,15 @@ impl PeriodicRows {
         } else {
             None
         };
-        stencil_steps(&reach, c, b, point, &mut scratch.axes, &mut scratch.steps)?;
-        Ok(&scratch.steps)
+        stencil_steps(
+            &reach,
+            c,
+            b,
+            point,
+            &mut scratch.own.axes,
+            &mut scratch.own.plan.steps,
+        )?;
+        Ok(&scratch.own.plan.steps)
     }
 
     /// The unclipped row. Its own function, so a walk with no box
@@ -1113,59 +1253,65 @@ impl PeriodicRows {
         let co = &grid.coords;
         let p = [co.x[s], co.y[s], co.z[s]];
         let cut2 = narrow_cut2.unwrap_or(self.binned.cut2);
-        let steps = if narrow_cut2.is_some() {
-            self.narrow_steps(c, b, p, cut2, scratch)?
-        } else {
-            self.steps_of(c, b, scratch)?
-        };
-        for step in steps {
-            let (_first, lo, hi) = partner_run(off, c, step.rel, step.bins)?;
-            if lo >= hi {
-                continue;
+        let mut path = self.binned.path;
+        let (steps, near) = if narrow_cut2.is_some() {
+            (self.narrow_steps(c, b, p, cut2, scratch)?, None)
+        } else if let Some(plans) = &self.plans {
+            let Scratch { own, near, .. } = scratch;
+            let plan = self.plan_of(plans, c, b, own)?;
+            if plan.boxes.is_empty() {
+                // Runs of a slot or two are no work for a vector.
+                path = Path::Scalar;
+                (&plan.steps[..], None)
+            } else {
+                plan.near(p, cut2, path, near)?;
+                (&plan.steps[..], Some(&near[..]))
             }
-            let (probe, wrapped) = match step.kind {
-                Kind::Plain => (p, [0; 3]),
-                Kind::Source => (
-                    [
-                        p[0] - step.shift[0],
-                        p[1] - step.shift[1],
-                        p[2] - step.shift[2],
-                    ],
-                    step.s,
-                ),
-                Kind::Target => (p, neg_shift(step.s)?),
-            };
-            for t in lo..hi {
-                let mut q = [co.x[t], co.y[t], co.z[t]];
-                if step.kind == Kind::Target {
-                    q = [
-                        q[0] - step.shift[0],
-                        q[1] - step.shift[1],
-                        q[2] - step.shift[2],
-                    ];
+        } else {
+            (&self.steps[bin_class(b, grid.n)][..], None)
+        };
+        let to = Target {
+            cols: co.cols(),
+            offsets: off,
+            steps,
+            near,
+            bin: c,
+            p,
+            i: co.id[s],
+            cut2,
+            half,
+        };
+        let mut sift = Sift::new();
+        loop {
+            let more = sift.fill(&to, path)?;
+            for (at, slots) in sift.parts() {
+                let step = &steps[at];
+                let probe = Probe::new(p, step);
+                let wrapped = match step.kind {
+                    Kind::Plain => [0; 3],
+                    Kind::Source => step.s,
+                    Kind::Target => neg_shift(step.s)?,
+                };
+                for &t in slots {
+                    let t = t as usize;
+                    let j = co.id[t] as usize;
+                    if j == i && (step.kind == Kind::Plain || self.exclude_self) {
+                        continue;
+                    }
+                    let shift = self.images.shift(i, j, wrapped);
+                    if half && j == i && !keep_half(i, j, shift) {
+                        continue;
+                    }
+                    let (d, dist2) = probe.entry([co.x[t], co.y[t], co.z[t]]);
+                    if !visit(j, shift, d, dist2) {
+                        return Ok(false);
+                    }
                 }
-                let (dx, dy, dz) = (q[0] - probe[0], q[1] - probe[1], q[2] - probe[2]);
-                let dist2 = dx * dx + dy * dy + dz * dz;
-                if dist2 >= cut2 {
-                    continue;
-                }
-                let j = co.id[t] as usize;
-                if j == i && (step.kind == Kind::Plain || self.exclude_self) {
-                    continue;
-                }
-                if half && j < i {
-                    continue;
-                }
-                let shift = self.images.shift(i, j, wrapped);
-                if half && j == i && !keep_half(i, j, shift) {
-                    continue;
-                }
-                if !visit(j, shift, [dx, dy, dz], dist2) {
-                    return Ok(false);
-                }
+            }
+            if !more {
+                return Ok(true);
             }
         }
-        Ok(true)
     }
 
     /// The row of point `i`, which is in range.
@@ -1292,6 +1438,177 @@ mod tests {
     #[test]
     fn a_grid_is_shared_between_threads() {
         assert_shared::<RowGrid>();
+    }
+
+    type Entry = (usize, usize, [i32; 3], [u64; 3], u64);
+
+    /// Rows by a test of every slot of every run, one at a time: the order
+    /// and the bits a visit promises, with no box and no vector.
+    fn slot_by_slot(grid: &PeriodicRows, n: usize, half: bool) -> Vec<Entry> {
+        let co = &grid.binned.grid.coords;
+        let mut scratch = Scratch::default();
+        let mut rows = Vec::new();
+        for i in 0..n {
+            if grid.slot_of[i] == MASKED {
+                continue;
+            }
+            let (s, c) = (grid.slot_of[i] as usize, grid.bin_of[i] as usize);
+            let p = [co.x[s], co.y[s], co.z[s]];
+            let b = bin_coords(c, grid.binned.grid.n).unwrap();
+            for step in grid.steps_of(c, b, &mut scratch).unwrap() {
+                let (_, lo, hi) =
+                    partner_run(&grid.binned.grid.offsets, c, step.rel, step.bins).unwrap();
+                for t in lo..hi {
+                    let (q, j) = ([co.x[t], co.y[t], co.z[t]], co.id[t] as usize);
+                    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                    let (d, wrapped) = match step.kind {
+                        Kind::Plain => (sub(q, p), [0; 3]),
+                        Kind::Source => (sub(q, sub(p, step.shift)), step.s),
+                        Kind::Target => (sub(sub(q, step.shift), p), step.s.map(|s| -s)),
+                    };
+                    let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                    let shift = grid.images.shift(i, j, wrapped);
+                    let own = i == j && (wrapped == [0; 3] || grid.exclude_self);
+                    if dist2 < grid.binned.cut2 && !own && (!half || keep_half(i, j, shift)) {
+                        rows.push((i, j, shift, d.map(f64::to_bits), dist2.to_bits()));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// Every path visits the entries of the slot by slot walk, in its order
+    /// and with its bits: bins of one point and of hundreds, one bin and
+    /// many, runs kept, bounded, and tabulated.
+    #[test]
+    fn every_path_walks_the_same_rows() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // Edges, tilt, points, and cutoff.
+        let cases = [
+            ([3.0, 3.0, 3.0], 0.0, 1, 11.0),
+            ([4.0, 4.0, 4.0], 0.0, 2, 9.0),
+            ([4.0, 5.0, 6.0], 0.3, 5, 8.5),
+            ([6.2, 6.2, 6.2], 0.0, 8, 8.5),
+            ([12.4, 12.4, 12.4], 0.0, 64, 15.0),
+            ([12.4, 12.4, 12.4], -0.4, 64, 15.0),
+            ([15.5, 15.5, 15.5], 0.0, 125, 8.5),
+            ([6.0, 6.0, 90.0], 0.1, 130, 8.5),
+            ([5.0, 40.0, 40.0], 0.0, 300, 8.5),
+            ([10.0, 10.0, 10.0], 0.2, 700, 6.0),
+            ([30.0, 28.0, 33.0], 0.0, 900, 4.0),
+            ([30.0, 28.0, 33.0], 0.5, 900, 4.0),
+        ];
+        let mut entries = 0;
+        for (k, (edge, tilt, n, cutoff)) in cases.into_iter().enumerate() {
+            let h = [
+                [edge[0], 0.0, 0.0],
+                [tilt * edge[0], edge[1], 0.0],
+                [-0.5 * tilt * edge[0], tilt * edge[1], edge[2]],
+            ];
+            let cell = Cell::from_vectors(h[0], h[1], h[2], [0.0; 3]).unwrap();
+            // Some points lie outside the cell.
+            let xyz: Vec<[f64; 3]> = (0..n)
+                .map(|_| {
+                    let f = [2.0 * next() - 0.5, next(), next()];
+                    std::array::from_fn(|a| f[0] * h[0][a] + f[1] * h[1][a] + f[2] * h[2][a])
+                })
+                .collect();
+            let mask: Vec<bool> = (0..n).map(|i| n == 1 || i % 7 != 3).collect();
+            for flags in 0..8 {
+                let (half, closed, masked) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+                let query = PbcQuery::periodic(cutoff)
+                    .closed(closed)
+                    .exclude_self_images(closed)
+                    .mask(masked.then_some(&mask[..]));
+                let mut want = None;
+                for path in crate::simd::paths_to_compare() {
+                    let _on = crate::simd::force(path);
+                    let grid = RowGrid::build(&xyz, &cell, &query).unwrap();
+                    let Rows::Periodic(rows) = &grid.kind else {
+                        panic!("case {k} is periodic");
+                    };
+                    let want = want.get_or_insert_with(|| slot_by_slot(rows, n, half));
+                    let name = path.name();
+                    // The second walk reads the runs the first one kept.
+                    for walk in 0..2 {
+                        let mut got = Vec::new();
+                        grid.for_rows(0..n, half, |r| {
+                            let bits = r.vector.map(f64::to_bits);
+                            got.push((r.i, r.j, r.shift, bits, r.dist2.to_bits()));
+                        })
+                        .unwrap();
+                        assert!(got == *want, "case {k} flags {flags} walk {walk} on {name}");
+                    }
+                    entries += want.len();
+                }
+            }
+        }
+        assert!(entries > 1_000_000);
+    }
+
+    /// The box of a run never hides a slot inside the cutoff, whatever the
+    /// rounding: points on a lattice, at the cutoff and one double to
+    /// either side of it, in cells whose shifts do not round to a double.
+    #[test]
+    fn a_box_keeps_every_slot_at_the_cutoff() {
+        for (edge, far) in [(4.0, 0.0), (0.7, 0.0), (1.1, 1.0e6), (4.3, -3.0e4)] {
+            let step = edge / 4.0;
+            let cell = Cell::ortho(edge, edge, edge).unwrap();
+            let xyz: Vec<[f64; 3]> = (0..64)
+                .map(|k| [k % 4, k / 4 % 4, k / 16].map(|c| far + f64::from(c) * step))
+                .collect();
+            let exact = 5.0 * step;
+            for cutoff in [f64::from_bits(exact.to_bits() - 1), exact, next_up(exact)] {
+                for closed in [false, true] {
+                    let query = PbcQuery::periodic(cutoff).closed(closed);
+                    let grid = RowGrid::build(&xyz, &cell, &query).unwrap();
+                    let Rows::Periodic(rows) = &grid.kind else {
+                        panic!("the cell is periodic");
+                    };
+                    let mut got = Vec::new();
+                    grid.for_rows(0..64, false, |r| {
+                        let bits = r.vector.map(f64::to_bits);
+                        got.push((r.i, r.j, r.shift, bits, r.dist2.to_bits()));
+                    })
+                    .unwrap();
+                    let want = slot_by_slot(rows, 64, false);
+                    assert!(got == want, "edge {edge} cutoff {cutoff} closed {closed}");
+                }
+            }
+        }
+    }
+
+    /// One bin with more runs than a grid keeps: every visit builds them.
+    #[test]
+    fn more_runs_than_a_grid_keeps_are_walked_alike() {
+        let cell = Cell::ortho(1.0, 1.0, 1.0).unwrap();
+        for xyz in [
+            vec![[0.25; 3]],
+            vec![[0.25; 3], [0.5, 0.1, 0.9], [0.8, 0.7, 0.3]],
+        ] {
+            let grid = RowGrid::build(&xyz, &cell, &PbcQuery::periodic(29.0)).unwrap();
+            let Rows::Periodic(rows) = &grid.kind else {
+                panic!("the cell is periodic");
+            };
+            let want = slot_by_slot(rows, xyz.len(), true);
+            let kept = rows.plans.as_ref().unwrap().kept.load(Ordering::Relaxed);
+            assert_eq!(kept, 0);
+            let mut got = Vec::new();
+            grid.for_rows(0..xyz.len(), true, |r| {
+                let bits = r.vector.map(f64::to_bits);
+                got.push((r.i, r.j, r.shift, bits, r.dist2.to_bits()));
+            })
+            .unwrap();
+            assert!(got == want);
+            assert!(got.len() > KEPT_STEPS / 2);
+        }
     }
 
     #[test]

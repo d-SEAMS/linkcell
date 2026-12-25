@@ -726,7 +726,7 @@ struct RowInfo {
 /// caller: positions, cell, and mask may go away once a constructor or
 /// `update` returns.
 ///
-/// The const members read the grid and write nothing in it, so several
+/// The const members read the grid and change no row of it, so several
 /// threads may call them on one grid at once, each `fill_rows` with its
 /// own cursor. `update`, move, and destruction need the grid to
 /// themselves: no other thread may be in any member, and a visitor must

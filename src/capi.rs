@@ -2528,7 +2528,7 @@ unsafe extern "C" fn row_fill(
 /// # Threads
 ///
 /// `rows`, `point`, `fill`, `cursor`, `info`, and `bound` read a grid
-/// and write nothing in it. Any number of threads may run them on one
+/// and change no row of it. Any number of threads may run them on one
 /// grid at once, on disjoint or overlapping ranges, each `fill` with its
 /// own cursor. `update` and `free` need the grid to themselves: no other
 /// thread may be in any operation on it. Operations on different grids
