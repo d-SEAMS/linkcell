@@ -15,7 +15,8 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 ### Fixed
 
 - The k-nearest team reads the OpenMP runtime the process loaded first.
-  That runtime is the first libgomp or libomp on the loader's list.
+  That runtime is the first libgomp or libomp on the loader's list,
+  including a hashed name such as `libgomp-<hash>.so.1.0.0`.
   The cdylib probe builds the shared library of this crate and loads it.
   A second runtime in that library does not set the team size.
 - The cdylib path check looks under `CARGO_BUILD_TARGET`.

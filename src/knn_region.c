@@ -284,10 +284,11 @@ static int openmp_runtime_path(const char *path) {
     }
     base = strrchr(path, '/');
     base = base != NULL ? base + 1 : path;
-    return strncmp(base, "libgomp.so", 10) == 0 ||
-           strncmp(base, "libomp.so", 9) == 0 ||
-           strncmp(base, "libgomp.", 8) == 0 ||
-           strncmp(base, "libomp.", 7) == 0;
+    if (strncmp(base, "libgomp-plugin-", 15) == 0) {
+        return 0;
+    }
+    return strncmp(base, "libgomp.", 8) == 0 || strncmp(base, "libgomp-", 8) == 0 ||
+           strncmp(base, "libomp.", 7) == 0 || strncmp(base, "libomp-", 7) == 0;
 }
 #endif
 

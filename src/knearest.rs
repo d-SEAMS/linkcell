@@ -3176,6 +3176,61 @@ mod fused_agree {
         }
     }
 
+    /// Child process: a libgomp under a hashed name, loaded first, sets the team.
+    #[cfg(all(feature = "capi", target_os = "linux"))]
+    #[test]
+    fn team_follows_a_hashed_libgomp() {
+        const HASHED: &str = "libgomp-6a29c32d.so.1.0.0";
+        if std::env::var_os("LC_HASHED_OMP").is_none() {
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            let runtime = maps
+                .lines()
+                .filter_map(|line| line.split_whitespace().nth(5))
+                .find(|path| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("libgomp.so"))
+                })
+                .expect("libgomp in /proc/self/maps");
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("hashed-libgomp");
+            std::fs::create_dir_all(&dir).expect("hashed libgomp directory");
+            let hashed = dir.join(HASHED);
+            std::fs::copy(runtime, &hashed).expect("copy libgomp");
+            let exe = std::env::current_exe().unwrap();
+            let out = std::process::Command::new(&exe)
+                .arg("knearest::fused_agree::team_follows_a_hashed_libgomp")
+                .args(["--exact", "--test-threads", "1", "--nocapture"])
+                .env("LC_HASHED_OMP", "1")
+                .env("LD_PRELOAD", &hashed)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "hashed probe status {:?}\n{}{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let first = maps
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(5))
+            .filter_map(|path| std::path::Path::new(path).file_name()?.to_str())
+            .find(|name| name.starts_with("libgomp") || name.starts_with("libomp"));
+        assert_eq!(first, Some(HASHED), "hashed libgomp is not the first runtime");
+        let before = task_count();
+        let so = fresh_cdylib(None);
+        super::with_omp_threads(3, || {
+            let team = super::capped_team();
+            unload_cdylib(&so, 2, before, if team > 1 { team } else { 0 });
+        });
+    }
+
     /// Child process: after `lc_set_threads(1)` a C API search adds no
     /// thread. Asked from outside a pool, rayon would build its global
     /// pool at the cpu count, and the fused region would start its team.
