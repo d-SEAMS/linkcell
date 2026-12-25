@@ -369,35 +369,35 @@ static void bind_host_omp(void) {
     g_omp.place_proc_ids = omp_get_place_proc_ids;
     sym = host_omp_symbol(handle, "omp_get_max_threads");
     if (sym != NULL) {
-        g_omp.max_threads = (int (*)(void))sym;
+        memcpy(&g_omp.max_threads, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_dynamic");
     if (sym != NULL) {
-        g_omp.dynamic = (int (*)(void))sym;
+        memcpy(&g_omp.dynamic, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_num_procs");
     if (sym != NULL) {
-        g_omp.num_procs = (int (*)(void))sym;
+        memcpy(&g_omp.num_procs, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_thread_limit");
     if (sym != NULL) {
-        g_omp.thread_limit = (int (*)(void))sym;
+        memcpy(&g_omp.thread_limit, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_proc_bind");
     if (sym != NULL) {
-        g_omp.proc_bind = (omp_proc_bind_t (*)(void))sym;
+        memcpy(&g_omp.proc_bind, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_num_places");
     if (sym != NULL) {
-        g_omp.num_places = (int (*)(void))sym;
+        memcpy(&g_omp.num_places, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_place_num_procs");
     if (sym != NULL) {
-        g_omp.place_num_procs = (int (*)(int))sym;
+        memcpy(&g_omp.place_num_procs, &sym, sizeof sym);
     }
     sym = host_omp_symbol(handle, "omp_get_place_proc_ids");
     if (sym != NULL) {
-        g_omp.place_proc_ids = (void (*)(int, int *))sym;
+        memcpy(&g_omp.place_proc_ids, &sym, sizeof sym);
     }
 }
 

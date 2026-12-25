@@ -3076,8 +3076,8 @@ mod fused_agree {
     }
 
     /// Child process: the team follows `omp_set_num_threads`, and shutdown
-    /// joins it. When `liblinkcell.so` is beside the build, also query
-    /// through that image and `dlclose` it.
+    /// joins it. With `capi`, also build this crate's shared library, query
+    /// through that image, and `dlclose` it.
     #[test]
     fn team_follows_omp_set_num_threads_and_joins_on_shutdown() {
         if std::env::var_os("LC_TEAM_PROBE").is_none() {
@@ -3400,15 +3400,25 @@ mod fused_agree {
             "cargo build --lib failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let lib_name = format!(
+            "{}linkcell{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        );
+        let needle = format!("{lib_name}\"");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut found = None;
+        let mut fallback = None;
         for line in stdout.lines() {
-            if !line.contains("\"reason\":\"compiler-artifact\"") || !line.contains("\"cdylib\"") {
+            if !line.contains("\"reason\":\"compiler-artifact\"")
+                || !line.contains("\"name\":\"linkcell\"")
+                || !line.contains("\"cdylib\"")
+            {
                 continue;
             }
             let mut rest = line;
-            while let Some(at) = rest.find("liblinkcell.so\"") {
-                let head = &rest[..at + "liblinkcell.so".len()];
+            while let Some(at) = rest.find(&needle) {
+                let head = &rest[..at + lib_name.len()];
                 if let Some(start) = head.rfind('"') {
                     let path = std::path::PathBuf::from(&head[start + 1..]);
                     let profile = path
@@ -3417,12 +3427,16 @@ mod fused_agree {
                         .and_then(|name| name.to_str());
                     if matches!(profile, Some("debug" | "release")) {
                         found = Some(path);
+                    } else if fallback.is_none() {
+                        fallback = Some(path);
                     }
                 }
-                rest = &rest[at + "liblinkcell.so".len()..];
+                rest = &rest[at + lib_name.len()..];
             }
         }
-        let so = found.expect("cargo build --lib produced no liblinkcell.so");
+        let so = found
+            .or(fallback)
+            .unwrap_or_else(|| panic!("cargo build --lib produced no {lib_name}"));
         assert!(so.is_file(), "cdylib {}", so.display());
         so
     }
@@ -3482,6 +3496,7 @@ mod fused_agree {
         dir
     }
 
+    #[cfg(feature = "capi")]
     fn unload_cdylib(so: &std::path::Path, flags: i32, before: usize, team: usize) {
         use std::os::raw::{c_char, c_int, c_void};
         extern "C" {
