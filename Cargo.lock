@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "minimage"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "rgsafemath-core",
 ]
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.12.0"
+version = "0.13.0"
 
 [[package]]
 name = "shlex"
