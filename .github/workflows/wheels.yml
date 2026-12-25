@@ -38,7 +38,7 @@ jobs:
     with:
       beside: |
         OmniPotentRPC/rgsafemath develop
-        lode-org/minimage main
+        lode-org/minimage ${{ github.ref_type == 'tag' && 'main' || 'develop' }}
 
   # PyPI trusts this file name, and a job without an environment.
   publish:
