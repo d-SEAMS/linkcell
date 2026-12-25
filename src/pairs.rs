@@ -5233,6 +5233,83 @@ mod tests {
     use super::*;
     use crate::Cell;
 
+    /// A skewed basis of an ordinary lattice still lists its pairs, and
+    /// every shift is written in that basis.
+    #[test]
+    fn a_skewed_basis_lists_pairs_in_its_own_shifts() {
+        let a = [4.1, 0.3, 0.0];
+        let b = [4.1e7, 3.0e6 + 6.0, 0.0];
+        let c = [0.0, 0.0, 7.0];
+        let skewed = Cell::from_vectors(a, b, c, [0.0; 3]).unwrap();
+        let plain = Cell::from_vectors(a, [0.0, 6.0, 0.0], c, [0.0; 3]).unwrap();
+        let xyz = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.2], [0.4, 2.0, 1.0]];
+        let cutoff = 5.0;
+        // b = 1e7 a + [0, 6, 0], so a plain shift (x, y, z) is the
+        // skewed shift (x - 1e7 y, y, z).
+        let to_skewed = |s: [i32; 3]| [s[0] - 10_000_000 * s[1], s[1], s[2]];
+        for half in [false, true] {
+            let got = pairs_within(&xyz, &skewed, cutoff, None, None, half).unwrap();
+            let want = pairs_within(&xyz, &plain, cutoff, None, None, false).unwrap();
+            let mut expect: Vec<_> = want
+                .iter()
+                .map(|p| (p.i, p.j, to_skewed(p.shift), p.dist2))
+                .filter(|&(i, j, s, _)| !half || keep_half(i, j, s))
+                .collect();
+            let mut have: Vec<_> = got.iter().map(|p| (p.i, p.j, p.shift, p.dist2)).collect();
+            expect.sort_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
+            have.sort_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
+            assert_eq!(have.len(), expect.len(), "half {half}");
+            for (h, e) in have.iter().zip(expect.iter()) {
+                assert_eq!((h.0, h.1, h.2), (e.0, e.1, e.2), "half {half}");
+                assert!((h.3 - e.3).abs() < 1.0e-6, "half {half} {} {}", h.3, e.3);
+            }
+            assert_eq!(
+                pairs_within_count(&xyz, &skewed, cutoff, None, None, half).unwrap(),
+                have.len()
+            );
+            let mut cols = PairColumns::default();
+            pairs_within_columns(&xyz, &skewed, cutoff, None, None, half, &mut cols).unwrap();
+            let mut col_rows: Vec<_> = (0..cols.len())
+                .map(|t| (cols.i[t] as usize, cols.j[t] as usize, cols.shift[t]))
+                .collect();
+            col_rows.sort_unstable();
+            let keys: Vec<_> = have.iter().map(|h| (h.0, h.1, h.2)).collect();
+            assert_eq!(col_rows, keys, "half {half}");
+            let found = search(&xyz, &skewed, cutoff, None, None, half).unwrap();
+            let mut again = PairColumns::default();
+            found.fill_columns(&mut again).unwrap();
+            let mut found_rows: Vec<_> = (0..again.len())
+                .map(|t| (again.i[t] as usize, again.j[t] as usize, again.shift[t]))
+                .collect();
+            found_rows.sort_unstable();
+            assert_eq!(found_rows, keys, "half {half}");
+            let mut query = crate::PbcQuery::periodic(cutoff);
+            query.half = half;
+            let mut csr = crate::PairCsr::default();
+            crate::pairs_within_csr(&xyz, &skewed, &query, true, &mut csr).unwrap();
+            let mut plain_csr = crate::PairCsr::default();
+            crate::pairs_within_csr(&xyz, &plain, &query, true, &mut plain_csr).unwrap();
+            assert_eq!(csr.offsets, plain_csr.offsets, "half {half}");
+            for i in 0..xyz.len() {
+                let lo = csr.offsets[i] as usize;
+                let hi = csr.offsets[i + 1] as usize;
+                let mut got_row = csr.cols[lo..hi].to_vec();
+                let mut want_row = plain_csr.cols[lo..hi].to_vec();
+                got_row.sort_unstable();
+                want_row.sort_unstable();
+                assert_eq!(got_row, want_row, "half {half} row {i}");
+            }
+            let grid = crate::RowGrid::build(&xyz, &skewed, &query).unwrap();
+            let mut grid_rows = Vec::new();
+            grid.for_rows(0..xyz.len(), half, |row| {
+                grid_rows.push((row.i, row.j, row.shift));
+            })
+            .unwrap();
+            grid_rows.sort_unstable();
+            assert_eq!(grid_rows, keys, "half {half}");
+        }
+    }
+
     /// Above `isize::MAX` bytes the vector refuses, and no allocator is
     /// asked. Just below it the allocator refuses: 2^63 bytes exceed every
     /// address space.
@@ -5241,7 +5318,23 @@ mod tests {
         let mut buf: Vec<u64> = Vec::new();
         assert_eq!(try_hold(&mut buf, usize::MAX), Err(Error::OutOfMemory));
         let most = isize::MAX as usize / std::mem::size_of::<u64>();
-        assert_eq!(try_hold(&mut buf, most), Err(Error::OutOfMemory));
+        // The optimizer may drop a reservation that nothing reads.
+        // black_box keeps that reservation in a release build.
+
+    /// Above `isize::MAX` bytes the vector refuses, and no allocator is
+    /// asked. Just below it the allocator refuses: 2^63 bytes exceed every
+    /// address space.
+    #[test]
+    fn a_refused_reservation_is_out_of_memory() {
+        let mut buf: Vec<u64> = Vec::new();
+        assert_eq!(try_hold(&mut buf, usize::MAX), Err(Error::OutOfMemory));
+        let most = isize::MAX as usize / std::mem::size_of::<u64>();
+        // The optimizer may drop a reservation that nothing reads.
+        // black_box keeps that reservation in a release build.
+        assert_eq!(
+            try_hold(std::hint::black_box(&mut buf), most),
+            Err(Error::OutOfMemory)
+        );
         assert_eq!(buf.capacity(), 0);
         assert_eq!(try_hold(&mut buf, 3), Ok(()));
         assert!(buf.capacity() >= 3);
