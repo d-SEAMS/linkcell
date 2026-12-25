@@ -1,1 +1,0 @@
-`RowGrid::for_rows_by_index` and `try_for_rows_by_index`, `rows_by_index` of `lc_row_ops`, and `linkcell::RowGrid::for_rows_by_index` in C++ visit the entries of `for_rows` with each row in ascending order of neighbour index, then of shift. `for_rows` and `rows` keep their order. `LC_ABI_MINOR` is 3; a library before it has a null `rows_by_index`.
