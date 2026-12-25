@@ -63,14 +63,13 @@ thread_local! {
 /// An override this CPU cannot run is scalar. The override slot does
 /// not need drop. If `try_with` fails, selection uses `LINKCELL_SIMD`,
 /// or else [`native`].
+#[inline]
 pub(crate) fn select() -> Path {
     if let Ok(Some(path)) = FORCE.try_with(|slot| slot.get()) {
         return if path.usable() { path } else { Path::Scalar };
     }
-    if let Some(path) = env_path() {
-        return path;
-    }
-    native()
+    static UNFORCED: OnceLock<Path> = OnceLock::new();
+    *UNFORCED.get_or_init(|| env_path().unwrap_or_else(native))
 }
 
 /// Widest path this CPU can run. Ignores `LINKCELL_SIMD`.
@@ -87,12 +86,9 @@ pub(crate) fn native() -> Path {
 }
 
 fn env_path() -> Option<Path> {
-    static CACHED: OnceLock<Option<Path>> = OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let raw = std::env::var("LINKCELL_SIMD").ok()?;
-        let path = parse(raw.trim())?;
-        Some(if path.usable() { path } else { Path::Scalar })
-    })
+    let raw = std::env::var("LINKCELL_SIMD").ok()?;
+    let path = parse(raw.trim())?;
+    Some(if path.usable() { path } else { Path::Scalar })
 }
 
 pub(crate) fn parse(name: &str) -> Option<Path> {

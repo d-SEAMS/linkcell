@@ -4,7 +4,7 @@
 The mesh fold, the k-nearest scan, and the cutoff pair list share one runtime path. =simd_path= returns its name: =scalar=, =avx2=, =avx512=, or =neon=.
 
 * Selection
-The selector is =select=. It reads a test override on the calling thread. It then reads =LINKCELL_SIMD=. It then reads the widest path this CPU can run. The environment variable is read once and cached. Unknown names are ignored. A name the CPU omits selects =scalar=. Workers read that cached path. The calling thread captures the path before any rayon fan-out.
+The selector is =select=. It reads a test override on the calling thread. It then reads =LINKCELL_SIMD=. It then reads the widest path this CPU can run. The environment variable is read once and cached. Unknown names are ignored. A name the CPU omits selects =scalar=. Workers read that cached path. The calling thread captures the path before any rayon fan-out. With the =rgsafemath= feature, =open_dist2_many= and =open_pair_distances= run the rgsafemath-core kernels on the =avx512= path only.
 
 =LINKCELL_SIMD= accepts =scalar=, =avx2=, =avx512=, and =neon=. =avx2fma= is =avx2=. =avx512f= is =avx512=. =0= is =scalar=.
 

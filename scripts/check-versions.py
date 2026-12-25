@@ -79,8 +79,8 @@ def msrv_errors():
         )
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for key, pattern in (
-        ("linkcell", r"The crate needs Rust (\d+\.\d+) or newer"),
-        ("python", r"Python module from source needs Rust (\d+\.\d+) or newer"),
+        ("linkcell", r"The crate needs Rust (\d+\.\d+(?:\.\d+)?) or newer"),
+        ("python", r"Python module from source needs Rust (\d+\.\d+(?:\.\d+)?) or newer"),
     ):
         found = re.findall(pattern, readme)
         if found != [floors[key]]:

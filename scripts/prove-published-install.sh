@@ -794,6 +794,19 @@ print(match.group(1))
 PY
 }
 
+copy_siblings() {
+  local repo=$1
+  local dest=$2
+  local name
+  for name in minimage rgsafemath; do
+    if [[ -d "$repo/../$name" ]]; then
+      rm -rf "$dest/$name"
+      mkdir -p "$dest/$name"
+      tar -C "$repo/../$name" --exclude target --exclude .git --exclude build -cf - . | tar -C "$dest/$name" -xf -
+    fi
+  done
+}
+
 copy_tree() {
   local src=$1
   local dest=$2
@@ -814,6 +827,7 @@ route_checkout() {
   src=$ROOT/checkout/tree
   prefix=$ROOT/checkout/meson-prefix
   copy_tree "$repo" "$src"
+  copy_siblings "$repo" "$ROOT/checkout"
   export CARGO_HOME=$ROOT/checkout/meson-cargo
   export CARGO_TARGET_DIR=$ROOT/checkout/meson-target
   rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$prefix"
