@@ -21,7 +21,7 @@ use super::gather::{
 };
 use super::sift::{join, Plan, Plans, Probe, Sift, Target, EMPTY_BOX};
 use super::{
-    bin_atoms, hit_estimate, in_pool, keep_half, try_hold, uniform_reach, Binned, Grid,
+    bin_atoms, in_pool, keep_half, knobs, search_work, try_hold, uniform_reach, Binned, Grid,
     ImageOffsets,
 };
 use crate::basis::Basis;
@@ -1018,8 +1018,13 @@ impl PeriodicRows {
         };
         let basis = Basis::of_slanted(cell, cutoff);
         let cell = basis.as_ref().map_or(cell, |b| &b.cell);
-        let est = hit_estimate(n, cell, cutoff);
-        let binned = in_pool(est, || {
+        // Only the bins can use the pool, from so many atoms on.
+        let work = if n < knobs::grid_atoms() {
+            0
+        } else {
+            search_work(n, cell, cutoff)
+        };
+        let binned = in_pool(work, || {
             bin_atoms(xyz, cell, cutoff, query.mask, query.cell_hint, true)
         })?;
         let Some(mut binned) = binned else {

@@ -1,6 +1,7 @@
 #![cfg(all(feature = "capi", target_os = "linux", target_env = "gnu"))]
 //! After `lc_set_threads(1)` a C API call creates no thread, not even one
-//! it joins before returning. This executable defines `pthread_create`
+//! it joins before returning, and neither does a short pair search after
+//! `lc_set_threads(8)`. This executable defines `pthread_create`
 //! and forwards it to libc, so every thread linkcell's Rust code starts,
 //! however briefly, is counted.
 
@@ -288,6 +289,15 @@ fn one_thread_calls_create_no_thread() {
 
     nd_calls(&xyz[..600 * 3], &same);
 
+    linkcell::lc_set_threads(8);
+    short_calls(&|label| {
+        assert_eq!(
+            CREATED.load(Ordering::SeqCst),
+            created,
+            "a short {label} on eight threads created a thread"
+        );
+    });
+
     linkcell::lc_set_threads(0);
     assert_eq!(
         grid_fill(&xyz, &cell, cutoff, ncell),
@@ -300,6 +310,98 @@ fn one_thread_calls_create_no_thread() {
             one,
             "partition method {method} differs between one thread and the default width"
         );
+    }
+}
+
+/// Every kind of pair search of 40 points, each checked by `same`.
+fn short_calls(same: &dyn Fn(&str)) {
+    let n = 40usize;
+    let edge = 8.0;
+    let xyz: Vec<f64> = (0..n)
+        .flat_map(|i| [i % 4, (i / 4) % 4, i / 16].map(|k| 2.0 * k as f64 + 0.01 * i as f64))
+        .collect();
+    let cell = lc_cell {
+        ax: edge,
+        ay: 0.0,
+        az: 0.0,
+        bx: 0.0,
+        by: edge,
+        bz: 0.0,
+        cx: 0.0,
+        cy: 0.0,
+        cz: edge,
+        ox: 0.0,
+        oy: 0.0,
+        oz: 0.0,
+    };
+    let null = std::ptr::null::<c_int>();
+    let empty = linkcell::lc_pair::default();
+    let mut rows = vec![empty; 4096];
+    let mut count = 0usize;
+    let rc = unsafe {
+        linkcell::lc_pairs_within_rows(
+            xyz.as_ptr(),
+            n,
+            &cell,
+            2.5,
+            null,
+            0.0,
+            0,
+            rows.as_mut_ptr(),
+            rows.len(),
+            &mut count,
+        )
+    };
+    assert_eq!(rc, 0, "short pair rows");
+    assert!(count > 0, "the frame has pairs within the cutoff");
+    same("pair search");
+
+    for pbc in [[1 as c_int; 3], [1, 1, 0], [0; 3]] {
+        let rc = unsafe {
+            linkcell::lc_pairs_within_pbc(
+                xyz.as_ptr(),
+                n,
+                &cell,
+                pbc.as_ptr(),
+                2.5,
+                null,
+                0.0,
+                0,
+                0,
+                0,
+                rows.as_mut_ptr(),
+                rows.len(),
+                &mut count,
+            )
+        };
+        assert_eq!(rc, 0, "short pair rows with {pbc:?}");
+        assert!(count > 0, "the frame has pairs with {pbc:?}");
+        same(&format!("pair search with {pbc:?}"));
+
+        let mut offsets = vec![0 as c_int; n + 1];
+        let mut cols = vec![0 as c_int; 4096];
+        let mut need = (0usize, 0usize);
+        let rc = unsafe {
+            linkcell::lc_pairs_within_csr(
+                xyz.as_ptr(),
+                n,
+                &cell,
+                pbc.as_ptr(),
+                2.5,
+                null,
+                0.0,
+                0,
+                offsets.as_mut_ptr(),
+                n + 1,
+                cols.as_mut_ptr(),
+                std::ptr::null_mut(),
+                cols.len(),
+                &mut need.0,
+                &mut need.1,
+            )
+        };
+        assert_eq!(rc, 0, "short CSR rows with {pbc:?}");
+        same(&format!("CSR search with {pbc:?}"));
     }
 }
 

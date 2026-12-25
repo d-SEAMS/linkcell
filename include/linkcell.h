@@ -1703,7 +1703,9 @@ void lc_set_places(const int *cpus, int n);
  * Choose the Rayon width for later searches. `n == 0` leaves it unset:
  * the search starts on the calling thread with Rayon's and OpenMP's own
  * widths. `n == 1` runs the whole search on the calling thread and
- * starts no thread. `n < 0` selects one thread.
+ * starts no thread. `n < 0` selects one thread. With more threads, a
+ * cutoff search that is too short to pay for waking them still runs on
+ * the calling thread. The rows do not depend on it.
  */
 void lc_set_threads(int n);
 
