@@ -58,14 +58,9 @@ features = ["avx2", "avx"]
 reason = "AVX2 CSR row gather. Separate multiply and add."
 
 [[allow]]
-symbol = 'linkcell::.*by_column_popcnt.*'
+symbol = '^(linkcell::pairs::gather::by_column_popcnt|<linkcell::pairs::gather::RowOrder>::long_popcnt)$'
 features = ["popcnt"]
-reason = "Order of a long CSR row, by one bit a column. Called only when the CPU reports POPCNT; the plain twin counts the same bits."
-
-[[allow]]
-symbol = 'linkcell::.*long_popcnt.*'
-features = ["popcnt"]
-reason = "Order of a long row by neighbour index and shift, by one bit an index. Called only when the CPU reports POPCNT; the plain twin counts the same bits."
+reason = "Long CSR row ordering. by_column_popcnt and RowOrder::long_popcnt run only after is_x86_feature_detected!(\"popcnt\")."
 
 [[allow]]
 symbol = 'linkcell::.*sift_avx512.*'
