@@ -9,6 +9,7 @@ on:
       - "feat/**"
       - "ci/**"
       - "release/**"
+      - "chore/**"
     tags: ["v*"]
   pull_request:
     paths:
@@ -29,210 +30,43 @@ permissions:
 
 concurrency:
   group: wheels-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
-defaults:
-  run:
-    shell: bash
-
-# Sibling checkouts: the sibling changes used here must land on those remotes first.
 jobs:
-  # One abi3 wheel per platform (CPython 3.12+ GIL).
-  abi3:
-    name: abi3 ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            os: ubuntu-latest
-            arch: x86_64
-          - name: linux-aarch64
-            os: ubuntu-24.04-arm
-            arch: aarch64
-          - name: macos-arm64
-            os: macos-latest
-            arch: arm64
-          - name: windows-x86_64
-            os: windows-latest
-            arch: AMD64
-    defaults:
-      run:
-        working-directory: linkcell
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: develop
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: main
-          path: minimage
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.12"
-          cache-suffix: abi3-${{ matrix.arch }}
-      - name: Build abi3 wheel
-        run: uvx --from 'cibuildwheel>=4,<5' cibuildwheel --output-dir wheelhouse
-        env:
-          CIBW_BUILD: "cp312-*"
-          CIBW_SKIP: "*musllinux* *i686* cp3??t-*"
-          CIBW_ARCHS: ${{ matrix.arch }}
-          CIBW_ENVIRONMENT: MATURIN_PEP517_ARGS="--features abi3"
-          CIBW_BEFORE_ALL_MACOS: >-
-            MACOSX_DEPLOYMENT_TARGET=11.0
-            scripts/build-libomp-macos.sh "$HOME/libomp-prefix"
-          CIBW_ENVIRONMENT_MACOS: >-
-            MATURIN_PEP517_ARGS="--features abi3"
-            MACOSX_DEPLOYMENT_TARGET=11.0
-            LIBOMP_PREFIX="$HOME/libomp-prefix"
-          CIBW_TEST_REQUIRES: pytest numpy
-          CIBW_TEST_COMMAND: pytest {project}/tests/python -q
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-abi3-${{ matrix.name }}
-          path: linkcell/wheelhouse/*.whl
+  wheels:
+    uses: stackhands/.github/.github/workflows/wheels.yml@3a6e71bfc27ba019d768fbd91511a2feb149cd07 # main
+    with:
+      beside: |
+        OmniPotentRPC/rgsafemath develop
+        lode-org/minimage main
 
-  # One abi3t wheel per platform (CPython 3.15+ GIL and free-threaded).
-  # abi3audit --strict still treats PEP 793 PyModExport / PyType_FromSlots
-  # as non-abi3, so the audit step is off for this job only.
-  abi3t:
-    name: abi3t ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            os: ubuntu-latest
-            arch: x86_64
-          - name: linux-aarch64
-            os: ubuntu-24.04-arm
-            arch: aarch64
-          - name: macos-arm64
-            os: macos-latest
-            arch: arm64
-          - name: windows-x86_64
-            os: windows-latest
-            arch: AMD64
-    defaults:
-      run:
-        working-directory: linkcell
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: develop
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: main
-          path: minimage
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.15"
-          cache-suffix: abi3t-${{ matrix.arch }}
-      - name: Build abi3t wheel
-        run: uvx --from 'cibuildwheel>=4,<5' cibuildwheel --output-dir wheelhouse
-        env:
-          CIBW_BUILD: "cp315-*"
-          CIBW_SKIP: "*musllinux* *i686* cp3??t-*"
-          CIBW_ARCHS: ${{ matrix.arch }}
-          CIBW_ENVIRONMENT: MATURIN_PEP517_ARGS="--features abi3t"
-          CIBW_BEFORE_ALL_MACOS: >-
-            MACOSX_DEPLOYMENT_TARGET=11.0
-            scripts/build-libomp-macos.sh "$HOME/libomp-prefix"
-          CIBW_ENVIRONMENT_MACOS: >-
-            MATURIN_PEP517_ARGS="--features abi3t"
-            MACOSX_DEPLOYMENT_TARGET=11.0
-            LIBOMP_PREFIX="$HOME/libomp-prefix"
-          CIBW_AUDIT_COMMAND: ""
-          CIBW_TEST_REQUIRES: pytest numpy
-          CIBW_TEST_COMMAND: pytest {project}/tests/python -q
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-abi3t-${{ matrix.name }}
-          path: linkcell/wheelhouse/*.whl
-
-  sdist:
-    name: Source distribution
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: linkcell
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: develop
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: main
-          path: minimage
-      - name: The tag names the version
-        if: github.ref_type == 'tag'
-        run: python3 scripts/check-versions.py --tag "$GITHUB_REF_NAME"
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.12"
-          cache-suffix: sdist
-      - name: Build sdist
-        run: uvx maturin sdist --out dist
-      - name: Test installed sdist
-        run: |
-          uv venv --clear .sdist-venv
-          uv pip install --python .sdist-venv/bin/python dist/*.tar.gz pytest numpy
-          .sdist-venv/bin/python -I -c "import linkcell; print(linkcell.__file__)"
-          .sdist-venv/bin/python -I -m pytest --import-mode=importlib "$PWD/tests/python" -q
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sdist
-          path: linkcell/dist/*.tar.gz
-
-  # Trusted publisher: PyPI project linkcell, repo d-SEAMS/linkcell,
-  # workflow wheels.yml, environment (Any). Do not set `environment:`
-  # on this job.
+  # PyPI trusts this file name, and a job without an environment.
   publish:
-    name: Publish to PyPI
-    needs: [abi3, abi3t, sdist]
+    needs: wheels
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    if: >-
-      github.repository == 'd-SEAMS/linkcell' &&
-      github.event_name == 'push' &&
-      startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 15
     permissions:
-      id-token: write
       contents: read
+      id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: dist-*
           path: dist
           merge-multiple: true
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  release:
+    needs: wheels
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: stackhands/.github/.github/actions/release@3a6e71bfc27ba019d768fbd91511a2feb149cd07 # main
         with:
-          packages-dir: dist/
+          artifacts: dist-*

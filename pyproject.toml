@@ -36,9 +36,27 @@ python-source = "."
 features = ["pyo3/extension-module"]
 
 [tool.cibuildwheel]
+build = ["cp312-*", "cp315-*"]
 skip = ["*musllinux*", "*i686*"]
 test-requires = ["pytest", "numpy"]
-test-command = "pytest {project}/tests/python -q"
+test-command = "pytest {package}/tests/python -q"
+
+[tool.cibuildwheel.macos]
+before-all = 'bash {package}/scripts/build-libomp-macos.sh "$HOME/libomp-prefix"'
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", LIBOMP_PREFIX = "$HOME/libomp-prefix" }
+
+# One wheel serves CPython 3.12 and later. The other serves 3.15 and later, with or without
+# the GIL, and abi3audit does not know its interface.
+[[tool.cibuildwheel.overrides]]
+select = "cp312-*"
+inherit.environment = "append"
+environment = { MATURIN_PEP517_ARGS = "--features abi3" }
+
+[[tool.cibuildwheel.overrides]]
+select = "cp315-*"
+inherit.environment = "append"
+environment = { MATURIN_PEP517_ARGS = "--features abi3t" }
+audit-command = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
