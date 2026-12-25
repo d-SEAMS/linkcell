@@ -4292,5 +4292,9 @@ mod status_tests {
             text.to_str(),
             Ok("a buffer of the search does not fit in memory")
         );
+        assert_eq!(row_fail(Error::UndecidedImage), LC_STATUS_UNDECIDED);
+        // Safety: the failure above set this thread's message.
+        let text = unsafe { CStr::from_ptr(lc_last_error()) };
+        assert_eq!(text.to_str(), Ok("the nearest image is undecided"));
     }
 }
