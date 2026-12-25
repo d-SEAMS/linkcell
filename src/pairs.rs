@@ -29,6 +29,9 @@ mod csr;
 
 #[path = "pair_rows.rs"]
 mod rows;
+
+#[path = "pair_sift.rs"]
+mod sift;
 #[cfg(feature = "capi")]
 pub(crate) use csr::{check as csr_check, csr_rows, CsrDest, CsrWrite};
 pub use csr::{pairs_within_csr, PairCsr};

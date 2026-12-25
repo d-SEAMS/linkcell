@@ -885,15 +885,15 @@ struct Out {
 
 /// Slot columns: positions and atom numbers.
 #[derive(Clone, Copy)]
-struct Cols {
-    x: *const f64,
-    y: *const f64,
-    z: *const f64,
-    id: *const u32,
+pub(super) struct Cols {
+    pub(super) x: *const f64,
+    pub(super) y: *const f64,
+    pub(super) z: *const f64,
+    pub(super) id: *const u32,
 }
 
 impl Coords {
-    fn cols(&self) -> Cols {
+    pub(super) fn cols(&self) -> Cols {
         Cols {
             x: self.x.as_ptr(),
             y: self.y.as_ptr(),
@@ -996,14 +996,16 @@ unsafe fn pack8(from: Cols, lo: usize, hi: usize, shift: [f64; 3], to: Cols, k: 
 /// other.
 #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
 #[inline(always)]
-fn lanes(left: usize) -> u8 {
+pub(super) fn lanes(left: usize) -> u8 {
     (0xffu32 >> (8 - left.min(8))) as u8
 }
 
 /// Lanes `0..left` of four, as 64-bit and as 32-bit lanes.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-unsafe fn lanes4(left: usize) -> (std::arch::x86_64::__m256i, std::arch::x86_64::__m128i) {
+pub(super) unsafe fn lanes4(
+    left: usize,
+) -> (std::arch::x86_64::__m256i, std::arch::x86_64::__m128i) {
     use std::arch::x86_64::{
         _mm256_cvtepi32_epi64, _mm_cmpgt_epi32, _mm_set1_epi32, _mm_setr_epi32,
     };
@@ -1053,7 +1055,7 @@ unsafe fn pack4(from: Cols, lo: usize, hi: usize, shift: [f64; 3], to: Cols, k: 
 /// Per mask of four kept lanes: the bytes that bring those 32-bit
 /// lanes, in order, to the front.
 #[cfg(target_arch = "x86_64")]
-const PICK4: [[u8; 16]; 16] = {
+pub(super) const PICK4: [[u8; 16]; 16] = {
     let mut table = [[0x80u8; 16]; 16];
     let mut keep = 0;
     while keep < 16 {
