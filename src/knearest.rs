@@ -3158,19 +3158,8 @@ mod fused_agree {
 
         #[cfg(feature = "capi")]
         {
-            let so = std::env::current_exe().ok().and_then(|mut exe| {
-                for _ in 0..6 {
-                    exe.pop();
-                    let candidate = exe.join("liblinkcell.so");
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-                None
-            });
-            if let Some(so) = so {
-                unload_cdylib(&so, before, restored_workers);
-            }
+            let so = fresh_cdylib();
+            unload_cdylib(&so, before, restored_workers);
         }
     }
 
@@ -3354,6 +3343,62 @@ mod fused_agree {
     }
 
     #[cfg(feature = "capi")]
+    /// Build the cdylib of this crate in the profile this test was built
+    /// with, and return that library. A `liblinkcell.so` left by an
+    /// earlier build is not used.
+    #[cfg(feature = "capi")]
+    fn fresh_cdylib() -> std::path::PathBuf {
+        let cargo = env!("CARGO");
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut cmd = std::process::Command::new(cargo);
+        cmd.args([
+            "build",
+            "--lib",
+            "--locked",
+            "--features",
+            "capi,parallel",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
+        .arg(&manifest);
+        if env!("LINKCELL_PROFILE") == "release" {
+            cmd.arg("--release");
+        } else {
+            cmd.args(["--profile", "test"]);
+        }
+        let out = cmd.output().expect("cargo build --lib");
+        assert!(
+            out.status.success(),
+            "cargo build --lib failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut found = None;
+        for line in stdout.lines() {
+            if !line.contains("\"reason\":\"compiler-artifact\"") || !line.contains("\"cdylib\"") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find("liblinkcell.so\"") {
+                let head = &rest[..at + "liblinkcell.so".len()];
+                if let Some(start) = head.rfind('"') {
+                    let path = std::path::PathBuf::from(&head[start + 1..]);
+                    let profile = path
+                        .parent()
+                        .and_then(|dir| dir.file_name())
+                        .and_then(|name| name.to_str());
+                    if matches!(profile, Some("debug" | "release")) {
+                        found = Some(path);
+                    }
+                }
+                rest = &rest[at + "liblinkcell.so".len()..];
+            }
+        }
+        let so = found.expect("cargo build --lib produced no liblinkcell.so");
+        assert!(so.is_file(), "cdylib {}", so.display());
+        so
+    }
+
     fn unload_cdylib(so: &std::path::Path, before: usize, team: usize) {
         use std::os::raw::{c_char, c_int, c_void};
         extern "C" {

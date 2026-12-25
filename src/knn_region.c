@@ -14,6 +14,9 @@
 #define _GNU_SOURCE
 
 #include <ctype.h>
+#if defined(__linux__) || defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <omp.h>
@@ -247,7 +250,83 @@ static void passive_barrier(LcBar *bar, int nt) {
     }
 }
 
-int lc_omp_max_threads(void) { return omp_get_max_threads(); }
+/* The OpenMP runtime this team reads. A shared liblinkcell can carry a
+ * second copy of that runtime. RTLD_DEFAULT names the copy the process
+ * loaded first, which is the host's runtime when the host already uses
+ * OpenMP. When that lookup finds nothing, the linked runtime is used. */
+typedef struct {
+    int (*max_threads)(void);
+    int (*dynamic)(void);
+    int (*num_procs)(void);
+    int (*thread_limit)(void);
+    omp_proc_bind_t (*proc_bind)(void);
+    int (*num_places)(void);
+    int (*place_num_procs)(int);
+    void (*place_proc_ids)(int, int *);
+} LcOmp;
+
+static LcOmp g_omp;
+static pthread_once_t g_omp_once = PTHREAD_ONCE_INIT;
+
+static void *host_omp_symbol(const char *name) {
+#if defined(__linux__) || defined(__APPLE__)
+    return dlsym(RTLD_DEFAULT, name);
+#else
+    (void)name;
+    return NULL;
+#endif
+}
+
+static void bind_host_omp(void) {
+    void *sym;
+    g_omp.max_threads = omp_get_max_threads;
+    g_omp.dynamic = omp_get_dynamic;
+    g_omp.num_procs = omp_get_num_procs;
+    g_omp.thread_limit = omp_get_thread_limit;
+    g_omp.proc_bind = omp_get_proc_bind;
+    g_omp.num_places = omp_get_num_places;
+    g_omp.place_num_procs = omp_get_place_num_procs;
+    g_omp.place_proc_ids = omp_get_place_proc_ids;
+    sym = host_omp_symbol("omp_get_max_threads");
+    if (sym != NULL) {
+        g_omp.max_threads = (int (*)(void))sym;
+    }
+    sym = host_omp_symbol("omp_get_dynamic");
+    if (sym != NULL) {
+        g_omp.dynamic = (int (*)(void))sym;
+    }
+    sym = host_omp_symbol("omp_get_num_procs");
+    if (sym != NULL) {
+        g_omp.num_procs = (int (*)(void))sym;
+    }
+    sym = host_omp_symbol("omp_get_thread_limit");
+    if (sym != NULL) {
+        g_omp.thread_limit = (int (*)(void))sym;
+    }
+    sym = host_omp_symbol("omp_get_proc_bind");
+    if (sym != NULL) {
+        g_omp.proc_bind = (omp_proc_bind_t (*)(void))sym;
+    }
+    sym = host_omp_symbol("omp_get_num_places");
+    if (sym != NULL) {
+        g_omp.num_places = (int (*)(void))sym;
+    }
+    sym = host_omp_symbol("omp_get_place_num_procs");
+    if (sym != NULL) {
+        g_omp.place_num_procs = (int (*)(int))sym;
+    }
+    sym = host_omp_symbol("omp_get_place_proc_ids");
+    if (sym != NULL) {
+        g_omp.place_proc_ids = (void (*)(int, int *))sym;
+    }
+}
+
+static const LcOmp *host_omp(void) {
+    pthread_once(&g_omp_once, bind_host_omp);
+    return &g_omp;
+}
+
+int lc_omp_max_threads(void) { return host_omp()->max_threads(); }
 
 typedef struct {
     void *ctx;
@@ -420,7 +499,7 @@ static int place_of(int bind, int slot, int nt, int np) {
 }
 
 static int place_mask(int place, cpu_set_t *set) {
-    int n = omp_get_place_num_procs(place);
+    int n = host_omp()->place_num_procs(place);
     int *ids;
     int i;
     CPU_ZERO(set);
@@ -431,7 +510,7 @@ static int place_mask(int place, cpu_set_t *set) {
     if (ids == NULL) {
         return 0;
     }
-    omp_get_place_proc_ids(place, ids);
+    host_omp()->place_proc_ids(place, ids);
     for (i = 0; i < n; i++) {
         if (ids[i] >= 0 && ids[i] < CPU_SETSIZE) {
             CPU_SET((unsigned)ids[i], set);
@@ -681,8 +760,8 @@ static int start_worker(int slot, int nt, int bind, int np) {
  * workers it made and leaves the team empty. */
 static int start_team(int want) {
 #ifdef LC_AFFINITY
-    int bind = (int)omp_get_proc_bind();
-    int np = bind == omp_proc_bind_false ? 0 : omp_get_num_places();
+    int bind = (int)host_omp()->proc_bind();
+    int np = bind == omp_proc_bind_false ? 0 : host_omp()->num_places();
 #else
     int bind = 0;
     int np = 0;
@@ -918,7 +997,7 @@ static int team_size(int want, int dyn) {
         return g_team.sized_nt;
     }
     if (dyn) {
-        int procs = omp_get_num_procs();
+        int procs = host_omp()->num_procs();
         double load[3];
         int busy = 0;
         if (procs > want) {
@@ -932,7 +1011,7 @@ static int team_size(int want, int dyn) {
             nt = procs;
         }
     }
-    limit = omp_get_thread_limit();
+    limit = host_omp()->thread_limit();
     if (limit > 0 && limit < nt) {
         nt = limit;
     }
@@ -966,8 +1045,8 @@ static void run_on_caller(const LcJob *job) {
         }
         pthread_mutex_unlock(&g_team.mu);
     } else {
-        int bind = (int)omp_get_proc_bind();
-        int np = bind == omp_proc_bind_false ? 0 : omp_get_num_places();
+        int bind = (int)host_omp()->proc_bind();
+        int np = bind == omp_proc_bind_false ? 0 : host_omp()->num_places();
         moved = np > 0 && place_mask(place_of(bind, 0, 1, np), &set);
     }
     moved = moved && sched_getaffinity(0, sizeof mine, &mine) == 0 &&
@@ -1001,8 +1080,8 @@ void lc_knn_one_region(void *ctx, int pin, int64_t n_points, int64_t n_bins, int
                        lc_knn_phase bin, lc_knn_phase count, lc_knn_phase scan_base,
                        lc_knn_phase scan, lc_knn_phase fill, lc_knn_phase select, int *team,
                        int width) {
-    int want = width > 0 ? width : omp_get_max_threads();
-    int dyn = omp_get_dynamic() != 0;
+    int want = width > 0 ? width : host_omp()->max_threads();
+    int dyn = host_omp()->dynamic() != 0;
     int nt;
     LcJob job = {
         .ctx = ctx,

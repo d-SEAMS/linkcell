@@ -170,6 +170,9 @@ fn compile_knn_region() -> bool {
     }
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib={runtime}");
+    if linux {
+        println!("cargo:rustc-link-lib=dl");
+    }
     // macOS libomp often has an @rpath install name, including in conda.
     // Linux Clang keeps libomp next to its resource dir: ld finds it via
     // -L at link time, and the loader does not. The cdylib has to carry it.
