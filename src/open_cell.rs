@@ -331,9 +331,10 @@ fn strict_cut2(query: &PbcQuery<'_>) -> f64 {
 /// width that is zero or non-finite returns [`Error::Degenerate`].
 /// A positive finite width is returned as stored. The pair entries
 /// then apply the image count, which depends on the cutoff, and the
-/// bin cap. The mesh edge is clamped to the shortest width, so a face
-/// much shorter than the other edges can exceed the bin cap at every
-/// cutoff. When both caps hold, a short face still builds a list.
+/// bin cap. The mesh edge is clamped to the shortest width when the
+/// cutoff spans more than 16 of them, so a face much shorter than the
+/// other edges can exceed the bin cap. When both caps hold, a short
+/// face still builds a list.
 ///
 /// A periodic row that is non-finite, zero, or collinear with the other
 /// periodic rows returns [`Error::BadBox`]. The same error is returned

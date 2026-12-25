@@ -87,8 +87,12 @@ pub(crate) fn keep_half(i: usize, j: usize, shift: [i32; 3]) -> bool {
 /// `cell_hint` of `None`, or a value that is not finite and strictly
 /// positive, selects `cutoff / k` with `k` in `1..=6` from the
 /// occupancy rule (the rounded fourth root of the estimated atoms per
-/// cutoff-sized cell after that estimate is divided by 16). The edge
-/// is then clamped to the shortest box width.
+/// cutoff-sized cell after that estimate is divided by 16). A cell with
+/// an axis shorter than the cutoff takes the `k`, in half steps, of the
+/// least estimated work. An axis shorter than the edge is one bin. The
+/// edge is at most the cutoff or the shortest box width, whichever is
+/// longer, and at most the shortest width when 16 of them do not reach
+/// the cutoff.
 ///
 /// Returns [`Error::BadCutoff`] when `cutoff` is not finite and
 /// strictly positive, [`Error::Empty`] when `xyz` is empty,
@@ -500,6 +504,34 @@ pub(crate) fn in_pool<R: Send>(hits: usize, work: impl FnOnce() -> R + Send) -> 
     work()
 }
 
+/// Images each way along the shortest axis up to which that axis leaves
+/// the bins of the others alone. A flatter cell keeps bins as short as its
+/// shortest width, whose count and stencil run into their caps before a
+/// row is reserved: its rows alone could take all memory.
+const THIN_IMAGES: f64 = 16.0;
+
+/// Target bin edge of a cutoff search in `simbox`: the caller's hint, or
+/// [`default_edge`].
+///
+/// An axis shorter than the edge is one bin and leaves the edge of the
+/// others alone. A hint past both the cutoff and the shortest width would
+/// only put more candidates in every bin, so it is held to the longer.
+pub(crate) fn search_edge(simbox: &Cell, cell_hint: Option<f64>, n: usize, cutoff: f64) -> f64 {
+    let shortest = simbox.widths().into_iter().fold(f64::INFINITY, f64::min);
+    let flat = shortest * THIN_IMAGES < cutoff;
+    let longest = if flat { shortest } else { shortest.max(cutoff) };
+    let edge = cell_hint
+        .filter(|edge| edge.is_finite() && *edge > 0.0)
+        .unwrap_or_else(|| {
+            if shortest < cutoff && !flat {
+                cutoff / thin_split(simbox, n, cutoff)
+            } else {
+                default_edge(simbox, n, cutoff)
+            }
+        });
+    edge.min(longest)
+}
+
 /// Bin edge when the caller did not pass one.
 ///
 /// One cell per cutoff sweeps a cube `6.4` times the cutoff ball. Splitting
@@ -508,10 +540,10 @@ pub(crate) fn in_pool<R: Send>(hits: usize, work: impl FnOnce() -> R + Send) -> 
 /// `k = round((atoms_per_cell / (2 * 8))^(1/4))` clamped to `1..=6`,
 ///
 /// cuts that volume when a cell would otherwise hold many atoms. `8` is
-/// the cell-visit cost in units of one candidate check. A caller `cell_hint`
-/// still wins: [`bins::target_edge`] uses the hint whenever it is positive.
-pub(crate) fn default_edge(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
-    const VISIT_COST: f64 = 8.0;
+/// the cell-visit cost in units of one candidate check.
+/// [`thin_split`] is the rule for a cell with an axis shorter than the
+/// cutoff.
+fn default_edge(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
     let mut per = n as f64;
     for width in simbox.widths() {
         let cells = (width / cutoff).floor().clamp(1.0, 1.0e7);
@@ -529,6 +561,44 @@ pub(crate) fn default_edge(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
     } else {
         cutoff
     }
+}
+
+/// The cell-visit cost in units of one candidate check.
+const VISIT_COST: f64 = 8.0;
+
+/// `k` in `cutoff / k`, the bin edge of a cell with an axis shorter than
+/// the cutoff, in half steps.
+///
+/// The rule for wide cells splits every axis alike. A short axis is one
+/// bin whatever `k` is, and each of its images is another visit, so here
+/// the cost of each `k` is counted: the bins an atom's bin reaches, times
+/// the candidates of one, a visit's overhead, and a visit's fixed cost
+/// shared by the atoms of the source bin. A visit of less than `TILE`
+/// candidates costs a whole vector. Of the bins reached, a slanted cell
+/// leaves out fewer by their distance, which its larger overhead stands for.
+fn thin_split(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
+    const TILE: f64 = 8.0;
+    let overhead = if simbox.is_ortho() { 4.0 } else { 6.0 };
+    let widths = simbox.widths();
+    let (mut best, mut least) = (1.0, f64::INFINITY);
+    for halves in 2..=12u8 {
+        let k = 0.5 * f64::from(halves);
+        let (mut per, mut reached) = (n as f64, 1.0);
+        for width in widths {
+            let bins = (width * k / cutoff).floor().max(1.0);
+            per /= bins;
+            reached *= 2.0 * (cutoff * bins / width).ceil() + 1.0;
+        }
+        let cost = reached * (per.max(TILE) + overhead + VISIT_COST / per);
+        if cost < least {
+            (best, least) = (k, cost);
+        }
+        // Smaller bins only add visits from here on.
+        if per <= TILE {
+            break;
+        }
+    }
+    best
 }
 
 /// Ideal-gas count of unordered pairs within `cutoff` for `n` points.
@@ -958,7 +1028,7 @@ fn stencil_limits(
     n_act: usize,
 ) -> Result<([i32; 3], [i32; 3], i32), Error> {
     let repeats = image_repeats(simbox, cutoff)?;
-    let edge = bins::target_edge(simbox, cell_hint, default_edge(simbox, n_act, cutoff));
+    let edge = search_edge(simbox, cell_hint, n_act, cutoff);
     let dims = bins::grid_dims(simbox, edge)?;
     let w = simbox.widths();
     let cell_min = (w[0] / f64::from(dims[0]))
@@ -6303,6 +6373,108 @@ mod tests {
             got_key.sort();
             want.sort();
             assert_eq!(got_key, want);
+        }
+    }
+
+    /// The default edge, a longer hint, and a shorter one, on cells with a
+    /// short axis: one bin along it, and the others split as if it were long.
+    #[test]
+    fn a_short_axis_leaves_the_other_bins_long() {
+        let bins = |edges: [f64; 3], hint: Option<f64>, cutoff: f64| {
+            let cell = Cell::ortho(edges[0], edges[1], edges[2]).unwrap();
+            let volume = edges[0] * edges[1] * edges[2];
+            let n = (0.08 * volume) as usize;
+            bins::grid_dims(&cell, search_edge(&cell, hint, n, cutoff)).unwrap()
+        };
+        assert_eq!(bins([80.5, 80.5, 4.0], None, 6.0), [13, 13, 1]);
+        assert_eq!(bins([4.0, 4.0, 1500.5], None, 6.0), [1, 1, 250]);
+        assert_eq!(bins([80.5, 80.5, 4.0], None, 12.0), [13, 13, 1]);
+        assert_eq!(bins([80.5, 80.5, 4.0], Some(6.0), 6.0), [13, 13, 1]);
+        assert_eq!(bins([80.5, 80.5, 4.0], Some(1.0e9), 6.0), [13, 13, 1]);
+        assert_eq!(bins([80.5, 80.5, 4.0], Some(2.5), 6.0), [32, 32, 1]);
+        assert_eq!(bins([4.0, 4.0, 4.0], None, 6.0), [1, 1, 1]);
+        // Seventeen images each way: bins as short as the shortest width.
+        assert_eq!(bins([20.5, 20.5, 0.5], None, 8.5), [40, 40, 1]);
+    }
+
+    /// Slabs, rods, and small cells, straight and slanted, with one or more
+    /// axes shorter than the cutoff: every image of a scan of all shifts and
+    /// no other, and the same bits on every path and thread count.
+    #[test]
+    fn cells_with_a_short_axis_match_the_shift_scan() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let cutoff = 3.0;
+        for case in 0..24 {
+            let short = |u: f64| 0.8 + 2.0 * u;
+            let long = |u: f64| 4.0 + 10.0 * u;
+            let edges: [f64; 3] = std::array::from_fn(|a| match (case % 4, a) {
+                (0, 2) | (1, 0 | 1) | (2, _) => short(unit()),
+                (3, 1) => short(unit()),
+                _ => long(unit()),
+            });
+            let tilt = if case % 8 < 4 { 0.0 } else { 0.4 };
+            let mut slant = |edge: f64| tilt * (2.0 * unit() - 1.0) * edge;
+            let sim = Cell::from_vectors(
+                [edges[0], 0.0, 0.0],
+                [slant(edges[0]), edges[1], 0.0],
+                [slant(edges[0]), slant(edges[1]), edges[2]],
+                [0.3, -0.2, 0.1],
+            )
+            .unwrap();
+            let n = (0.2 * edges[0] * edges[1] * edges[2]).clamp(3.0, 60.0) as usize;
+            let xyz: Vec<[f64; 3]> = (0..n)
+                .map(|_| sim.cartesian([unit(), unit(), unit()]))
+                .collect();
+            let reach = image_repeats(&sim, cutoff).unwrap();
+            for half in [false, true] {
+                let mut want = Vec::new();
+                for i in 0..n {
+                    for j in 0..n {
+                        for na in -reach[0]..=reach[0] {
+                            for nb in -reach[1]..=reach[1] {
+                                for nc in -reach[2]..=reach[2] {
+                                    let shift = [na, nb, nc];
+                                    if (i == j && shift == [0; 3])
+                                        || (half && !keep_half(i, j, shift))
+                                    {
+                                        continue;
+                                    }
+                                    let by = sim.lattice_shift(na, nb, nc);
+                                    let d2 = sim.dist2_shifted(xyz[i], xyz[j], by);
+                                    if d2 < cutoff * cutoff {
+                                        want.push((i, j, shift, d2));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                want.sort_by_key(|&(i, j, shift, _)| (i, j, shift));
+                let mut first: Option<Vec<Pair>> = None;
+                for path in crate::simd::paths_to_compare() {
+                    for threads in [1, 8] {
+                        let got = on_threads(threads, || {
+                            let _guard = crate::simd::force(path);
+                            pairs_within(&xyz, &sim, cutoff, None, None, half).unwrap()
+                        });
+                        let what = format!("case {case} half={half} {path:?} on {threads}");
+                        let first = first.get_or_insert_with(|| got.clone());
+                        assert!(got == *first, "{what}: rows differ in content or order");
+                        let keys = row_keys(&got);
+                        assert_eq!(keys.len(), want.len(), "{what}");
+                        for (g, w) in keys.iter().zip(&want) {
+                            assert_eq!((g.0, g.1, g.2), (w.0, w.1, w.2), "{what}");
+                            assert!((f64::from_bits(g.3) - w.3).abs() < 1e-10, "{what}");
+                        }
+                    }
+                }
+            }
         }
     }
 

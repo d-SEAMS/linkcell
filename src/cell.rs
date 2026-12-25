@@ -38,9 +38,9 @@ pub use minimage::{
 ///
 /// `periodic[k]` selects axis `k`. The altitude is [`Cell::widths`] on
 /// that axis. A positive finite width is not collapsed. The image count
-/// `ceil(cutoff / width)` depends on the cutoff, and the mesh edge
-/// clamps to the shortest width, so a much shorter face can still
-/// exceed the bin cap. No selected axis is not collapsed.
+/// `ceil(cutoff / width)` depends on the cutoff, and past 16 images each
+/// way the mesh edge clamps to the shortest width, so a much shorter face
+/// can still exceed the bin cap. No selected axis is not collapsed.
 pub(crate) fn periodic_face_collapsed(cell: &Cell, periodic: [bool; 3]) -> bool {
     let widths = cell.widths();
     for axis in 0..3 {

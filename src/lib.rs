@@ -75,9 +75,10 @@
 //! [`Error::OutOfMemory`]. A face width that is zero or non-finite is
 //! [`Error::Degenerate`]. A positive finite width is not rejected by
 //! its ratio to the longest edge. The image count depends on the
-//! cutoff. The mesh edge is clamped to the shortest width, so a face
-//! much shorter than the other edges can exceed the bin cap at every
-//! cutoff. When both caps hold, the search returns the pairs. The
+//! cutoff. An axis shorter than the mesh edge is one bin. When the
+//! cutoff spans more than 16 times the shortest width, the edge is
+//! clamped to that width, so a face much shorter than the other edges
+//! can exceed the bin cap. When both caps hold, the search returns the pairs. The
 //! partner stencil is capped at 2^31 slots, enough for a reach of two
 //! bins on every axis of a mesh at the bin cap; a larger reach box is
 //! [`Error::TooManyImages`] and is not stored. With the default
