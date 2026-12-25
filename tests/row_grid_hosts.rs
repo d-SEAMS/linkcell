@@ -471,6 +471,26 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
+/// Whether a NEEDED entry of `readelf -d` names a linkcell library.
+/// An rpath can carry the checkout path.
+/// That path can contain the word linkcell without a linked library.
+fn needed_names_linkcell(readelf: &str) -> bool {
+    readelf
+        .lines()
+        .any(|line| line.contains("(NEEDED)") && line.contains("linkcell"))
+}
+
+#[test]
+fn an_rpath_through_linkcell_is_not_a_needed_library() {
+    let rpath_only = "\
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\n\
+ 0x000000000000000f (RPATH)              Library rpath: [/work/linkcell/.pixi/envs/default/lib]\n";
+    assert!(!needed_names_linkcell(rpath_only), "{rpath_only}");
+    let linked = "\
+ 0x0000000000000001 (NEEDED)             Shared library: [liblinkcell.so]\n";
+    assert!(needed_names_linkcell(linked), "{linked}");
+}
+
 #[test]
 fn a_c_host_loads_the_library_and_reads_the_rows() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -490,7 +510,7 @@ fn a_c_host_loads_the_library_and_reads_the_rows() {
     run(&mut cmd);
     let needed = run(Command::new("readelf").arg("-d").arg(&exe));
     assert!(
-        !needed.contains("linkcell"),
+        !needed_names_linkcell(&needed),
         "the C host must not link linkcell:\n{needed}"
     );
     let out = run(Command::new(&exe).arg(&library));
