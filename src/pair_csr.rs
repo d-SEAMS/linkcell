@@ -15,7 +15,7 @@
 //! image of each column.
 
 use super::gather::{finish_row, gather, Gathered, RowSort};
-use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold};
+use super::{bin_atoms, hit_estimate, in_pool, prepare_pairs, row_guess, try_hold, walk_threads};
 #[cfg(test)]
 use super::{plan_unshifted, Found, Scratch};
 use crate::basis::Basis;
@@ -114,17 +114,16 @@ pub fn pairs_within_csr(
             return Ok(());
         }
     }
-    let est = estimate(n, cell, query);
     // Reserved on the caller's thread, as in `pairs_within`, and only
     // after the image and bin caps. A guess that does not fit is
     // OutOfMemory and does not search.
-    let guess = row_guess(est, query.half);
+    let guess = row_guess(expected(n, cell, query), query.half);
     try_hold(&mut out.offsets, n + 1)?;
     try_hold(&mut out.cols, guess)?;
     if dist2 {
         try_hold(&mut out.dist2, guess)?;
     }
-    in_pool(est, || {
+    in_pool(length(n, cell, query), || {
         if query.periodic != [true, true, true] {
             let source = Source::search(xyz, cell, query)?;
             let rows = Rows::new(&source, n, query.half, repeats(cell, query), dist2)?;
@@ -170,12 +169,14 @@ fn gathered(
     query: &PbcQuery<'_>,
     dist2: bool,
 ) -> Result<Option<Gathered>, Error> {
+    let threads = walk_threads(length(xyz.len(), cell, query));
     let basis = Basis::of_slanted(cell, query.cutoff);
     let cell = basis.as_ref().map_or(cell, |b| &b.cell);
-    let Some(binned) = bin_atoms(xyz, cell, query.cutoff, query.mask, query.cell_hint, true)?
+    let Some(mut binned) = bin_atoms(xyz, cell, query.cutoff, query.mask, query.cell_hint, true)?
     else {
         return Ok(None);
     };
+    binned.threads = threads;
     let repeat = repeats(cell, query);
     Ok(Some(gather(
         &binned,
@@ -224,8 +225,7 @@ pub(crate) fn csr_rows(
     room: impl FnOnce(usize) -> Option<CsrDest> + Send,
 ) -> Result<CsrWrite, Error> {
     let n = xyz.len();
-    let est = estimate(n, cell, query);
-    in_pool(est, || {
+    in_pool(length(n, cell, query), || {
         if query.periodic == [true, true, true] {
             let Some(mut rows) = gathered(xyz, cell, query, dist2)? else {
                 let empty = PairCsr {
@@ -334,9 +334,9 @@ pub(crate) fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error>
     Ok(())
 }
 
-/// Expected pairs, for the pool decision. An open axis has no width to
-/// divide by, so a cell with one takes a few neighbours a point.
-fn estimate(n: usize, cell: &Cell, query: &PbcQuery<'_>) -> usize {
+/// Expected pairs. An open axis has no width to divide by, so a cell with
+/// one takes a few neighbours a point.
+fn expected(n: usize, cell: &Cell, query: &PbcQuery<'_>) -> usize {
     if query.periodic == [true, true, true] {
         hit_estimate(n, cell, query.cutoff)
     } else {
@@ -345,6 +345,24 @@ fn estimate(n: usize, cell: &Cell, query: &PbcQuery<'_>) -> usize {
 }
 
 const OPEN_PAIRS_PER_POINT: usize = 8;
+
+/// What one atom costs beside its pairs, in pairs. The gathered rows take
+/// less for an atom than the pair walk does.
+const ATOM_WORK: usize = 4;
+
+/// Length of the search of a cell with an open axis, per point. Its rows
+/// are counted, filled and sorted after the pairs are found, and that gains
+/// less from the pool: eight threads are faster from about 400 points.
+const OPEN_WORK: usize = 10;
+
+/// Length of the search, for [`in_pool`].
+fn length(n: usize, cell: &Cell, query: &PbcQuery<'_>) -> usize {
+    if query.periodic == [true, true, true] {
+        expected(n, cell, query).saturating_add(n.saturating_mul(ATOM_WORK))
+    } else {
+        n.saturating_mul(OPEN_WORK)
+    }
+}
 
 /// Whether a row can meet one atom through two images. Two images of
 /// one atom inside the cutoff differ by a lattice vector shorter than
@@ -400,7 +418,10 @@ impl Source {
             .half(true)
             .closed(query.closed)
             .exclude_self_images(true);
-        Ok(Source::Open(open_hits(xyz, cell, &half, |hits| hits)?))
+        let amount = length(xyz.len(), cell, query);
+        Ok(Source::Open(open_hits(xyz, cell, &half, amount, |hits| {
+            hits
+        })?))
     }
 
     /// The hits in at most `most` lanes, in search order.
@@ -1154,12 +1175,10 @@ mod tests {
     #[test]
     fn csr_rows_match_v060_and_brute_force() {
         let cutoff = 3.5;
-        let at_threshold = |pairs: usize| {
-            // `hit_estimate` at the bench density: 0.5 n rho 4/3 pi r^3.
-            (pairs as f64 / (0.5 * 0.0334 * 4.1887902047863905 * cutoff * cutoff * cutoff)) as usize
-        };
-        // `PARALLEL_PAIRS`, which builds only with `parallel`.
-        let split = at_threshold(2_000);
+        // Pairs of an atom at the bench density: 0.5 rho 4/3 pi r^3.
+        let around = 0.5 * 0.0334 * 4.1887902047863905 * cutoff * cutoff * cutoff;
+        // `PARALLEL_WORK`, which builds only with `parallel`.
+        let split = (4_000.0 / (ATOM_WORK as f64 + around)) as usize;
         let grid = super::super::PARALLEL_GRID;
         let mut sizes: Vec<(usize, Option<f64>)> = vec![(1, None), (2, None), (40, None)];
         for n in [split - 2, split, split + 2, grid - 1, grid, grid + 1] {

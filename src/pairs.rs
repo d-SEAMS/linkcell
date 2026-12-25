@@ -177,14 +177,14 @@ pub fn pairs_within_into(
         out.clear();
         return Ok(());
     }
-    let est = hit_estimate(n_act, simbox, cutoff);
+    let work = search_work(n_act, simbox, cutoff);
     let rows_guess = rows_to_hold(n_act, xyz.len(), simbox, cutoff, half);
     // Image and bin caps have already run. A guess that does not fit is
     // OutOfMemory and does not search.
     if !reservation_fits::<Pair>(rows_guess) {
         return Err(Error::OutOfMemory);
     }
-    if walk_threads(est) == 1 {
+    if walk_threads(work) == 1 {
         let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
         #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
         if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
@@ -197,7 +197,7 @@ pub fn pairs_within_into(
     room_for(out, pairs_to_hold(rows_guess))?;
     let room = out.capacity();
     let base = RowPtr(out.as_mut_ptr() as *mut std::mem::MaybeUninit<Pair>);
-    let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
+    let (rows, rest) = in_pool(work, || -> Result<(usize, Option<Found>), Error> {
         let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
         // A full list on AVX-512 with each thread's rows past L2: each
         // thread counts its bins' rows, then writes them from the tile
@@ -406,11 +406,12 @@ pub fn pairs_within_columns(
         return Ok(());
     }
     let est = hit_estimate(xyz.len(), simbox, cutoff);
+    let work = work_of(xyz.len(), est);
     let rows_guess = row_guess(est, half);
     if !columns_fit(rows_guess) {
         return Err(Error::OutOfMemory);
     }
-    if walk_threads(est) == 1 {
+    if walk_threads(work) == 1 {
         let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
         #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
         if plan.fused().is_some() && knobs::fused() {
@@ -428,7 +429,7 @@ pub fn pairs_within_columns(
         shift: RowPtr(out.shift.as_mut_ptr() as *mut std::mem::MaybeUninit<i32>),
         d2: RowPtr(out.dist2.as_mut_ptr() as *mut std::mem::MaybeUninit<f64>),
     };
-    let (rows, rest) = in_pool(est, || -> Result<(usize, Option<Found>), Error> {
+    let (rows, rest) = in_pool(work, || -> Result<(usize, Option<Found>), Error> {
         let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
         // Half lists buffer every hit and then copy it into the columns.
         // Past L2 that copy is the slow part: count the rows of each bin
@@ -486,21 +487,29 @@ pub fn pairs_within_columns(
 /// and a freed block goes back to the one it came from, where the next
 /// call of the same thread finds it.
 ///
-/// An in-place scope waits on its own latch. A host thread can therefore
-/// call from a destructor after its Rayon thread-local latch is gone.
-pub(crate) fn in_pool<R: Send>(hits: usize, work: impl FnOnce() -> R + Send) -> R {
+/// The pool is the one the C ABI was asked for (`crate::asked_width`), or
+/// rayon's own. An in-place scope waits on its own latch. A host thread can
+/// therefore call from a destructor after its Rayon thread-local latch is
+/// gone.
+pub(crate) fn in_pool<R: Send>(amount: usize, work: impl FnOnce() -> R + Send) -> R {
     #[cfg(feature = "parallel")]
-    if walk_threads(hits) > 1 && rayon::current_thread_index().is_none() {
-        let mut result = None;
-        rayon::in_place_scope(|scope| {
-            scope.spawn(|_| result = Some(work()));
-        });
-        let Some(value) = result else {
-            unreachable!("scoped row search returned");
-        };
-        return value;
+    if long_enough(amount) && rayon::current_thread_index().is_none() {
+        #[cfg(feature = "capi")]
+        if crate::asked_width() > 1 {
+            return crate::capi::on_pool(crate::asked_width(), work);
+        }
+        if crate::pool_width() > 1 {
+            let mut result = None;
+            rayon::in_place_scope(|scope| {
+                scope.spawn(|_| result = Some(work()));
+            });
+            let Some(value) = result else {
+                unreachable!("scoped row search returned");
+            };
+            return value;
+        }
     }
-    let _ = hits;
+    let _ = amount;
     work()
 }
 
@@ -599,6 +608,20 @@ fn thin_split(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
         }
     }
     best
+}
+
+/// What one atom costs a search beside its pairs, in pairs.
+const ATOM_WORK: usize = 12;
+
+/// The length of a search of `n` points that finds `hits` unordered pairs,
+/// in pairs.
+pub(crate) fn work_of(n: usize, hits: usize) -> usize {
+    hits.saturating_add(n.saturating_mul(ATOM_WORK))
+}
+
+/// [`work_of`] a search of `n` points within `cutoff`.
+pub(crate) fn search_work(n: usize, simbox: &Cell, cutoff: f64) -> usize {
+    work_of(n, hit_estimate(n, simbox, cutoff))
 }
 
 /// Ideal-gas count of unordered pairs within `cutoff` for `n` points.
@@ -1098,7 +1121,7 @@ fn bin_atoms(
     // The box is symmetric, so each unordered pair is visited from one
     // side and written out in both shift directions when `half` is off.
     let reach = uniform_reach(dims, w, cut2, max_reach);
-    let threads = walk_threads(hit_estimate(n_act, simbox, cutoff));
+    let threads = walk_threads(search_work(n_act, simbox, cutoff));
     let grid_threads = if n_act >= knobs::grid_atoms() {
         threads
     } else {
@@ -1127,17 +1150,28 @@ fn bin_atoms(
     }))
 }
 
-/// Threads for one search with `hits` expected pairs: one without
+/// Whether a search of `amount` ([`work_of`]) pays for waking the pool.
+pub(crate) fn long_enough(amount: usize) -> bool {
+    #[cfg(feature = "parallel")]
+    return amount >= knobs::split_work();
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = amount;
+        false
+    }
+}
+
+/// Threads for one search of `amount` ([`work_of`]): one without
 /// `parallel`, or when the search is too short to pay for waking the pool.
-pub(crate) fn walk_threads(hits: usize) -> usize {
+pub(crate) fn walk_threads(amount: usize) -> usize {
     #[cfg(feature = "parallel")]
     {
         let threads = crate::pool_width().max(1);
-        if threads > 1 && hits >= knobs::split_pairs() {
+        if threads > 1 && long_enough(amount) {
             return threads;
         }
     }
-    let _ = hits;
+    let _ = amount;
     1
 }
 
@@ -2280,15 +2314,15 @@ struct Block {
     ig: usize,
 }
 
-/// Expected pairs where the walk splits across threads.
+/// Length of a search ([`work_of`]) from which it enters the pool.
 ///
-/// On this 8-core host, with the AVX-512 tile, one thread is faster at
-/// about 1 thousand pairs (216 atoms, 3.5 Å) and eight threads are faster
-/// from about 2 thousand pairs (512 atoms, 2.4 thousand pairs). Waking
-/// the pool below that loses to a serial cell list, and on the smallest
-/// cells it also loses to vesin.
+/// A sleeping pool takes about 15 µs to wake. On this 8-core host, with
+/// the AVX-512 tile, two and eight threads are faster than one where one
+/// takes about 80 µs: 256 atoms at 1.2 thousand pairs, 32 atoms at 9
+/// thousand. One is faster at 128 atoms and 1.8 thousand pairs, and at 64
+/// atoms and 2.3 thousand.
 #[cfg(feature = "parallel")]
-const PARALLEL_PAIRS: usize = 2_000;
+const PARALLEL_WORK: usize = 4_000;
 
 /// Active atoms from which a split walk also builds its bins on several
 /// threads. The fold then wakes the workers the search uses next; at 1024
@@ -2302,7 +2336,7 @@ const PARALLEL_GRID: usize = 1_024;
 pub(crate) mod knobs {
     // `lc_tune_set` keys.
     #[cfg(feature = "tune")]
-    pub(crate) const SPLIT_PAIRS: usize = 0;
+    pub(crate) const SPLIT_WORK: usize = 0;
     #[cfg(feature = "tune")]
     pub(crate) const GRID_ATOMS: usize = 1;
     #[cfg(feature = "tune")]
@@ -2314,7 +2348,7 @@ pub(crate) mod knobs {
 
     #[cfg(feature = "tune")]
     pub(crate) static VALUES: [std::sync::atomic::AtomicUsize; 5] = [
-        std::sync::atomic::AtomicUsize::new(super::DEFAULT_SPLIT_PAIRS),
+        std::sync::atomic::AtomicUsize::new(super::DEFAULT_SPLIT_WORK),
         std::sync::atomic::AtomicUsize::new(super::PARALLEL_GRID),
         std::sync::atomic::AtomicUsize::new(1),
         std::sync::atomic::AtomicUsize::new(1),
@@ -2326,13 +2360,13 @@ pub(crate) mod knobs {
         VALUES[key].load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Expected pairs where the walk splits across threads.
+    /// Length of a search from which it enters the pool.
     #[cfg(feature = "parallel")]
-    pub(crate) fn split_pairs() -> usize {
+    pub(crate) fn split_work() -> usize {
         #[cfg(feature = "tune")]
-        return get(SPLIT_PAIRS);
+        return get(SPLIT_WORK);
         #[cfg(not(feature = "tune"))]
-        super::PARALLEL_PAIRS
+        super::PARALLEL_WORK
     }
 
     /// Active atoms from which a split walk builds its bins on several threads.
@@ -2370,13 +2404,13 @@ pub(crate) mod knobs {
     }
 }
 
-/// The split knob's default: [`PARALLEL_PAIRS`], or never without `parallel`.
+/// The split knob's default: [`PARALLEL_WORK`], or never without `parallel`.
 #[cfg(feature = "tune")]
 #[cfg(feature = "parallel")]
-const DEFAULT_SPLIT_PAIRS: usize = PARALLEL_PAIRS;
+const DEFAULT_SPLIT_WORK: usize = PARALLEL_WORK;
 #[cfg(feature = "tune")]
 #[cfg(not(feature = "parallel"))]
-const DEFAULT_SPLIT_PAIRS: usize = usize::MAX;
+const DEFAULT_SPLIT_WORK: usize = usize::MAX;
 
 /// Hits for the whole chunk. The distance loop appends here, then one
 /// pass writes the rows. Runs share a shift so the inner loop does not.
@@ -2740,6 +2774,17 @@ impl Found {
         });
     }
 
+    /// The hits to ask [`in_pool`] for before the rows are written: none
+    /// when one thread writes them.
+    #[cfg(feature = "capi")]
+    pub(crate) fn writing(&self) -> usize {
+        if self.chunks.len() > 1 {
+            usize::MAX
+        } else {
+            0
+        }
+    }
+
     /// `job(t, offsets, chunk)` for every chunk, on several threads when
     /// there is more than one chunk.
     fn each_chunk<F>(&self, job: F)
@@ -2748,7 +2793,7 @@ impl Found {
     {
         let off = self.offsets();
         #[cfg(feature = "parallel")]
-        if self.chunks.len() > 1 {
+        if self.chunks.len() > 1 && !crate::on_caller() {
             // Chunk `t` was searched on thread `t`; writing it there reads
             // that core's cache.
             if self.chunks.len() <= crate::pool_width() {
@@ -5726,7 +5771,7 @@ mod tests {
             }
         }
         #[cfg(feature = "parallel")]
-        assert!(hit_estimate(xyz.len(), &sim, 2.0) >= PARALLEL_PAIRS);
+        assert!(search_work(xyz.len(), &sim, 2.0) >= PARALLEL_WORK);
         let one = on_threads(1, || {
             pairs_within(&xyz, &sim, 2.0, None, None, false).unwrap()
         });
@@ -5858,8 +5903,8 @@ mod tests {
             let xyz: Vec<[f64; 3]> = (0..3000)
                 .map(|_| sim.cartesian([unit(), unit(), unit()]))
                 .collect();
-            let hits = hit_estimate(xyz.len(), sim, 4.0);
-            if on_threads(width, || walk_threads(hits)) <= 1 {
+            let work = search_work(xyz.len(), sim, 4.0);
+            if on_threads(width, || walk_threads(work)) <= 1 {
                 return;
             }
             for half in [false, true] {

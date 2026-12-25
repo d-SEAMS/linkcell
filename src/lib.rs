@@ -275,11 +275,22 @@ pub(crate) mod tls {
 
 #[cfg(feature = "parallel")]
 thread_local! {
-    static ON_CALLER: tls::Slot<std::cell::Cell<bool>> =
-        const { tls::Slot::new(std::cell::Cell::new(false)) };
+    /// The width a search on this thread was asked for: zero is unset, one
+    /// is this thread alone, and more is a pool that `pairs::in_pool`
+    /// enters once the search is long enough to pay for waking it.
+    static ASKED: tls::Slot<std::cell::Cell<usize>> =
+        const { tls::Slot::new(std::cell::Cell::new(0)) };
 }
 
-/// True while a search asked to run on one thread is on the calling thread.
+/// The width asked for on this thread, zero when it is unset. One when the
+/// slot has already been destroyed.
+#[cfg(feature = "parallel")]
+pub(crate) fn asked_width() -> usize {
+    ASKED.try_with(|width| width.get()).unwrap_or(1)
+}
+
+/// True while a search asked to run on one thread is on the calling thread,
+/// or one asked to run on more has not entered its pool.
 ///
 /// Also true when that slot has already been destroyed, so a search
 /// started from a thread-local destructor stays on this thread.
@@ -290,7 +301,7 @@ pub(crate) fn on_caller() -> bool {
     if rayon::current_thread_index().is_some() {
         return false;
     }
-    ON_CALLER.try_with(|flag| flag.get()).unwrap_or(true)
+    asked_width() != 0
 }
 
 /// Threads the walk may split over. A one-thread search on the caller is
@@ -312,15 +323,22 @@ pub(crate) fn pool_width() -> usize {
 /// When the slot is already gone, `work` still runs on this thread.
 #[cfg(all(feature = "parallel", feature = "capi"))]
 pub(crate) fn run_on_caller<R>(work: impl FnOnce() -> R) -> R {
-    struct Restore(Option<bool>);
+    run_asking(1, work)
+}
+
+/// Runs `work` on this thread as a search asked to run on `width` threads.
+/// It is on this thread alone until `pairs::in_pool` enters the pool.
+#[cfg(all(feature = "parallel", feature = "capi"))]
+pub(crate) fn run_asking<R>(width: usize, work: impl FnOnce() -> R) -> R {
+    struct Restore(Option<usize>);
     impl Drop for Restore {
         fn drop(&mut self) {
             if let Some(prev) = self.0.take() {
-                let _ = ON_CALLER.try_with(|flag| flag.set(prev));
+                let _ = ASKED.try_with(|asked| asked.set(prev));
             }
         }
     }
-    let prev = ON_CALLER.try_with(|flag| flag.replace(true)).ok();
+    let prev = ASKED.try_with(|asked| asked.replace(width)).ok();
     let _restore = Restore(prev);
     work()
 }
