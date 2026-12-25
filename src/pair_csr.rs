@@ -357,6 +357,10 @@ fn repeats(cell: &Cell, query: &PbcQuery<'_>) -> bool {
 /// search buffers share a lane.
 const LANE_COUNTS: usize = 1 << 25;
 
+/// Lanes per thread. Every row reads each lane's counter, so more lanes
+/// than the threads need to share the hits evenly cost time.
+const LANES_PER_THREAD: usize = 2;
+
 /// Rows below which the row passes run on one thread.
 const PARALLEL_ROWS: usize = 4096;
 
@@ -577,7 +581,8 @@ impl<'a> Rows<'a> {
         repeat: bool,
         dist2: bool,
     ) -> Result<Self, Error> {
-        Self::with_lanes(source, n, half, repeat, dist2, (LANE_COUNTS / n).max(1))
+        let most = (LANE_COUNTS / n).clamp(1, LANES_PER_THREAD * width());
+        Self::with_lanes(source, n, half, repeat, dist2, most)
     }
 
     /// [`Rows::new`] with at most `most` lanes.
@@ -634,8 +639,9 @@ impl<'a> Rows<'a> {
         let n = self.n;
         let half = self.half;
         let lanes = &self.lanes;
-        self.next.clear();
-        self.next.resize(lanes.len() * n, 0);
+        // Fresh zeroed memory, so that each lane's thread touches its part
+        // first, not this one all of it.
+        self.next = vec![0; lanes.len() * n];
         let next = Shared(self.next.as_mut_ptr());
         each_index(lanes.len(), |l| {
             // Safety: lane `l` counts into its own `n` entries alone.

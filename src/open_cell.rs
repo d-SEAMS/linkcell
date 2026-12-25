@@ -246,6 +246,15 @@ pub(crate) fn open_hits<R: Send>(
     query: &PbcQuery<'_>,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
+    in_pool(placing(xyz.len()), || placed_hits(xyz, cell, query, take))
+}
+
+fn placed_hits<R: Send>(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    query: &PbcQuery<'_>,
+    take: impl FnOnce(Hits) -> R + Send,
+) -> Result<R, Error> {
     let cell = &cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
     let frame = place(xyz, cell, query)?;
     if frame.n_active == 0 {
@@ -265,6 +274,39 @@ pub(crate) fn open_hits<R: Send>(
     };
     let guess = walk.guess(query.cutoff);
     in_pool(guess, || walk.hits(guess).map(take))
+}
+
+/// Atoms from which they are put in their bins on several threads.
+const SPLIT_ATOMS: usize = 16384;
+
+/// The pairs to ask [`in_pool`] for before `n` atoms are placed: none when
+/// one thread places them.
+fn placing(n: usize) -> usize {
+    if n < SPLIT_ATOMS {
+        0
+    } else {
+        n.saturating_mul(8)
+    }
+}
+
+/// Jobs that `n` atoms are placed in.
+fn placing_jobs(n: usize) -> usize {
+    #[cfg(feature = "parallel")]
+    if n >= SPLIT_ATOMS && rayon::current_thread_index().is_some() {
+        return 4 * crate::pool_width();
+    }
+    let _ = n;
+    1
+}
+
+/// `work` of each job, in order.
+fn each_job<J: Send, R: Send>(jobs: Vec<J>, work: impl Fn(J) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    if jobs.len() > 1 && crate::pool_width() > 1 {
+        use rayon::prelude::*;
+        return jobs.into_par_iter().map(work).collect();
+    }
+    jobs.into_iter().map(work).collect()
 }
 
 /// The bound that a squared distance in the list is below.
@@ -561,35 +603,48 @@ fn repeats_of(cell: &Cell, periodic: [bool; 3], cutoff: f64) -> Result<[i32; 3],
     Ok(repeats)
 }
 
-fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, Error> {
-    let edge = bin_edge(query.cell_hint, query.cutoff);
+/// The bins and images of some atoms.
+struct Placed {
+    lo: [i32; 3],
+    hi: [i32; 3],
+    active: usize,
+    any_image: bool,
+}
+
+/// Atoms `first..first + pos.len()` of [`place`].
+fn place_some(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    query: &PbcQuery<'_>,
+    edge: f64,
+    (first, pos, image, bins): PlaceJob<'_>,
+) -> Result<Placed, Error> {
     let periodic = query.periodic;
     let open = periodic == [false, false, false];
-    let n = xyz.len();
-    let mut pos = vec![[0.0; 3]; n];
-    let mut image = vec![[0i32; 3]; n];
-    let mut bins = vec![[0i32; 3]; n];
-    let mut active = Vec::with_capacity(n);
-    let mut any_image = false;
-    let mut lo = [i32::MAX; 3];
-    let mut hi = [i32::MIN; 3];
-    for (index, point) in xyz.iter().enumerate() {
-        if query.mask.is_some_and(|mask| !mask[index]) {
+    let mut out = Placed {
+        lo: [i32::MAX; 3],
+        hi: [i32::MIN; 3],
+        active: 0,
+        any_image: false,
+    };
+    for at in 0..pos.len() {
+        if query.mask.is_some_and(|mask| !mask[first + at]) {
             continue;
         }
+        let point = xyz[first + at];
         let located = if open {
-            *point
+            point
         } else {
-            let frac = unwrapped_frac(cell, *point);
+            let frac = unwrapped_frac(cell, point);
             let mut folded = frac;
             for axis in 0..3 {
                 if !periodic[axis] {
                     continue;
                 }
                 let whole = floor_i32(frac[axis])?;
-                image[index][axis] = whole;
+                image[at][axis] = whole;
                 if whole != 0 {
-                    any_image = true;
+                    out.any_image = true;
                 }
                 folded[axis] = frac[axis] - f64::from(whole);
             }
@@ -598,16 +653,55 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         if !located[0].is_finite() || !located[1].is_finite() || !located[2].is_finite() {
             return Err(Error::NonFinite);
         }
-        pos[index] = *point;
+        pos[at] = point;
         for axis in 0..3 {
             let bin = floor_i32(located[axis] / edge)?;
-            bins[index][axis] = bin;
-            lo[axis] = lo[axis].min(bin);
-            hi[axis] = hi[axis].max(bin);
+            bins[at][axis] = bin;
+            out.lo[axis] = out.lo[axis].min(bin);
+            out.hi[axis] = out.hi[axis].max(bin);
         }
-        active.push(index);
+        out.active += 1;
     }
-    if active.is_empty() {
+    Ok(out)
+}
+
+/// First atom, and the positions, images, and bins to set.
+type PlaceJob<'a> = (
+    usize,
+    &'a mut [[f64; 3]],
+    &'a mut [[i32; 3]],
+    &'a mut [[i32; 3]],
+);
+
+fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, Error> {
+    let edge = bin_edge(query.cell_hint, query.cutoff);
+    let n = xyz.len();
+    let mut pos = vec![[0.0; 3]; n];
+    let mut image = vec![[0i32; 3]; n];
+    let mut bins = vec![[0i32; 3]; n];
+    let share = n.div_ceil(placing_jobs(n)).max(1);
+    let jobs = pos
+        .chunks_mut(share)
+        .zip(image.chunks_mut(share))
+        .zip(bins.chunks_mut(share))
+        .enumerate()
+        .map(|(t, ((pos, image), bins))| (t * share, pos, image, bins))
+        .collect();
+    let mut n_active = 0;
+    let mut any_image = false;
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for some in each_job(jobs, |job| place_some(xyz, cell, query, edge, job)) {
+        // The error of the first atom that has one.
+        let some = some?;
+        n_active += some.active;
+        any_image |= some.any_image;
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(some.lo[axis]);
+            hi[axis] = hi[axis].max(some.hi[axis]);
+        }
+    }
+    if n_active == 0 {
         return Ok(Frame {
             pos,
             image,
@@ -634,30 +728,33 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         }
     }
     let ncell = ncell as usize;
-    let mut count = vec![0u32; ncell];
-    let mut which = vec![0u32; active.len()];
-    for (slot, &index) in active.iter().enumerate() {
-        let local = [
-            bins[index][0] - lo[0],
-            bins[index][1] - lo[1],
-            bins[index][2] - lo[2],
-        ];
+    // Counted one place late, so that the running sum gives each bin its
+    // start, and filling it moves that to its end: the next bin's start.
+    let mut off = vec![0u32; ncell + 2];
+    let mut which = vec![MASKED; n];
+    for (index, bin) in bins.iter().enumerate() {
+        if query.mask.is_some_and(|mask| !mask[index]) {
+            continue;
+        }
+        let local = [bin[0] - lo[0], bin[1] - lo[1], bin[2] - lo[2]];
         let flat = ((local[2] as usize * dims[1] as usize) + local[1] as usize) * dims[0] as usize
             + local[0] as usize;
-        which[slot] = flat as u32;
-        count[flat] += 1;
+        which[index] = flat as u32;
+        off[flat + 2] += 1;
     }
-    let mut off = vec![0u32; ncell + 1];
-    for cell_index in 0..ncell {
-        off[cell_index + 1] = off[cell_index] + count[cell_index];
+    for bin in 2..ncell + 2 {
+        off[bin] += off[bin - 1];
     }
-    let mut cursor = off.clone();
-    let mut occ = vec![0u32; active.len()];
-    for (slot, &index) in active.iter().enumerate() {
-        let at = cursor[which[slot] as usize];
-        occ[at as usize] = index as u32;
-        cursor[which[slot] as usize] = at + 1;
+    let mut occ = vec![0u32; n_active];
+    for (index, &bin) in which.iter().enumerate() {
+        if bin == MASKED {
+            continue;
+        }
+        let at = &mut off[bin as usize + 1];
+        occ[*at as usize] = index as u32;
+        *at += 1;
     }
+    off.truncate(ncell + 1);
     Ok(Frame {
         pos,
         image,
@@ -666,7 +763,7 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         origin: lo,
         dims,
         edge,
-        n_active: active.len(),
+        n_active,
         any_image,
     })
 }
@@ -1112,6 +1209,10 @@ impl MixedRows {
         cell: &Cell,
         query: &PbcQuery<'_>,
     ) -> Result<Option<Self>, Error> {
+        in_pool(placing(xyz.len()), || Self::placed(xyz, cell, query))
+    }
+
+    fn placed(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Option<Self>, Error> {
         let cell = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
         let frame = place(xyz, &cell, query)?;
         if frame.n_active == 0 {

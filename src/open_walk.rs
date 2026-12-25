@@ -16,7 +16,7 @@
 
 use std::mem::MaybeUninit;
 
-use super::{local_of, open_partners, reported_shift, Frame, Stencil};
+use super::{each_job, local_of, open_partners, placing_jobs, reported_shift, Frame, Stencil};
 use crate::pairs::sift::{
     join, keep_run, Cols, Kept, Kind, Plan, Plans, Probe, Sift, Step, Target, EMPTY_BOX, HOLD,
 };
@@ -274,29 +274,45 @@ impl Slots {
         slots
             .offsets
             .extend(frame.off.iter().map(|&at| at as usize));
-        let mut reach = 0.0f64;
-        for bin in frame.off.windows(2) {
-            let mut corners = EMPTY_BOX;
-            for &atom in &frame.occ[bin[0] as usize..bin[1] as usize] {
-                let given = frame.pos[atom as usize];
-                let mut p = given;
-                if frame.any_image {
-                    slots.given.push(given);
-                    let [a, b, c] = frame.image[atom as usize];
-                    if [a, b, c] != [0; 3] {
-                        let back = cell.lattice_shift(a, b, c);
-                        p = [p[0] - back[0], p[1] - back[1], p[2] - back[2]];
-                    }
-                }
-                for (v, w) in p.into_iter().zip(given) {
-                    reach = reach.max(v.abs()).max(w.abs());
-                }
-                slots.x.push(p[0]);
-                slots.y.push(p[1]);
-                slots.z.push(p[2]);
-                corners = join(corners, [p[0], p[1], p[2], p[0], p[1], p[2]]);
+        let share = bins.div_ceil(placing_jobs(n)).max(1);
+        let mut jobs = Vec::with_capacity(bins.div_ceil(share));
+        let mut x = &mut slots.x.spare_capacity_mut()[..n];
+        let mut y = &mut slots.y.spare_capacity_mut()[..n];
+        let mut z = &mut slots.z.spare_capacity_mut()[..n];
+        let mut given = if frame.any_image {
+            &mut slots.given.spare_capacity_mut()[..n]
+        } else {
+            &mut []
+        };
+        for (t, boxes) in slots.boxes.spare_capacity_mut()[..bins]
+            .chunks_mut(share)
+            .enumerate()
+        {
+            let off = &frame.off[t * share..=t * share + boxes.len()];
+            let len = (off[boxes.len()] - off[0]) as usize;
+            let some = len.min(given.len());
+            jobs.push(LayJob {
+                off,
+                boxes,
+                x: cut(&mut x, len),
+                y: cut(&mut y, len),
+                z: cut(&mut z, len),
+                given: cut(&mut given, some),
+            });
+        }
+        let reach = each_job(jobs, |job| job.lay(frame, cell))
+            .into_iter()
+            .fold(0.0, f64::max);
+        // Safety: the jobs together cover every bin and every slot, and each
+        // sets all of its own.
+        unsafe {
+            slots.boxes.set_len(bins);
+            slots.x.set_len(n);
+            slots.y.set_len(n);
+            slots.z.set_len(n);
+            if frame.any_image {
+                slots.given.set_len(n);
             }
-            slots.boxes.push(corners);
         }
         slots.span = span + reach;
         // Every subtraction of a test, and of the gap to a box, rounds a
@@ -409,6 +425,59 @@ pub(super) fn shift_vector(cell: &Cell, s: [i32; 3]) -> [f64; 3] {
     }
 }
 
+/// The first `len` values of `rest`, which keeps the others.
+fn cut<'a, T>(rest: &mut &'a mut [T], len: usize) -> &'a mut [T] {
+    let (head, tail) = std::mem::take(rest).split_at_mut(len);
+    *rest = tail;
+    head
+}
+
+/// Some bins in a row, and the slots of their atoms to set.
+struct LayJob<'a> {
+    /// First slot of each bin, and of the bin after them.
+    off: &'a [u32],
+    boxes: &'a mut [MaybeUninit<[f64; 6]>],
+    x: &'a mut [MaybeUninit<f64>],
+    y: &'a mut [MaybeUninit<f64>],
+    z: &'a mut [MaybeUninit<f64>],
+    /// Empty when no atom lies outside its cell.
+    given: &'a mut [MaybeUninit<[f64; 3]>],
+}
+
+impl LayJob<'_> {
+    /// Set every box and slot, and return the largest coordinate met.
+    fn lay(self, frame: &Frame, cell: &Cell) -> f64 {
+        let mut reach = 0.0f64;
+        let first = self.off[0];
+        for (bin, corners_of) in self.off.windows(2).zip(self.boxes) {
+            let mut corners = EMPTY_BOX;
+            for slot in bin[0]..bin[1] {
+                let atom = frame.occ[slot as usize] as usize;
+                let at = (slot - first) as usize;
+                let given = frame.pos[atom];
+                let mut p = given;
+                if frame.any_image {
+                    self.given[at].write(given);
+                    let [a, b, c] = frame.image[atom];
+                    if [a, b, c] != [0; 3] {
+                        let back = cell.lattice_shift(a, b, c);
+                        p = [p[0] - back[0], p[1] - back[1], p[2] - back[2]];
+                    }
+                }
+                for (v, w) in p.into_iter().zip(given) {
+                    reach = reach.max(v.abs()).max(w.abs());
+                }
+                self.x[at].write(p[0]);
+                self.y[at].write(p[1]);
+                self.z[at].write(p[2]);
+                corners = join(corners, [p[0], p[1], p[2], p[0], p[1], p[2]]);
+            }
+            corners_of.write(corners);
+        }
+        reach
+    }
+}
+
 /// Everything a walk reads.
 pub(super) struct Walk<'a> {
     pub(super) frame: &'a Frame,
@@ -421,7 +490,7 @@ pub(super) struct Walk<'a> {
 
 /// Chunks per thread, so one with more pairs than its share holds nothing
 /// up.
-const CHUNKS_PER_THREAD: usize = 4;
+const CHUNKS_PER_THREAD: usize = 8;
 
 impl Walk<'_> {
     /// Hits the search expects.
@@ -962,6 +1031,73 @@ mod tests {
         }
         rows.sort_unstable();
         rows
+    }
+
+    /// Atoms placed on several threads get the frame, the slots, and the
+    /// error of one thread.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_pool_places_the_atoms_as_one_thread_does() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let n = super::super::SPLIT_ATOMS + 7;
+        let h = [[40.0, 0.0, 0.0], [9.0, 38.0, 0.0], [-5.0, 7.0, 41.0]];
+        let mask: Vec<bool> = (0..n).map(|i| i % 7 != 3 && i > 3000).collect();
+        for (axes, wide) in [(0, 1.0), (3, 1.0), (4, 3.0), (6, 2.0)] {
+            let periodic = [axes & 1 != 0, axes & 2 != 0, axes & 4 != 0];
+            let cell = cell_for_pbc(h, [0.25; 3], periodic).unwrap();
+            let mut xyz: Vec<[f64; 3]> = (0..n)
+                .map(|_| {
+                    let f: [f64; 3] = std::array::from_fn(|_| wide * (next() - 0.25));
+                    std::array::from_fn(|a| f[0] * h[0][a] + f[1] * h[1][a] + f[2] * h[2][a])
+                })
+                .collect();
+            for mask in [None, Some(&mask[..])] {
+                let query = PbcQuery::new(periodic, 4.0).mask(mask);
+                let build = || {
+                    let frame = place(&xyz, &cell, &query).unwrap();
+                    let slots = Slots::new(&frame, &cell, [1; 3], 16.0).unwrap().unwrap();
+                    (frame, slots)
+                };
+                let (one, one_slots) = build();
+                let (many, many_slots) = pool.install(build);
+                assert_eq!(placing_jobs(n), 1);
+                assert_eq!(pool.install(|| placing_jobs(n)), 12);
+                assert_eq!(
+                    one.n_active,
+                    mask.map_or(n, |m| m.iter().filter(|&&m| m).count())
+                );
+                assert!(one.pos == many.pos && one.image == many.image);
+                assert!(one.off == many.off && one.occ == many.occ);
+                assert_eq!((one.origin, one.dims), (many.origin, many.dims));
+                assert_eq!(
+                    (one.n_active, one.any_image),
+                    (many.n_active, many.any_image)
+                );
+                let (a, b) = (one_slots, many_slots);
+                assert!(a.x == b.x && a.y == b.y && a.z == b.z && a.id == b.id);
+                assert!(a.offsets == b.offsets && a.boxes == b.boxes && a.given == b.given);
+                assert_eq!((a.span, a.screen), (b.span, b.screen));
+            }
+            // The first of two atoms that cannot be placed names the error.
+            let query = PbcQuery::new(periodic, 4.0);
+            for (first, second) in [(1.0e300, f64::NAN), (f64::NAN, 1.0e300)] {
+                xyz[5000] = [first; 3];
+                xyz[12000] = [second; 3];
+                let one = place(&xyz, &cell, &query).err();
+                assert!(one.is_some());
+                assert_eq!(pool.install(|| place(&xyz, &cell, &query).err()), one);
+            }
+        }
     }
 
     /// Every path finds the hits of the slot by slot walk, in its order and
