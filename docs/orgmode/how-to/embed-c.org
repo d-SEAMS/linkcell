@@ -11,7 +11,7 @@ The CPU library in =linkcell.h= exposes the ABI call =lc_knearest=, which takes 
 #+begin_example
 [wrap-git]
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.8.9
+revision = v0.9.0
 depth = 1
 
 [provide]
@@ -36,7 +36,7 @@ After =cmake --install= into =$PREFIX=:
 #+begin_src cmake
 cmake_minimum_required(VERSION 3.22)
 project(app LANGUAGES C)
-find_package(linkcell 0.8 REQUIRED)
+find_package(linkcell 0.9 REQUIRED)
 add_executable(app app.c)
 target_link_libraries(app PRIVATE linkcell::linkcell)
 #+end_src

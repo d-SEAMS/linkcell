@@ -880,10 +880,12 @@ fn pairs_open_py<'py>(
 /// A singular cell raises `ValueError` when any axis is periodic. An
 /// open row is replaced by a unit normal of the periodic rows before
 /// the bins are built. A fully periodic cell with a positive finite
-/// width raises `RuntimeError` when the image count exceeds 2^24, the
-/// partner stencil's reach box exceeds 2^31 slots, or the mesh is too
-/// fine (`periodic image count exceeds 2^24`,
-/// `linked-cell mesh is too fine`). A zero or non-finite width raises
+/// width raises `RuntimeError` when the image count exceeds 2^24 or the
+/// partner stencil's reach box exceeds 2^31 slots
+/// (`periodic image count exceeds 2^24`), when the mesh is too fine
+/// (`linked-cell mesh is too fine`), or when the rows do not fit in
+/// memory (`a buffer of the search does not fit in memory`). A zero or
+/// non-finite width raises
 /// `RuntimeError` (`face width is zero or non-finite`). A positive
 /// finite width is not rejected by its ratio to the longest edge. The
 /// mesh edge is clamped to the shortest width, so a face much shorter

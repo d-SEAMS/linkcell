@@ -129,6 +129,12 @@
 #define LC_STATUS_OK 0
 
 /**
+ * A buffer the call needs does not fit in memory. The geometry is
+ * valid.
+ */
+#define LC_STATUS_OUT_OF_MEMORY 9
+
+/**
  * A coordinate or an image offset does not fit a bin index: points too
  * far apart. A host can still take every pair as a candidate.
  */
@@ -625,10 +631,11 @@ typedef struct lc_caps {
  * Every operation but `free` and `last_error` returns an `int32_t`:
  * `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows` and `point` only,
  * when the visitor stopped the walk; a larger positive `LC_STATUS_*`
- * for a geometry the call cannot serve, which leaves every grid as it
- * was; or a negative `LC_STATUS_*` for a call that breaks this
- * contract. A host decides on the code. `last_error` is a sentence for
- * a person, and its wording is not part of the ABI.
+ * for a geometry the call cannot serve or a buffer that does not fit,
+ * which leaves every grid as it was; or a negative `LC_STATUS_*` for a
+ * call that breaks this contract. A host decides on the code.
+ * `last_error` is a sentence for a person, and its wording is not part
+ * of the ABI.
  *
  * # The message
  *
@@ -673,7 +680,8 @@ typedef struct lc_row_ops {
      * bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
      * `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
      * `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
-     * `LC_STATUS_NULL`, `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
+     * `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NULL`,
+     * `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
      * `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a
      * boundary or an open axis [`lc_caps`] reports as 0.
      */
@@ -1407,11 +1415,11 @@ int lc_pairs_within_csr(const double *xyz,
  * cell whose face width is zero or non-finite returns nonzero;
  * `lc_last_error` is
  * "periodic cell is degenerate: a face width is zero or non-finite".
- * A positive finite width that needs more than 2^24 images, a partner
- * stencil of more than 2^31 slots, or a row buffer that does not
- * fit, returns nonzero with
- * "periodic image count exceeds 2^24". A mesh past the bin cap returns
- * "linked-cell mesh is too fine". `closed`
+ * A positive finite width that needs more than 2^24 images, or a
+ * partner stencil of more than 2^31 slots, returns nonzero with
+ * "periodic image count exceeds 2^24". Rows that do not fit in memory
+ * return "a buffer of the search does not fit in memory". A mesh past
+ * the bin cap returns "linked-cell mesh is too fine". `closed`
  * nonzero keeps `dist2 <= cutoff²`, on a periodic cell too.
  * `exclude_self_images` nonzero drops `i == j`.
  *

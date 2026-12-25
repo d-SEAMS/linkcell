@@ -371,8 +371,8 @@ impl RowGrid {
     /// instead of counting the pairs. A half list holds at most half of
     /// it, rounded up. The sum saturates at `u64::MAX`.
     ///
-    /// Returns [`Error::TooManyImages`] when a bin's partner runs cannot
-    /// be held.
+    /// Returns [`Error::OutOfMemory`] when a bin's partner runs do not
+    /// fit in memory.
     pub fn candidate_bound(&self) -> Result<u64, Error> {
         match &self.kind {
             Rows::Empty => Ok(0),
@@ -413,9 +413,9 @@ impl RowGrid {
     ///
     /// Returns [`Error::IndexOutOfRange`] before any visit when `rows`
     /// runs past [`RowGrid::points`], [`Error::Overflow`] when a shift
-    /// does not fit `i32`, and [`Error::TooManyImages`] when a bin's
-    /// partner runs cannot be held. A range whose start is not below its
-    /// end is empty.
+    /// does not fit `i32`, and [`Error::OutOfMemory`] when a bin's
+    /// partner runs do not fit in memory. A range whose start is not
+    /// below its end is empty.
     pub fn for_rows(
         &self,
         rows: Range<usize>,
@@ -872,9 +872,9 @@ fn partner_run(
     let base = isize::try_from(c).map_err(|_| Error::Overflow)?;
     let sum = base.checked_add(rel).ok_or(Error::Overflow)?;
     let first = usize::try_from(sum).map_err(|_| Error::Overflow)?;
-    let last = first.checked_add(bins).ok_or(Error::TooManyImages)?;
+    let last = first.checked_add(bins).ok_or(Error::Overflow)?;
     if last >= off.len() {
-        return Err(Error::TooManyImages);
+        return Err(Error::Overflow);
     }
     let (lo, hi) = (off[first], off[last]);
     if hi < lo {

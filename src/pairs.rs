@@ -88,11 +88,12 @@ pub(crate) fn keep_half(i: usize, j: usize, shift: [i32; 3]) -> bool {
 /// strictly positive, [`Error::Empty`] when `xyz` is empty,
 /// [`Error::MaskLen`] when `mask` has the wrong length,
 /// [`Error::Overflow`] when `n` exceeds `u32::MAX`,
-/// [`Error::TooManyImages`] when the image count exceeds 2^24, the
-/// partner stencil's reach box exceeds 2^31 slots, or the
-/// estimated row buffer does not fit, [`Error::TooManyCells`] on the
-/// same bin cap as [`knearest`](crate::knearest), and
-/// [`Error::Degenerate`] when a face width is zero or non-finite.
+/// [`Error::TooManyImages`] when the image count exceeds 2^24 or the
+/// partner stencil's reach box exceeds 2^31 slots,
+/// [`Error::OutOfMemory`] when a buffer for the rows does not fit,
+/// [`Error::TooManyCells`] on the same bin cap as
+/// [`knearest`](crate::knearest), and [`Error::Degenerate`] when a face
+/// width is zero or non-finite.
 /// A positive finite width is not rejected by its ratio to the longest
 /// edge. The image count and the bin cap run before any row buffer is
 /// reserved. These inputs return `Err`.
@@ -169,9 +170,9 @@ pub fn pairs_within_into(
     let est = hit_estimate(n_act, simbox, cutoff);
     let rows_guess = rows_to_hold(n_act, xyz.len(), simbox, cutoff, half);
     // Image and bin caps have already run. A guess that does not fit is
-    // TooManyImages and does not search.
+    // OutOfMemory and does not search.
     if !reservation_fits::<Pair>(rows_guess) {
-        return Err(Error::TooManyImages);
+        return Err(Error::OutOfMemory);
     }
     if walk_threads(est) == 1 {
         let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
@@ -350,18 +351,10 @@ fn columns_fit(rows: usize) -> bool {
         && reservation_fits::<f64>(rows)
 }
 
-/// Reserve `additional` slots, or [`Error::TooManyImages`] when the
-/// product overflows or the allocator refuses the block.
+/// Reserve `additional` slots, or [`Error::OutOfMemory`] when the
+/// size does not fit the address space or the allocator refuses the block.
 fn try_hold<T>(buf: &mut Vec<T>, additional: usize) -> Result<(), Error> {
-    let need = buf
-        .len()
-        .checked_add(additional)
-        .ok_or(Error::TooManyImages)?;
-    if !reservation_fits::<T>(need) {
-        return Err(Error::TooManyImages);
-    }
-    buf.try_reserve(additional)
-        .map_err(|_| Error::TooManyImages)
+    buf.try_reserve(additional).map_err(|_| Error::OutOfMemory)
 }
 
 /// Clear `buf` and make room for `rows` rows. An allocation that has the
@@ -405,7 +398,7 @@ pub fn pairs_within_columns(
     let est = hit_estimate(xyz.len(), simbox, cutoff);
     let rows_guess = row_guess(est, half);
     if !columns_fit(rows_guess) {
-        return Err(Error::TooManyImages);
+        return Err(Error::OutOfMemory);
     }
     if walk_threads(est) == 1 {
         let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
@@ -744,7 +737,7 @@ impl Plan {
     }
 }
 
-/// [`Plan::search`] after [`plan`].
+/// [`Plan::search`] after [`plan`], for the rows [`pairs_within`] accepts.
 #[cfg_attr(not(feature = "capi"), allow(dead_code))]
 pub(crate) fn search(
     xyz: &[[f64; 3]],
@@ -754,6 +747,11 @@ pub(crate) fn search(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<Found, Error> {
+    let n_act = prepare_pairs(xyz, simbox, cutoff, mask, cell_hint)?;
+    let rows_guess = row_guess(hit_estimate(xyz.len(), simbox, cutoff), half);
+    if n_act > 0 && !reservation_fits::<Pair>(rows_guess) {
+        return Err(Error::OutOfMemory);
+    }
     Ok(plan(xyz, simbox, cutoff, mask, cell_hint, half)?.search())
 }
 
@@ -1154,10 +1152,13 @@ fn build_partners(
         slots = slots.checked_mul(span).ok_or(Error::TooManyImages)?;
     }
     // The list stores one entry per kept direction. The full reach box is
-    // the most it can hold. A box past the image-count cap, or that does
-    // not fit in `isize::MAX` bytes, is not reserved.
-    if slots > MAX_PARTNERS || !reservation_fits::<Partner>(slots) {
+    // the most it can hold. A box past the cap, or that does not fit in
+    // `isize::MAX` bytes, is not reserved.
+    if slots > MAX_PARTNERS {
         return Err(Error::TooManyImages);
+    }
+    if !reservation_fits::<Partner>(slots) {
+        return Err(Error::OutOfMemory);
     }
     let width = [
         grid.widths[0] / f64::from(nx),
@@ -5189,6 +5190,20 @@ unsafe fn avx512_scan(c: TileCols, cut2: f64, margin: f64, block: &Block, scratc
 mod tests {
     use super::*;
     use crate::Cell;
+
+    /// Above `isize::MAX` bytes the vector refuses, and no allocator is
+    /// asked. Just below it the allocator refuses: 2^63 bytes exceed every
+    /// address space.
+    #[test]
+    fn a_refused_reservation_is_out_of_memory() {
+        let mut buf: Vec<u64> = Vec::new();
+        assert_eq!(try_hold(&mut buf, usize::MAX), Err(Error::OutOfMemory));
+        let most = isize::MAX as usize / std::mem::size_of::<u64>();
+        assert_eq!(try_hold(&mut buf, most), Err(Error::OutOfMemory));
+        assert_eq!(buf.capacity(), 0);
+        assert_eq!(try_hold(&mut buf, 3), Ok(()));
+        assert!(buf.capacity() >= 3);
+    }
 
     #[test]
     fn tight_cluster_matches_brute_force() {

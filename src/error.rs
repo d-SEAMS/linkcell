@@ -3,6 +3,9 @@
 use std::fmt;
 
 /// Why a search could not run.
+///
+/// A later release may add a cause, so a `match` on it needs a `_` arm.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     /// `k == 0`.
@@ -42,6 +45,10 @@ pub enum Error {
     /// would hold more than 2^31 slots. That admits a reach of two bins
     /// on every axis of a mesh at the bin cap. A larger box is not stored.
     TooManyImages,
+    /// A buffer for the rows or the stencil of a search does not fit in
+    /// memory: its size exceeds the address space, or the allocator
+    /// refused it.
+    OutOfMemory,
     /// A periodic face width is zero or non-finite.
     ///
     /// A positive finite width is not this error. The image count
@@ -123,6 +130,7 @@ impl fmt::Display for Error {
             Error::BadNdEps => write!(f, "eps must be finite and strictly positive"),
             Error::BadNdMinPts => write!(f, "min_pts must be at least 1"),
             Error::TooManyImages => write!(f, "periodic image count exceeds 2^24"),
+            Error::OutOfMemory => write!(f, "a buffer of the search does not fit in memory"),
             Error::Degenerate => {
                 write!(
                     f,

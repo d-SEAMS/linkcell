@@ -2551,5 +2551,16 @@ mod tests {
         let cell = Cell::ortho(0.001, 0.001, 10.0).unwrap();
         let xyz = vec![[0.0002, 0.0003, 1.0], [0.0005, 0.0007, 1.04]];
         expect_message(&cell, &xyz, 0.1, "periodic image count exceeds 2^24");
+
+        // Half a million points with 255^3 images each: valid, and no
+        // address space holds the rows.
+        let cell = Cell::ortho(1.0, 1.0, 1.0).unwrap();
+        let xyz = vec![[0.5; 3]; 500_000];
+        expect_message(
+            &cell,
+            &xyz,
+            127.0,
+            "a buffer of the search does not fit in memory",
+        );
     }
 }

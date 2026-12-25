@@ -116,7 +116,7 @@ pub fn pairs_within_csr(
     let est = estimate(n, cell, query);
     // Reserved on the caller's thread, as in `pairs_within`, and only
     // after the image and bin caps. A guess that does not fit is
-    // TooManyImages and does not search.
+    // OutOfMemory and does not search.
     let guess = row_guess(est, query.half);
     try_hold(&mut out.offsets, n + 1)?;
     try_hold(&mut out.cols, guess)?;
