@@ -17,6 +17,7 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 - The k-nearest team reads the OpenMP runtime the process loaded first.
   The cdylib probe builds the shared library of this crate before it loads
   it.
+- The cdylib path check looks under `CARGO_BUILD_TARGET`.
 
 ## [0.9.0] - 2026-12-24
 
