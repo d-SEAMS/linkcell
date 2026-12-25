@@ -230,6 +230,7 @@ Map: [docs/orgmode/index.org](docs/orgmode/index.org).
 - `RowGrid` / the `build` operation of `lc_row_ops` keeps the bins of a cutoff search and stores no pair.
   `for_rows` / `rows` visits the rows of a range of points through a callback, and `for_point` / `point` the row of one point, with the shifts and distances of `pairs_within_pbc`.
   Each entry carries the shift, the vector `r_j - r_i`, and the squared distance, in bin order, and a callback can stop the walk.
+  `for_rows_by_index` / `rows_by_index` visits the same entries in order of neighbour index and shift.
   Threads can visit disjoint ranges of one grid at once.
   `lc_abi_stamp`, `lc_abi_compatible`, and `lc_row_ops_get` let a host that loads the library at run time check it first; `linkcell-headers` is the headers-only dependency for such a host.
 - `pairs_within_csr` / `lc_pairs_within_csr` writes one sorted row of neighbour indices per point, with optional nearest-image squared distances.

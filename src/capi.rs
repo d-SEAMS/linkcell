@@ -1207,7 +1207,7 @@ pub const LC_ABI_MAJOR: u16 = 1;
 /// capability is added, and it is informational: a host finds out what a
 /// library has from the null members of [`lc_row_ops`] and from
 /// [`lc_caps`], never from this number.
-pub const LC_ABI_MINOR: u16 = 2;
+pub const LC_ABI_MINOR: u16 = 3;
 /// Revision of the frozen layouts the row-grid calls pass: `lc_row`,
 /// `lc_row_cursor`, `lc_cell`, and `lc_abi`. A library serves a host
 /// compiled against the same revision. `lc_caps`, `lc_row_ops`,
@@ -2071,6 +2071,30 @@ unsafe extern "C" fn row_rows(
     visit: lc_row_visit,
     user: *mut c_void,
 ) -> i32 {
+    unsafe { row_walk::<false>(grid, begin, end, half, visit, user) }
+}
+
+/// `rows_by_index` of [`lc_row_ops`].
+unsafe extern "C" fn row_rows_by_index(
+    grid: *const lc_row_grid,
+    begin: u64,
+    end: u64,
+    half: i32,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
+    unsafe { row_walk::<true>(grid, begin, end, half, visit, user) }
+}
+
+/// The rows of a range, in bin order or `BY_INDEX`.
+unsafe fn row_walk<const BY_INDEX: bool>(
+    grid: *const lc_row_grid,
+    begin: u64,
+    end: u64,
+    half: i32,
+    visit: lc_row_visit,
+    user: *mut c_void,
+) -> i32 {
     let handle = match unsafe { row_ref(grid) } {
         Ok(handle) => handle,
         Err(code) => return code,
@@ -2084,13 +2108,18 @@ unsafe extern "C" fn row_rows(
             Err(code) => return code,
         };
         let _reading = Reading::new(handle);
-        let walked = handle.grid.try_for_rows(range, half != 0, |row| {
+        let visit = |row: &crate::Row| {
             let entry = row_entry(row);
             match unsafe { visit(user, &entry) } {
                 0 => std::ops::ControlFlow::Continue(()),
                 _ => std::ops::ControlFlow::Break(()),
             }
-        });
+        };
+        let walked = if BY_INDEX {
+            handle.grid.try_for_rows_by_index(range, half != 0, visit)
+        } else {
+            handle.grid.try_for_rows(range, half != 0, visit)
+        };
         match walked {
             Ok(std::ops::ControlFlow::Continue(())) => {
                 clear_error();
@@ -2503,9 +2532,9 @@ unsafe extern "C" fn row_fill(
 /// # Status
 ///
 /// Every operation but `free` and `last_error` returns an `int32_t`:
-/// `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows` and `point` only,
-/// when the visitor stopped the walk; a larger positive `LC_STATUS_*`
-/// for a geometry the call cannot serve or a buffer that does not fit,
+/// `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows`, `rows_by_index`,
+/// and `point` only, when the visitor stopped the walk; a larger
+/// positive `LC_STATUS_*` for a geometry the call cannot serve or a buffer that does not fit,
 /// which leaves every grid as it was; or a negative `LC_STATUS_*` for a
 /// call that breaks this contract. A host decides on the code.
 /// `last_error` is a sentence for a person, and its wording is not part
@@ -2528,8 +2557,8 @@ unsafe extern "C" fn row_fill(
 ///
 /// # Threads
 ///
-/// `rows`, `point`, `fill`, `cursor`, `info`, and `bound` read a grid
-/// and change no row of it. Any number of threads may run them on one
+/// `rows`, `rows_by_index`, `point`, `fill`, `cursor`, `info`, and
+/// `bound` read a grid and change no row of it. Any number of threads may run them on one
 /// grid at once, on disjoint or overlapping ranges, each `fill` with its
 /// own cursor. `update` and `free` need the grid to themselves: no other
 /// thread may be in any operation on it. Operations on different grids
@@ -2618,8 +2647,8 @@ pub struct lc_row_ops {
     /// image of `row->j` within the radius of `row->i`. `half` nonzero
     /// keeps the entries the half list has under `i`: `j > i`, and the
     /// images of `i` itself whose first nonzero shift is negative.
-    /// Entries of one row come in bin order, not sorted by `j`; that
-    /// order depends on the grid alone and not on how the points are
+    /// Entries of one row come in bin order, not sorted by `j` as in
+    /// `rows_by_index`; that order depends on the grid alone and not on how the points are
     /// split into ranges. `visit` and `user` are not kept after the
     /// call.
     ///
@@ -2689,6 +2718,24 @@ pub struct lc_row_ops {
     pub last_error: Option<extern "C" fn() -> *const c_char>,
     /// Write the capabilities of this library; see [`lc_caps`].
     pub capabilities: Option<unsafe extern "C" fn(out: *mut lc_caps) -> i32>,
+    /// `rows` with each row in ascending order of `j`, and the images of
+    /// one `j` in ascending order of `shift`, compared axis by axis.
+    ///
+    /// The entries are the same, with the same bits, and so are the
+    /// arguments and the codes. The order depends on the pairs alone and
+    /// not on the bins. One row is held at a time while it is put in
+    /// order, and `LC_STATUS_OUT_OF_MEMORY` also covers that row. Null
+    /// before minor version 3.
+    pub rows_by_index: Option<
+        unsafe extern "C" fn(
+            grid: *const lc_row_grid,
+            begin: u64,
+            end: u64,
+            half: i32,
+            visit: lc_row_visit,
+            user: *mut c_void,
+        ) -> i32,
+    >,
 }
 
 /// Write the row-grid operations of this library to `*out`; see
@@ -2722,6 +2769,7 @@ pub unsafe extern "C" fn lc_row_ops_get(out: *mut lc_row_ops) -> i32 {
         fill: Some(row_fill),
         last_error: Some(lc_last_error),
         capabilities: Some(row_capabilities),
+        rows_by_index: Some(row_rows_by_index),
     };
     unsafe { write_sized(out, &ops) }
 }
