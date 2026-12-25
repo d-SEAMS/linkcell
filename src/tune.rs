@@ -23,7 +23,7 @@ use crate::Cell;
 #[no_mangle]
 pub extern "C" fn lc_tune_set(key: c_int, value: f64) -> c_int {
     let slot = match key {
-        0 => knobs::SPLIT_PAIRS,
+        0 => knobs::SPLIT_WORK,
         1 => knobs::GRID_ATOMS,
         2 => knobs::FUSED,
         3 => knobs::CHUNKS,

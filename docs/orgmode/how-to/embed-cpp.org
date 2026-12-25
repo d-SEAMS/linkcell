@@ -69,7 +69,7 @@ grid.for_rows(0, grid.size(), /* half */ true, [&](const linkcell::Row &row) {
 });
 #+end_src
 
-The grid holds the bins and no pair. Threads may call =for_rows= on disjoint ranges of one grid at once. A visit that returns =false= stops the walk.
+The grid holds the bins and no pair. Threads may call =for_rows= on disjoint ranges of one grid at once. A visit that returns =false= stops the walk. =grid.for_rows_by_index= takes the same arguments and visits each row in order of neighbour index and shift, which is faster than sorting it afterwards.
 
 Use =grid.for_point_within(i, radius, false, visit)= when only selected sites need a row at a different radius. Set the grid cutoff to the largest radius to be queried. The query applies the same boundary convention and returns each periodic image separately with its integer lattice shift. For a periodic cell the query narrows the stencil without rebuilding the bins. When growing a radius from =old_radius= to =new_radius=, use =grid.for_point_shell(i, old_radius * old_radius, new_radius, false, visit)= to visit only the newly reachable images.
 

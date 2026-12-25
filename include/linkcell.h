@@ -60,7 +60,7 @@
  * library has from the null members of [`lc_row_ops`] and from
  * [`lc_caps`], never from this number.
  */
-#define LC_ABI_MINOR 2
+#define LC_ABI_MINOR 3
 
 /**
  * Rows have `dist2 <= radius²`.
@@ -629,9 +629,9 @@ typedef struct lc_caps {
  * # Status
  *
  * Every operation but `free` and `last_error` returns an `int32_t`:
- * `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows` and `point` only,
- * when the visitor stopped the walk; a larger positive `LC_STATUS_*`
- * for a geometry the call cannot serve or a buffer that does not fit,
+ * `LC_STATUS_OK`; `LC_STATUS_STOPPED`, from `rows`, `rows_by_index`,
+ * and `point` only, when the visitor stopped the walk; a larger
+ * positive `LC_STATUS_*` for a geometry the call cannot serve or a buffer that does not fit,
  * which leaves every grid as it was; or a negative `LC_STATUS_*` for a
  * call that breaks this contract. A host decides on the code.
  * `last_error` is a sentence for a person, and its wording is not part
@@ -654,8 +654,8 @@ typedef struct lc_caps {
  *
  * # Threads
  *
- * `rows`, `point`, `fill`, `cursor`, `info`, and `bound` read a grid
- * and change no row of it. Any number of threads may run them on one
+ * `rows`, `rows_by_index`, `point`, `fill`, `cursor`, `info`, and
+ * `bound` read a grid and change no row of it. Any number of threads may run them on one
  * grid at once, on disjoint or overlapping ranges, each `fill` with its
  * own cursor. `update` and `free` need the grid to themselves: no other
  * thread may be in any operation on it. Operations on different grids
@@ -754,8 +754,8 @@ typedef struct lc_row_ops {
      * image of `row->j` within the radius of `row->i`. `half` nonzero
      * keeps the entries the half list has under `i`: `j > i`, and the
      * images of `i` itself whose first nonzero shift is negative.
-     * Entries of one row come in bin order, not sorted by `j`; that
-     * order depends on the grid alone and not on how the points are
+     * Entries of one row come in bin order, not sorted by `j` as in
+     * `rows_by_index`; that order depends on the grid alone and not on how the points are
      * split into ranges. `visit` and `user` are not kept after the
      * call.
      *
@@ -820,6 +820,22 @@ typedef struct lc_row_ops {
      * Write the capabilities of this library; see [`lc_caps`].
      */
     int32_t (*capabilities)(struct lc_caps *out);
+    /**
+     * `rows` with each row in ascending order of `j`, and the images of
+     * one `j` in ascending order of `shift`, compared axis by axis.
+     *
+     * The entries are the same, with the same bits, and so are the
+     * arguments and the codes. The order depends on the pairs alone and
+     * not on the bins. One row is held at a time while it is put in
+     * order, and `LC_STATUS_OUT_OF_MEMORY` also covers that row. Null
+     * before minor version 3.
+     */
+    int32_t (*rows_by_index)(const struct lc_row_grid *grid,
+                             uint64_t begin,
+                             uint64_t end,
+                             int32_t half,
+                             lc_row_visit visit,
+                             void *user);
 } lc_row_ops;
 
 /**
@@ -1681,7 +1697,9 @@ void lc_set_places(const int *cpus, int n);
  * Choose the Rayon width for later searches. `n == 0` leaves it unset:
  * the search starts on the calling thread with Rayon's and OpenMP's own
  * widths. `n == 1` runs the whole search on the calling thread and
- * starts no thread. `n < 0` selects one thread.
+ * starts no thread. `n < 0` selects one thread. With more threads, a
+ * cutoff search that is too short to pay for waking them still runs on
+ * the calling thread. The rows do not depend on it.
  */
 void lc_set_threads(int n);
 

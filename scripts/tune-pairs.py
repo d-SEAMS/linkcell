@@ -14,8 +14,8 @@ same `dist2` sum to within 1e-9. The thread count is the pool's, set by
 run. The problem is the probe's: a lattice of `n` points in an 18 Å cube
 at a 4 Å cutoff, moved by `--jitter` times the lattice step at random.
 
-Knobs: `cell_hint` (bin edge, 0 for the cutoff), `split_pairs` (expected
-pairs where the walk splits across threads), `grid_atoms` (atoms from
+Knobs: `cell_hint` (bin edge, 0 for the cutoff), `split_work` (expected
+pairs plus 12 per atom from which the walk splits across threads), `grid_atoms` (atoms from
 which a split walk builds its bins on several threads), `fused` (one
 thread writes a full list from the tile), `chunks` (bin ranges per
 thread in a split search), and `ahead_from` (output bytes per thread
@@ -43,7 +43,7 @@ extern "C" int lc_tune_pairs(const double *, size_t, const void *, double,
 
 extern "C" float tune_pairs(const double *xyz, const double *simbox,
                             double *out, int n) {
-    lc_tune_set(0, split_pairs);
+    lc_tune_set(0, split_work);
     lc_tune_set(1, grid_atoms);
     lc_tune_set(2, fused);
     lc_tune_set(3, chunks);
@@ -55,14 +55,14 @@ extern "C" float tune_pairs(const double *xyz, const double *simbox,
 """
 
 DEFAULTS = {
-    "split_pairs": 10_000,
+    "split_work": 4_000,
     "grid_atoms": 1_024,
     "fused": 1,
     "chunks": 1,
     "ahead_from": 3 << 20,
     "cell_hint": 0.0,
 }
-KEYS = {"split_pairs": 0, "grid_atoms": 1, "fused": 2, "chunks": 3, "ahead_from": 4}
+KEYS = {"split_work": 0, "grid_atoms": 1, "fused": 2, "chunks": 3, "ahead_from": 4}
 
 
 def lattice(n, boxl, jitter, seed):
@@ -128,13 +128,13 @@ def main():
     edges = [0.0] + [round(f * args.cutoff, 4) for f in (0.5, 0.5625, 0.6, 0.75, 0.9, 1.125, 1.25, 1.5)]
     tune_params = {"cell_hint": edges, "ahead_from": [0, 1 << 20, 2 << 20, 3 << 20, 6 << 20, 1 << 40]}
     if threads > 1:
-        tune_params["split_pairs"] = [2_500, 5_000, 10_000, 20_000, 40_000]
+        tune_params["split_work"] = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000]
         tune_params["grid_atoms"] = [512, 1_024, 2_048, 4_096, 8_192, 1 << 30]
         tune_params["chunks"] = [1, 2, 3, 4]
         tune_params["fused"] = [DEFAULTS["fused"]]
     else:
         tune_params["fused"] = [1, 0]
-        tune_params["split_pairs"] = [DEFAULTS["split_pairs"]]
+        tune_params["split_work"] = [DEFAULTS["split_work"]]
         tune_params["grid_atoms"] = [DEFAULTS["grid_atoms"]]
         tune_params["chunks"] = [DEFAULTS["chunks"]]
 

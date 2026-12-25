@@ -1,0 +1,1 @@
+`pairs_within_csr` and its C, C++ and Python calls are faster on x86_64 in a small periodic cell. Candidates that a boundary moves on the source side were tested one at a time and are now tested eight (AVX-512) or four (AVX2) at a time. On one AVX-512 core the rows of 16 to 80 atoms at 6 Å take 27 to 36% less time. The rows and the bits of every distance stay the same.
