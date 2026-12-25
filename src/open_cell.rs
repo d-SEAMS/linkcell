@@ -191,16 +191,7 @@ pub fn pairs_within_pbc(
 ) -> Result<Vec<Pair>, Error> {
     check(xyz, query)?;
     if query.periodic == [true, true, true] {
-        if periodic_face_collapsed(cell, query.periodic) {
-            return Err(Error::Degenerate);
-        }
-        // A closed cutoff is searched one double wider and its rows are
-        // then held to the boundary; see `next_up`.
-        let cutoff = if query.closed {
-            next_up(query.cutoff)
-        } else {
-            query.cutoff
-        };
+        let cutoff = periodic_cutoff(cell, query)?;
         let mut rows =
             crate::pairs::pairs_within(xyz, cell, cutoff, query.mask, query.cell_hint, query.half)?;
         if query.closed {
@@ -214,6 +205,46 @@ pub fn pairs_within_pbc(
     }
     let amount = open_work(xyz.len());
     open_hits(xyz, cell, query, amount, |hits| hits.into_pairs(query.half))?
+}
+
+/// The cutoff to search a fully periodic cell with. A closed one is a
+/// double wider, and its rows are then held to the boundary; see `next_up`.
+fn periodic_cutoff(cell: &Cell, query: &PbcQuery<'_>) -> Result<f64, Error> {
+    if periodic_face_collapsed(cell, query.periodic) {
+        return Err(Error::Degenerate);
+    }
+    Ok(if query.closed {
+        next_up(query.cutoff)
+    } else {
+        query.cutoff
+    })
+}
+
+/// The hits of a query without an open axis, after `take` has seen them on
+/// the pool that searched. They are the rows of [`pairs_within_pbc`], in
+/// their order. The arguments have passed the checks of [`check`].
+#[cfg(feature = "capi")]
+pub(crate) fn periodic_hits(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    query: &PbcQuery<'_>,
+    take: impl FnOnce(&crate::pairs::Found) + Send,
+) -> Result<crate::pairs::Found, Error> {
+    let cutoff = periodic_cutoff(cell, query)?;
+    in_pool(crate::pairs::search_work(xyz.len(), cell, cutoff), || {
+        let mut found =
+            crate::pairs::search(xyz, cell, cutoff, query.mask, query.cell_hint, query.half)?;
+        if query.closed || query.exclude_self_images {
+            let most = if query.closed {
+                query.cutoff * query.cutoff
+            } else {
+                f64::INFINITY
+            };
+            found.hold_to(most, query.exclude_self_images);
+        }
+        take(&found);
+        Ok(found)
+    })
 }
 
 /// The argument checks of [`pairs_within_pbc`].
