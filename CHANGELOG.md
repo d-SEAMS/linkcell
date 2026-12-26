@@ -10,7 +10,7 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 
 <!-- towncrier release notes start -->
 
-## [0.10.0] - 2026-12-25
+## [0.10.0] - 2026-12-26
 
 ### Added
 
