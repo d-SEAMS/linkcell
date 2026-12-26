@@ -355,13 +355,23 @@ fn shorten(rows: &mut [Vector; 3]) -> Option<()> {
 /// `k[0] h[0] + k[1] h[1] + k[2] h[2]` as if in twice the precision, for
 /// long vectors that leave a short one (Ogita, Rump and Oishi, SIAM J. Sci.
 /// Comput. 26, 1955, 2005). No `k` passes 2^53.
+///
+/// The error of a product comes from halves and not from `mul_add`, which
+/// links a routine with FMA instructions into every build.
 fn whole_sum(k: [i64; 3], h: [[f64; 3]; 3]) -> [f64; 3] {
+    // The upper and the lower half of the digits (Dekker and Veltkamp).
+    let halves = |x: f64| {
+        let t = 134_217_729.0 * x;
+        let upper = t - (t - x);
+        (upper, x - upper)
+    };
     std::array::from_fn(|c| {
         let (mut sum, mut lost) = (0.0f64, 0.0f64);
         for (k, row) in k.into_iter().zip(h) {
             let k = k as f64;
             let product = k * row[c];
-            lost += k.mul_add(row[c], -product);
+            let ((ku, kl), (xu, xl)) = (halves(k), halves(row[c]));
+            lost += ((ku * xu - product) + ku * xl + kl * xu) + kl * xl;
             let next = sum + product;
             let part = next - sum;
             lost += (sum - (next - part)) + (product - part);
@@ -812,7 +822,7 @@ mod tests {
     #[test]
     fn a_whole_sum_keeps_the_short_vector() {
         let rows = [[1.0e9 / 3.0, 0.1, 0.0], [1.0 / 3.0, 0.7, 0.0], [0.0; 3]];
-        let k = -1_000_000_000i64;
+        let k = -999_999_999i64;
         // The rational value of the rows, in 128-bit whole numbers of 2^-56.
         let exact = |c: usize| {
             let whole = |x: f64| (x * 2.0f64.powi(56)) as i128;
