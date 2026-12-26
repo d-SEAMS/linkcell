@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [towncrier](https://towncrier.readthedocs.io/).
+Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tree/develop/changelog.d) and are assembled by [towncrier](https://towncrier.readthedocs.io/).
 
 #skip_lint_start
 
@@ -29,6 +29,10 @@ Unreleased notes live in [`changelog.d/`](changelog.d/) and are assembled by [to
 - `pairs_within_csr` and its C, C++ and Python calls are faster on x86_64 in a small periodic cell. Candidates that a boundary moves on the source side were tested one at a time and are now tested eight (AVX-512) or four (AVX2) at a time. On one AVX-512 core the rows of 16 to 80 atoms at 6 Å take 27 to 36% less time. The rows and the bits of every distance stay the same.
 
 ### Fixed
+
+- The Pages workflow gives `pages: write` and `id-token: write` to the deploy job alone.
+  The build job keeps read access.
+- The changelog links its fragment folder on GitHub, so the link names a page.
 
 - A cutoff search with one or two periodic axes no longer takes minutes when few atoms spread over many bins, and no longer stores a partner list for each bin. It compared every bin with every other bin: 252 atoms in 57,000 bins took over a minute, and now take milliseconds. The partner bins of such a cell are now one table of offsets for all bins, built from the images that come near the atoms, which also makes films of a very slanted cell as fast as those of its short cell. The rows, their order and their bits do not change.
 - A periodic cutoff search (`pairs_within`, `pairs_within_csr`, `RowGrid`, and their C, C++ and Python calls) of a very slanted cell no longer takes memory and time that grow with the slant, and no longer stops with `periodic image count exceeds 2^24`. A cell whose volume is at least 8 times the product of its face widths is searched in the short vectors of the same lattice, and every shift is reported in the vectors given. The rows of such a cell come in another order than before, and a distance can differ in its last bits. Other cells keep their rows, their order, and their bits.
