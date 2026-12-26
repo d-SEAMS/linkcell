@@ -725,6 +725,43 @@ mod tests {
         assert!((rep.spread() - 1.5).abs() < 1e-6, "{}", rep.spread());
     }
 
+    /// Beads on both sides of a face, and a centre on it or within rounding
+    /// of it: the centre lies inside the cell, and every bead has the pairs
+    /// of its own search.
+    #[test]
+    fn a_ring_over_a_face_keeps_the_pairs_of_each_bead() {
+        let edge = 7.0;
+        let cell = Cell::ortho(edge, edge, edge).unwrap();
+        let mut centres = 0;
+        for axis in 0..3 {
+            for face in [0.0, edge, -edge, 3.0 * edge] {
+                for off in [0.0, 1.0e-17, -1.0e-17, 1.0e-15, -1.0e-15] {
+                    let mut xyz = vec![[3.0; 3]; 2 * 5];
+                    for (a, away) in [0.3, 0.7, 1.9, 3.4].into_iter().enumerate() {
+                        xyz[a + 1][axis] = face + away;
+                        xyz[a + 6][axis] = face + away - 0.1;
+                    }
+                    xyz[0][axis] = face + 0.05 + off;
+                    xyz[5][axis] = face - 0.05 + off;
+                    let rep = ReplicaList::build(&xyz, 2, cell, 2.2, 0.3, true).unwrap();
+                    assert!((rep.spread() - 0.05).abs() < 1.0e-12, "{}", rep.spread());
+                    let centre = rep.centroid()[0][axis];
+                    assert!((0.0..edge).contains(&centre), "{centre} at {face} + {off}");
+                    centres += usize::from(centre.min(edge - centre) < 1.0e-12);
+                    for b in 0..2 {
+                        let mut own = PairColumns::default();
+                        let beads = &xyz[b * 5..(b + 1) * 5];
+                        pairs_within_columns(beads, &cell, 2.2, None, None, true, &mut own)
+                            .unwrap();
+                        assert!(!own.is_empty());
+                        assert_eq!(canon(rep.bead(b).unwrap()), canon(&own), "bead {b}");
+                    }
+                }
+            }
+        }
+        assert_eq!(centres, 60);
+    }
+
     #[test]
     fn each_bead_matches_its_own_list() {
         let cell = Cell::ortho(14.0, 14.0, 14.0).unwrap();
