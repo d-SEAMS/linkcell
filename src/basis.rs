@@ -6,8 +6,15 @@
 //! stencil then holds images that are far away, in time and memory that
 //! grow with the slant. A search of such a cell takes the short vectors of
 //! the same lattice and reports its shifts in the vectors it was given.
+//!
+//! A box with a negative edge has the same need. Its [`Cell`] stores that
+//! vector turned round, so a caller that holds the vectors it built the cell
+//! from counts its shifts the other way along it ([`Turned`]).
 
 use crate::cell::Cell;
+use crate::open_cell::cell_for_pbc;
+use crate::pairs::{keep_half, PairColumns};
+use crate::Error;
 
 /// Cell volume over the product of the face widths, from which a cell is
 /// searched in its short vectors. The ratio is 1 for a box and about 2 at
@@ -20,43 +27,169 @@ const SLANTED: f64 = 8.0;
 /// vectors given, and the caps they are held to.
 const IMAGES: f64 = (1u64 << 20) as f64;
 
-/// Short vectors of a slanted cell.
+/// The axes on which a cell stores the vector given turned round: those of
+/// a negative edge, when the cell is a box to within rounding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Turned([bool; 3]);
+
+impl Turned {
+    /// `given` holds the vectors `cell` was built from. They are compared
+    /// with the stored ones, so what counts as a box is left to minimage.
+    pub(crate) fn of(given: [[f64; 3]; 3], cell: &Cell) -> Self {
+        let stored = cell.h();
+        Turned(std::array::from_fn(|a| {
+            stored[a] == given[a].map(|x: f64| -x)
+        }))
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.0 != [false; 3]
+    }
+
+    /// A shift counted along the stored vectors, along the ones given.
+    ///
+    /// `one_side` says that the row is an atom with its own image in a half
+    /// list. Such a list holds the image [`keep_half`] keeps, and that is
+    /// the opposite one when the first nonzero count changes its sign. The
+    /// second value is true then, and the vector of the row turns with it.
+    pub(crate) fn given(self, shift: [i32; 3], one_side: bool) -> Result<([i32; 3], bool), Error> {
+        if !self.any() {
+            return Ok((shift, false));
+        }
+        let back = |s: [i32; 3], turned: [bool; 3]| -> Result<[i32; 3], Error> {
+            let mut out = s;
+            for a in 0..3 {
+                if turned[a] {
+                    out[a] = s[a].checked_neg().ok_or(Error::Overflow)?;
+                }
+            }
+            Ok(out)
+        };
+        let given = back(shift, self.0)?;
+        if one_side && !keep_half(0, 0, given) {
+            Ok((back(given, [true; 3])?, true))
+        } else {
+            Ok((given, false))
+        }
+    }
+}
+
+/// The shifts of `rows` in the vectors `given` that `cell` was built from,
+/// where the search counted them along the stored ones. For the Python
+/// module, whose caller never sees the cell.
+#[doc(hidden)]
+pub fn shifts_as_given(
+    given: [[f64; 3]; 3],
+    cell: &Cell,
+    half: bool,
+    rows: &mut PairColumns,
+) -> Result<(), Error> {
+    let turned = Turned::of(given, cell);
+    if turned.any() {
+        for ((shift, i), j) in rows.shift.iter_mut().zip(&rows.i).zip(&rows.j) {
+            *shift = turned.given(*shift, half && i == j)?.0;
+        }
+    }
+    Ok(())
+}
+
+/// The vectors a search works in, where they are not the ones given.
 #[derive(Clone, Debug)]
 pub(crate) struct Basis {
-    /// The same lattice and origin in the short vectors.
+    /// The same lattice and origin in the vectors of the search.
     pub(crate) cell: Cell,
-    /// Each short vector as whole numbers of the vectors given.
+    /// Each vector of the search as whole numbers of the vectors given.
     turn: [[i64; 3]; 3],
 }
 
 impl Basis {
-    /// The short vectors of `cell` for a search within `cutoff`, or `None`
-    /// when it can use `cell` as it is.
-    pub(crate) fn of_slanted(cell: &Cell, cutoff: f64) -> Option<Self> {
-        if cell.is_ortho() {
-            return None;
+    /// The vectors to search `cell` in within `cutoff`, for shifts counted
+    /// along `given`, or `None` when those of `cell` serve both. An open axis
+    /// has the row [`cell_for_pbc`] gave it.
+    pub(crate) fn of(
+        given: [[f64; 3]; 3],
+        cell: &Cell,
+        periodic: [bool; 3],
+        cutoff: f64,
+    ) -> Result<Option<Self>, Error> {
+        let turned = Turned::of(given, cell);
+        if turned.any() {
+            // A turned cell is a box, which has no shorter vectors.
+            return Ok(Some(Basis {
+                cell: *cell,
+                turn: std::array::from_fn(|a| {
+                    let mut row = [0; 3];
+                    row[a] = if turned.0[a] { -1 } else { 1 };
+                    row
+                }),
+            }));
         }
-        let h = cell.h();
-        let [wa, wb, wc] = cell.widths();
-        if det(h).abs() < SLANTED * (wa * wb * wc) {
-            return None;
-        }
-        let basis = Self::shortened(cell)?;
-        let images: f64 = basis
-            .cell
-            .widths()
-            .iter()
-            .map(|w| 2.0 * (cutoff / w).ceil() + 1.0)
-            .product();
-        (images <= IMAGES).then_some(basis)
+        Self::of_axes(cell, periodic, cutoff)
     }
 
-    fn shortened(cell: &Cell) -> Option<Self> {
-        let mut rows = std::array::from_fn(|r| Vector {
+    /// The short vectors of `cell` for a search within `cutoff`, or `None`
+    /// when it can use `cell` as it is.
+    pub(crate) fn of_slanted(cell: &Cell, cutoff: f64) -> Result<Option<Self>, Error> {
+        Self::of_axes(cell, [true; 3], cutoff)
+    }
+
+    /// [`Basis::of_slanted`] of a cell with open axes, as [`cell_for_pbc`]
+    /// makes it. The two vectors of a slab are shortened in their plane, and
+    /// each axis stays periodic or open. A lone periodic vector is the
+    /// shortest of its lattice and has no slant.
+    ///
+    /// [`Error::Overflow`] when the short vectors are past the whole numbers
+    /// a double holds. The given ones then have no digits left for the
+    /// lattice, and a search of them can take gigabytes.
+    pub(crate) fn of_axes(
+        cell: &Cell,
+        periodic: [bool; 3],
+        cutoff: f64,
+    ) -> Result<Option<Self>, Error> {
+        if cell.is_ortho() || periodic.iter().filter(|&&on| on).count() < 2 {
+            return Ok(None);
+        }
+        // The volume is a width times the area of its face. The determinant
+        // of long vectors that nearly cancel is their rounding.
+        let (h, w) = (cell.h(), cell.widths());
+        let slanted = (0..3).any(|a| {
+            let [b, c] = [(a + 1) % 3, (a + 2) % 3];
+            let face = cross(h[b], h[c]);
+            dot(face, face).sqrt() >= SLANTED * (w[b] * w[c])
+        });
+        if !slanted {
+            return Ok(None);
+        }
+        let basis = Self::shortened(cell, periodic)?;
+        Ok(basis.filter(|b| {
+            let widths = b.cell.widths().into_iter().zip(periodic);
+            let images: f64 = widths
+                .filter(|&(_, on)| on)
+                .map(|(w, _)| 2.0 * (cutoff / w).ceil() + 1.0)
+                .product();
+            images <= IMAGES
+        }))
+    }
+
+    fn shortened(cell: &Cell, periodic: [bool; 3]) -> Result<Option<Self>, Error> {
+        let mut rows: [Vector; 3] = std::array::from_fn(|r| Vector {
             v: cell.h()[r],
             turn: std::array::from_fn(|a| i64::from(a == r)),
         });
-        shorten(&mut rows)?;
+        let open = periodic.iter().position(|&on| !on);
+        match open {
+            None => shorten(&mut rows).ok_or(Error::Overflow)?,
+            Some(open) => {
+                let [a, b] = [(open + 1) % 3, (open + 2) % 3];
+                let mut plane = [rows[a], rows[b]];
+                shorten_plane(&mut plane).ok_or(Error::Overflow)?;
+                [rows[a], rows[b]] = plane;
+            }
+        }
+        // Each step rounded a product as long as the slanted vectors.
+        for row in &mut rows {
+            row.v = whole_sum(row.turn, cell.h());
+        }
         // The order with the largest diagonal, and positive diagonal
         // entries: the short vectors of a slanted box are then a box, which
         // minimage takes without turning a vector round.
@@ -71,13 +204,17 @@ impl Basis {
         let diagonal = |o: &[usize; 3]| (rows[o[0]].v[0] * rows[o[1]].v[1] * rows[o[2]].v[2]).abs();
         let mut order = ORDERS[0];
         for o in ORDERS {
+            // An open axis keeps its place.
+            if open.is_some_and(|open| o[open] != open) {
+                continue;
+            }
             if diagonal(&o) > diagonal(&order) {
                 order = o;
             }
         }
         let [a, b, c] = std::array::from_fn(|r| {
             let row = rows[order[r]];
-            if row.v[r] < 0.0 {
+            if row.v[r] < 0.0 && periodic[r] {
                 Vector {
                     v: row.v.map(|x| -x),
                     turn: row.turn.map(|k| -k),
@@ -86,13 +223,16 @@ impl Basis {
                 row
             }
         });
-        Some(Basis {
-            cell: Cell::from_vectors(a.v, b.v, c.v, cell.origin()).ok()?,
+        // The normal of a long and narrow pair is rounded more than that of
+        // the short one, so an open row is made anew.
+        let cell = cell_for_pbc([a.v, b.v, c.v], cell.origin(), periodic);
+        Ok(cell.ok().map(|cell| Basis {
+            cell,
             turn: [a.turn, b.turn, c.turn],
-        })
+        }))
     }
 
-    /// A shift counted in the short vectors, in the vectors given.
+    /// A shift counted in the vectors of the search, in the vectors given.
     #[inline]
     pub(crate) fn given(&self, s: [i64; 3]) -> [i64; 3] {
         std::array::from_fn(|b| {
@@ -102,8 +242,26 @@ impl Basis {
         })
     }
 
+    /// The shift of one row in the vectors given, for a search that counted
+    /// it in those of the search. `one_side` and the second value are those
+    /// of [`Turned::given`].
+    pub(crate) fn given_row(&self, s: [i32; 3], one_side: bool) -> Result<([i32; 3], bool), Error> {
+        let s = self.given(s.map(i64::from));
+        // The row seen from the other side has the negation.
+        let most = i64::from(i32::MAX);
+        if s.iter().any(|v| !(-most..=most).contains(v)) {
+            return Err(Error::Overflow);
+        }
+        let s = s.map(|v| v as i32);
+        if one_side && !keep_half(0, 0, s) {
+            Ok((s.map(|v| -v), true))
+        } else {
+            Ok((s, false))
+        }
+    }
+
     /// The largest shift, on each of the vectors given, of an image at most
-    /// `repeats` short vectors away.
+    /// `repeats` vectors of the search away.
     pub(crate) fn given_repeats(&self, repeats: [i32; 3]) -> [i64; 3] {
         std::array::from_fn(|b| {
             (0..3)
@@ -121,17 +279,20 @@ struct Vector {
 }
 
 impl Vector {
-    /// `self - k other`, or `None` when a whole number passes `i32`.
+    /// `self - k other`, or `None` when a whole number is too large for a
+    /// double to hold it. One past `i32` can shrink again: `c - 1e6 b` is
+    /// first `c - 1e6 (b - 1e6 a)` and then less another `1e12 a`.
     fn less(&self, k: f64, other: &Vector) -> Option<Vector> {
-        let most = i64::from(i32::MAX);
-        if k.is_nan() || k.abs() > most as f64 {
+        const MOST: i64 = 1 << f64::MANTISSA_DIGITS;
+        if k.is_nan() || k.abs() > MOST as f64 {
             return None;
         }
         let mut out = *self;
         for a in 0..3 {
             out.v[a] -= k * other.v[a];
-            out.turn[a] -= k as i64 * other.turn[a];
-            if out.turn[a].abs() > most {
+            let more = (k as i64).checked_mul(other.turn[a])?;
+            out.turn[a] = out.turn[a].checked_sub(more)?;
+            if !(-MOST..=MOST).contains(&out.turn[a]) {
                 return None;
             }
         }
@@ -139,13 +300,29 @@ impl Vector {
     }
 }
 
+/// Replace two vectors by the shortest basis of their plane lattice: the
+/// longer less the multiple of the other nearest to it, until none gets
+/// shorter (Gauss).
+fn shorten_plane(rows: &mut [Vector; 2]) -> Option<()> {
+    loop {
+        rows.sort_by(|p, q| dot(p.v, p.v).total_cmp(&dot(q.v, q.v)));
+        let [u, v] = *rows;
+        let less = v.less((dot(u.v, v.v) / dot(u.v, u.v)).round(), &u)?;
+        if dot(less.v, less.v) >= dot(v.v, v.v) * GAIN {
+            return Some(());
+        }
+        rows[1] = less;
+    }
+}
+
+/// A gain below this is rounding, and could be taken back for ever.
+const GAIN: f64 = 1.0 - 1.0e-10;
+
 /// Replace the basis by a Minkowski-reduced one: the longest vector less
 /// the combination of the other two nearest to it, until none gets
 /// shorter (Nguyen and Stehlé, ACM Trans. Algorithms 5, 46, 2009). minimage
 /// has this reduction, without the whole numbers that turn a shift back.
 fn shorten(rows: &mut [Vector; 3]) -> Option<()> {
-    // A gain below this is rounding, and could be taken back for ever.
-    const GAIN: f64 = 1.0 - 1.0e-10;
     loop {
         rows.sort_by(|p, q| dot(p.v, p.v).total_cmp(&dot(q.v, q.v)));
         let [u, v, w] = *rows;
@@ -175,10 +352,48 @@ fn shorten(rows: &mut [Vector; 3]) -> Option<()> {
     }
 }
 
+/// `k[0] h[0] + k[1] h[1] + k[2] h[2]` as if in twice the precision, for
+/// long vectors that leave a short one (Ogita, Rump and Oishi, SIAM J. Sci.
+/// Comput. 26, 1955, 2005). No `k` passes 2^53.
+///
+/// The error of a product comes from halves and not from `mul_add`, which
+/// links a routine with FMA instructions into every build.
+fn whole_sum(k: [i64; 3], h: [[f64; 3]; 3]) -> [f64; 3] {
+    // The upper and the lower half of the digits (Dekker and Veltkamp).
+    let halves = |x: f64| {
+        let t = 134_217_729.0 * x;
+        let upper = t - (t - x);
+        (upper, x - upper)
+    };
+    std::array::from_fn(|c| {
+        let (mut sum, mut lost) = (0.0f64, 0.0f64);
+        for (k, row) in k.into_iter().zip(h) {
+            let k = k as f64;
+            let product = k * row[c];
+            let ((ku, kl), (xu, xl)) = (halves(k), halves(row[c]));
+            lost += ((ku * xu - product) + ku * xl + kl * xu) + kl * xl;
+            let next = sum + product;
+            let part = next - sum;
+            lost += (sum - (next - part)) + (product - part);
+            sum = next;
+        }
+        sum + lost
+    })
+}
+
 fn dot(p: [f64; 3], q: [f64; 3]) -> f64 {
     p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
 }
 
+fn cross(p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+    [
+        p[1] * q[2] - p[2] * q[1],
+        p[2] * q[0] - p[0] * q[2],
+        p[0] * q[1] - p[1] * q[0],
+    ]
+}
+
+#[cfg(test)]
 fn det(m: [[f64; 3]; 3]) -> f64 {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -190,7 +405,8 @@ mod tests {
     use super::*;
     use crate::pairs::{keep_half, pairs_within_columns};
     use crate::{
-        pairs_within, pairs_within_count, pairs_within_csr, PairColumns, PairCsr, PbcQuery, RowGrid,
+        pairs_within, pairs_within_count, pairs_within_csr, pairs_within_pbc, PairColumns, PairCsr,
+        PbcQuery, RowGrid,
     };
 
     fn random(seed: u64) -> impl FnMut() -> f64 {
@@ -253,7 +469,7 @@ mod tests {
             let cell = Cell::from_vectors(rows[0], rows[1], rows[2], [1.0, -2.0, 0.5]).unwrap();
             let volume = det(rows).abs();
             let excess = |cell: &Cell| volume / cell.widths().iter().product::<f64>();
-            let Some(basis) = Basis::of_slanted(&cell, 6.0) else {
+            let Some(basis) = Basis::of_slanted(&cell, 6.0).unwrap() else {
                 assert!(cell.is_ortho() || excess(&cell) < SLANTED * (1.0 + 1e-9));
                 continue;
             };
@@ -290,7 +506,7 @@ mod tests {
                 [0.0; 3],
             )
             .unwrap();
-            assert!(Basis::of_slanted(&cell, 6.0).is_none(), "{tilt}");
+            assert!(Basis::of_slanted(&cell, 6.0).unwrap().is_none(), "{tilt}");
         }
     }
 
@@ -299,8 +515,8 @@ mod tests {
     fn a_flat_lattice_is_kept() {
         let flat = [[13.0, 0.0, 0.0], [4.4, 12.2, 0.0], [22.3, 6.7, 1.0e-7]];
         let cell = Cell::from_vectors(flat[0], flat[1], flat[2], [0.0; 3]).unwrap();
-        assert!(Basis::of_slanted(&cell, 2.6).is_none());
-        assert!(Basis::of_slanted(&cell, 0.1).is_some());
+        assert!(Basis::of_slanted(&cell, 2.6).unwrap().is_none());
+        assert!(Basis::of_slanted(&cell, 0.1).unwrap().is_some());
     }
 
     fn combine(k: [i64; 3], h: [[f64; 3]; 3]) -> [f64; 3] {
@@ -326,10 +542,15 @@ mod tests {
         short: [[f64; 3]; 3],
         back: [[i64; 3]; 3],
         cutoff: f64,
+        periodic: [bool; 3],
     ) -> Option<Vec<(Entry, f64)>> {
-        let cell = Cell::from_vectors(short[0], short[1], short[2], [0.0; 3]).unwrap();
-        // Two atoms are up to three cells apart.
-        let far = cell.widths().map(|w| (cutoff / w).ceil() as i64 + 3);
+        let widths = cell_for_pbc(short, [0.0; 3], periodic).unwrap().widths();
+        // Two atoms are up to three cells apart, and more along an axis when
+        // the open one leans over it.
+        let slab = 3 * i64::from(periodic != [true; 3]);
+        let far: [i64; 3] = std::array::from_fn(|a| {
+            i64::from(periodic[a]) * ((cutoff / widths[a]).ceil() as i64 + 3 + slab)
+        });
         let mut rows = Vec::new();
         for (i, p) in xyz.iter().enumerate() {
             for (j, q) in xyz.iter().enumerate() {
@@ -382,7 +603,7 @@ mod tests {
             let short = lattice(edge, tilt, &mut next);
             let (rows, back) = slant(short, [20.0, 60.0][case % 2], 2 + case % 2, &mut next);
             let cell = Cell::from_vectors(rows[0], rows[1], rows[2], [0.0; 3]).unwrap();
-            if Basis::of_slanted(&cell, 6.0).is_none() {
+            if Basis::of_slanted(&cell, 6.0).unwrap().is_none() {
                 continue;
             }
             // Some frames keep every atom in the short cell, some do not.
@@ -394,7 +615,7 @@ mod tests {
                     std::array::from_fn(|c| (0..3).map(|r| s[r] * short[r][c]).sum())
                 })
                 .collect();
-            let Some(full) = brute(&xyz, short, back, cutoff) else {
+            let Some(full) = brute(&xyz, short, back, cutoff, [true; 3]) else {
                 continue;
             };
             compared += 1;
@@ -452,6 +673,165 @@ mod tests {
             }
         }
         assert!(compared > 60, "{compared}");
+    }
+
+    /// The same with one and two open axes, up to slants whose shifts leave
+    /// little of an `i32`. A row of an open axis can be anything.
+    #[test]
+    fn a_slanted_cell_with_open_axes_has_the_pairs_of_its_lattice() {
+        let mut next = random(0x1234_5678_9abc_def1);
+        let (mut slanted, mut compared) = (0, 0);
+        for case in 0..240 {
+            let axis = case % 3;
+            let mut periodic = [true; 3];
+            periodic[axis] = false;
+            // One case in four has a single periodic axis.
+            if case % 4 == 3 {
+                periodic = periodic.map(|on| !on);
+            }
+            let tilt = if case % 5 == 0 { 0.0 } else { 0.6 };
+            let edge = [3.0, 4.0, 9.0][case / 3 % 3];
+            let n = [1, 5, 24][case / 3 % 3];
+            let cutoff = 3.0 + 3.0 * next();
+            // Whole eighths, so that a long vector is a double.
+            let short = lattice(edge, tilt, &mut next);
+            let short = short.map(|row| row.map(|x| (x * 8.0).round() / 8.0));
+            let (most, times) = [(20.0, 3), (1000.0, 2), (5.0e8, 1)][case / 9 % 3];
+            let (mut rows, mut back) = (short, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+            let on: Vec<usize> = (0..3).filter(|&a| periodic[a]).collect();
+            for t in 0..if on.len() == 2 { times } else { 0 } {
+                let (to, from) = (on[(case + t) % 2], on[(case + t + 1) % 2]);
+                let k = ((2.0 * next() - 1.0) * most).round();
+                for c in 0..3 {
+                    rows[to][c] += k * rows[from][c];
+                    back[c][from] -= k as i64 * back[c][to];
+                }
+            }
+            for a in (0..3).filter(|&a| !periodic[a]) {
+                rows[a] = std::array::from_fn(|c| rows[a][c] + 7.0 * rows[on[0]][c]);
+            }
+            let cell = Cell::from_vectors(rows[0], rows[1], rows[2], [0.0; 3]).unwrap();
+            let binned = cell_for_pbc(cell.h(), [0.0; 3], periodic).unwrap();
+            slanted += usize::from(Basis::of_axes(&binned, periodic, cutoff).unwrap().is_some());
+            let spread = if case % 2 == 0 { 1.0 } else { 3.0 };
+            let xyz: Vec<[f64; 3]> = (0..n)
+                .map(|_| {
+                    let s: [f64; 3] =
+                        std::array::from_fn(|_| spread * next() - 0.5 * (spread - 1.0));
+                    std::array::from_fn(|c| (0..3).map(|r| s[r] * short[r][c]).sum())
+                })
+                .collect();
+            let Some(full) = brute(&xyz, short, back, cutoff, periodic) else {
+                continue;
+            };
+            compared += 1;
+            let half: Vec<_> = full
+                .iter()
+                .copied()
+                .filter(|&((i, j, s), _)| keep_half(i, j, s))
+                .collect();
+            for (one_side, want) in [(false, &full), (true, &half)] {
+                let query = PbcQuery::new(periodic, cutoff).half(one_side);
+                let what = format!("case {case} half {one_side}");
+                let got = pairs_within_pbc(&xyz, &cell, &query).unwrap();
+                let got = got.iter().map(|p| ((p.i, p.j, p.shift), p.dist2));
+                assert_rows(got.collect(), want, &what);
+
+                let grid = RowGrid::build(&xyz, &cell, &query).unwrap();
+                let mut got = Vec::new();
+                grid.for_rows_by_index(0..n, one_side, |row| {
+                    let t = combine(row.shift.map(i64::from), rows);
+                    for k in 0..3 {
+                        let d = xyz[row.j][k] + t[k] - xyz[row.i][k];
+                        assert!((d - row.vector[k]).abs() < 1e-5, "{what}, vector");
+                    }
+                    got.push(((row.i, row.j, row.shift), row.dist2));
+                })
+                .unwrap();
+                assert!(got.windows(2).all(|two| two[0].0 < two[1].0), "{what}");
+                assert_rows(got, want, &what);
+
+                let mut csr = PairCsr::default();
+                pairs_within_csr(&xyz, &cell, &query, false, &mut csr).unwrap();
+                let mut want: Vec<_> = want.iter().map(|&((i, j, _), _)| (i, j)).collect();
+                want.retain(|&(i, j)| i != j);
+                want.dedup();
+                let got: Vec<_> = (0..n)
+                    .flat_map(|i| {
+                        let row = csr.offsets[i] as usize..csr.offsets[i + 1] as usize;
+                        csr.cols[row].iter().map(move |&j| (i, j as usize))
+                    })
+                    .collect();
+                assert_eq!(got, want, "{what}, csr");
+            }
+        }
+        assert!(slanted > 150 && compared > 220, "{slanted} {compared}");
+    }
+
+    /// Four atoms in a cube of 5 with c open, and in its cells with
+    /// `b + k a` and then `a + k b`.
+    #[test]
+    fn an_open_axis_has_the_same_count_at_every_slant() {
+        let xyz = [
+            [0.5, 0.5, 0.5],
+            [3.0, 1.0, 2.0],
+            [1.5, 4.0, 3.0],
+            [4.0, 3.0, 4.5],
+        ];
+        let mut counts = [0.0, 30.0, 200.0, 1.0e3, 5.0e3].map(|k: f64| {
+            let b = [5.0 * k, 5.0, 0.0];
+            let a = [5.0 + k * b[0], k * b[1], 0.0];
+            let cell = Cell::from_vectors(a, b, [0.0, 0.0, 5.0], [0.0; 3]).unwrap();
+            let query = PbcQuery::new([true, true, false], 9.0);
+            pairs_within_pbc(&xyz, &cell, &query).unwrap().len()
+        });
+        assert!(counts[0] > 100);
+        counts.sort_unstable();
+        assert_eq!(counts[0], counts[4]);
+    }
+
+    /// Whole numbers past `i32` on the way to short vectors are no fault, and
+    /// a shift past it is not taken for too many images.
+    #[test]
+    fn the_shifts_of_the_caller_bound_the_slant() {
+        let xyz = [[0.5, 0.5, 0.5], [3.0, 2.0, 1.0]];
+        let count = |rows: [[f64; 3]; 3]| {
+            let cell = Cell::from_vectors(rows[0], rows[1], rows[2], [0.0; 3]).unwrap();
+            pairs_within_count(&xyz, &cell, 5.0, None, None, false)
+        };
+        let (a, b, c) = ([4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]);
+        let add = |p: [f64; 3], k: f64, q: [f64; 3]| std::array::from_fn(|i| p[i] + k * q[i]);
+        let k = 1.0e6;
+        let want = count([a, b, c]).unwrap();
+        // b = b' - k a and c = c' - k b'.
+        let slanted = add(b, k, a);
+        assert_eq!(count([a, slanted, add(c, k, slanted)]), Ok(want));
+        // b = b' - k a' + k^2 b'.
+        assert_eq!(
+            count([add(a, k, slanted), slanted, c]),
+            Err(Error::Overflow)
+        );
+        // Three slants of 1e6 are past the digits of a double.
+        let (a, b, c) = ([4.1, 0.0, 0.3], [0.7, 3.9, 0.0], [0.0, 0.2, 4.3]);
+        let b = add(b, k, a);
+        let c = add(c, k, b);
+        assert_eq!(count([add(a, k, c), b, c]), Err(Error::Overflow));
+    }
+
+    /// Long vectors that cancel leave the short one without their rounding.
+    #[test]
+    fn a_whole_sum_keeps_the_short_vector() {
+        let rows = [[1.0e9 / 3.0, 0.1, 0.0], [1.0 / 3.0, 0.7, 0.0], [0.0; 3]];
+        let k = -999_999_999i64;
+        // The rational value of the rows, in 128-bit whole numbers of 2^-56.
+        let exact = |c: usize| {
+            let whole = |x: f64| (x * 2.0f64.powi(56)) as i128;
+            let sum = whole(rows[0][c]) + i128::from(k) * whole(rows[1][c]);
+            sum as f64 * 2.0f64.powi(-56)
+        };
+        let got = whole_sum([1, k, 0], rows);
+        assert_eq!(got[0], exact(0));
+        assert_eq!(got[1], exact(1));
     }
 
     /// 4,000 atoms: the pair list of this cell took more than 9 GB.

@@ -295,6 +295,17 @@ impl RowGrid {
     /// [`pairs_within_pbc`](crate::pairs_within_pbc) for the same
     /// arguments, less the ones that only a row buffer can raise.
     pub fn build(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Self, Error> {
+        Self::build_for(xyz, cell.h(), cell, query)
+    }
+
+    /// [`RowGrid::build`] with the shifts counted along `given`, the vectors
+    /// `cell` was built from.
+    pub(crate) fn build_for(
+        xyz: &[[f64; 3]],
+        given: [[f64; 3]; 3],
+        cell: &Cell,
+        query: &PbcQuery<'_>,
+    ) -> Result<Self, Error> {
         let mut grid = RowGrid {
             points: 0,
             cutoff: query.cutoff,
@@ -302,7 +313,7 @@ impl RowGrid {
             periodic: query.periodic,
             kind: Rows::Empty,
         };
-        grid.update(xyz, cell, query)?;
+        grid.update_for(xyz, given, cell, query)?;
         Ok(grid)
     }
 
@@ -314,6 +325,18 @@ impl RowGrid {
     pub fn update(
         &mut self,
         xyz: &[[f64; 3]],
+        cell: &Cell,
+        query: &PbcQuery<'_>,
+    ) -> Result<(), Error> {
+        self.update_for(xyz, cell.h(), cell, query)
+    }
+
+    /// [`RowGrid::update`] with the shifts counted along `given`, the
+    /// vectors `cell` was built from.
+    pub(crate) fn update_for(
+        &mut self,
+        xyz: &[[f64; 3]],
+        given: [[f64; 3]; 3],
         cell: &Cell,
         query: &PbcQuery<'_>,
     ) -> Result<(), Error> {
@@ -334,12 +357,12 @@ impl RowGrid {
             if periodic_face_collapsed(cell, query.periodic) {
                 return Err(Error::Degenerate);
             }
-            match PeriodicRows::build(xyz, cell, query, slot_of, bin_of)? {
+            match PeriodicRows::build(xyz, given, cell, query, slot_of, bin_of)? {
                 Some(rows) => Rows::Periodic(Box::new(rows)),
                 None => Rows::Empty,
             }
         } else {
-            match MixedRows::build(xyz, cell, query)? {
+            match MixedRows::build(xyz, given, cell, query)? {
                 Some(rows) => Rows::Mixed(Box::new(rows)),
                 None => Rows::Empty,
             }
@@ -1002,6 +1025,7 @@ impl PeriodicRows {
     /// buffers to reuse.
     fn build(
         xyz: &[[f64; 3]],
+        given: [[f64; 3]; 3],
         cell: &Cell,
         query: &PbcQuery<'_>,
         mut slot_of: Vec<u32>,
@@ -1016,7 +1040,7 @@ impl PeriodicRows {
         } else {
             query.cutoff
         };
-        let basis = Basis::of_slanted(cell, cutoff);
+        let basis = Basis::of(given, cell, [true; 3], cutoff)?;
         let cell = basis.as_ref().map_or(cell, |b| &b.cell);
         // Only the bins can use the pool, from so many atoms on.
         let work = if n < knobs::grid_atoms() {
@@ -1026,7 +1050,7 @@ impl PeriodicRows {
         };
         let binned = in_pool(work, || {
             bin_atoms(xyz, cell, cutoff, query.mask, query.cell_hint, true)
-        })?;
+        })??;
         let Some(mut binned) = binned else {
             return Ok(None);
         };

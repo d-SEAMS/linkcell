@@ -16,7 +16,8 @@ pub enum Error {
     /// in the cube of its length unit, and every face width positive. A
     /// negative edge of a diagonal cell is its length: the cell stores
     /// the vector with a positive diagonal entry, which spans the same
-    /// lattice, and shifts count that vector.
+    /// lattice, and shifts count that vector. The C calls take the nine
+    /// numbers of an `lc_cell` and count the vectors in it as given.
     BadBox,
     /// `n == 0` or the point list is empty. Not a buffer-size mismatch.
     Empty,
@@ -49,6 +50,11 @@ pub enum Error {
     /// memory: its size exceeds the address space, or the allocator
     /// refused it.
     OutOfMemory,
+    /// The system refused a thread of the default pool, so a search long
+    /// enough to need the pool did not run. The pool is tried once in a
+    /// process. A short search, and one on the calling thread alone, still
+    /// runs.
+    NoThreads,
     /// A periodic face width is zero or non-finite.
     ///
     /// A positive finite width is not this error. The image count
@@ -135,6 +141,7 @@ impl fmt::Display for Error {
             Error::BadNdMinPts => write!(f, "min_pts must be at least 1"),
             Error::TooManyImages => write!(f, "periodic image count exceeds 2^24"),
             Error::OutOfMemory => write!(f, "a buffer of the search does not fit in memory"),
+            Error::NoThreads => write!(f, "the threads of the pool cannot start"),
             Error::Degenerate => {
                 write!(
                     f,

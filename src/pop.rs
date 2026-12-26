@@ -115,10 +115,12 @@ pub fn prepare() {
     }
     #[cfg(feature = "parallel")]
     {
-        rayon::broadcast(|_| {
-            let _ = IN_POOL.try_with(|cell| cell.set(true));
-            let _ = slot();
-        });
+        if crate::pool::usable() {
+            rayon::broadcast(|_| {
+                let _ = IN_POOL.try_with(|cell| cell.set(true));
+                let _ = slot();
+            });
+        }
         NTHREADS.store(crate::pool_width(), Ordering::Relaxed);
     }
     #[cfg(not(feature = "parallel"))]

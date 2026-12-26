@@ -12,8 +12,8 @@ use dlpk::sys::{
 use dlpk::DLPackTensor;
 use linkcell::{
     cell_graph, cell_grid, halo, halo_width, knearest_into_d2, knearest_into_many, lc_cell,
-    pairs_open, pairs_within_columns, pairs_within_pbc, partition, stencil_builds, Cell, Method,
-    NeighborCalc, PairColumns, PartRequest, PbcQuery, VesinOptions,
+    pairs_open, pairs_within_columns, pairs_within_pbc, partition, shifts_as_given, stencil_builds,
+    Cell, Method, NeighborCalc, PairColumns, PartRequest, PbcQuery, VesinOptions,
 };
 use ndarray::{Array1, Array2, Array3};
 
@@ -362,6 +362,11 @@ pub(crate) fn parse_cell(buf: &HostF64) -> PyResult<(Cell, lc_cell)> {
     Ok((cell, raw))
 }
 
+/// The lattice rows as the caller gave them, which `S` is counted along.
+fn vectors(c: &lc_cell) -> [[f64; 3]; 3] {
+    [[c.ax, c.ay, c.az], [c.bx, c.by, c.bz], [c.cx, c.cy, c.cz]]
+}
+
 fn to_pydlpack<A>(py: Python<'_>, arr: A) -> PyResult<Py<PyAny>>
 where
     DLPackTensor: TryFrom<A>,
@@ -508,7 +513,7 @@ fn pairs_within_py<'py>(
         ));
     }
     let cell_buf = take_f64(cell)?;
-    let (sim, _) = parse_cell(&cell_buf)?;
+    let (sim, given) = parse_cell(&cell_buf)?;
     let xyz_buf = take_f64(xyz)?;
     let (pts, n, n_frames) = parse_xyz(&xyz_buf)?;
     if n_frames != 1 {
@@ -531,7 +536,8 @@ fn pairs_within_py<'py>(
             hint,
             half,
             &mut cols,
-        )
+        )?;
+        shifts_as_given(vectors(&given), &sim, half, &mut cols)
     })
     .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let n_pairs = cols.len();
@@ -925,10 +931,12 @@ fn pairs_within_pbc_py<'py>(
         ));
     }
     let cell_buf = take_f64(cell)?;
-    let sim = match parse_cell(&cell_buf) {
-        Ok((sim, _)) => sim,
+    let (sim, given) = match parse_cell(&cell_buf) {
+        Ok((sim, given)) => (sim, vectors(&given)),
         Err(_) if periodic == [false, false, false] => {
-            Cell::ortho(1.0, 1.0, 1.0).map_err(|e| PyValueError::new_err(e.to_string()))?
+            let unit =
+                Cell::ortho(1.0, 1.0, 1.0).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            (unit, unit.h())
         }
         Err(err) => return Err(err),
     };
@@ -946,7 +954,10 @@ fn pairs_within_pbc_py<'py>(
     let rows = py
         .detach(|| pairs_within_pbc(&pts, &sim, &query))
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-    pack_columns(py, columns_of(rows)?)
+    let mut cols = columns_of(rows)?;
+    shifts_as_given(given, &sim, half, &mut cols)
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    pack_columns(py, cols)
 }
 
 /// Partner stencils built in this process. A reused stencil does not count.
@@ -1040,7 +1051,8 @@ impl PyNeighborList {
             ));
         }
         let cell_buf = take_f64(cell)?;
-        let (cell, _) = parse_cell(&cell_buf)?;
+        let (cell, given) = parse_cell(&cell_buf)?;
+        let given = vectors(&given);
         let opt = VesinOptions::cpu(
             self.cutoff,
             self.full,
@@ -1051,7 +1063,7 @@ impl PyNeighborList {
             quantities.contains('D'),
         )
         .sorted(self.sorted);
-        py.detach(|| self.calc.compute(&pts, &cell, periodic, opt))
+        py.detach(|| self.calc.compute_for(&pts, given, &cell, periodic, opt))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         let mut out = Vec::new();
         for letter in quantities.chars() {
