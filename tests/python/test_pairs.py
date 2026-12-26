@@ -488,7 +488,10 @@ with warnings.catch_warnings(record=True) as seen:
 def _beside_minimage(call, *lines):
     body = "".join(f"    {line}\n" for line in lines)
     run = subprocess.run(
-        [sys.executable, "-c", _WARNS + body, call], capture_output=True, text=True, check=False
+        [sys.executable, "-I", "-c", _WARNS + body, call],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert run.returncode == 0, run.stderr
 
