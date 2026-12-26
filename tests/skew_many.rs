@@ -51,8 +51,8 @@ fn a_skewed_basis_of_two_thousand_atoms_uses_the_short_vector_search() {
             .filter(|&(i, j, s, _)| !half || keep_half(i, j, s))
             .collect();
         let mut have: Vec<_> = got.iter().map(|p| (p.i, p.j, p.shift, p.dist2)).collect();
-        expect.sort_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
-        have.sort_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
+        expect.sort_by_key(|x| (x.0, x.1, x.2));
+        have.sort_by_key(|x| (x.0, x.1, x.2));
         assert_eq!(have.len(), expect.len(), "half {half}");
         assert!(have.iter().any(|row| row.2[0].abs() > 1_000), "half {half}");
         let mut worst = 0.0_f64;
