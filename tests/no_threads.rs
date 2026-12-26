@@ -135,10 +135,14 @@ fn csr(xyz: &[[f64; 3]], cell: &lc_cell) -> c_int {
     }
 }
 
-fn nearest(xyz: &[[f64; 3]], cell: &lc_cell) -> c_int {
+/// The code and the neighbours of `lc_knearest`.
+fn nearest(xyz: &[[f64; 3]], cell: &lc_cell) -> (c_int, Vec<c_int>) {
     let mut out = vec![-1; 4 * xyz.len()];
     let (n, none) = (xyz.len(), ptr::null());
-    unsafe { linkcell::lc_knearest(xyz.as_ptr().cast(), n, cell, 4, none, 0.0, out.as_mut_ptr()) }
+    let rc = unsafe {
+        linkcell::lc_knearest(xyz.as_ptr().cast(), n, cell, 4, none, 0.0, out.as_mut_ptr())
+    };
+    (rc, out)
 }
 
 /// The status of a row grid of the points.
@@ -191,6 +195,8 @@ fn a_program_without_threads_goes_on() {
     let want = pairs(xyz, &large, [1; 3], 0);
     let open = pairs(xyz, &large, [1, 1, 0], 0);
     let short = pairs(&few, &small, [1; 3], 0);
+    let near = nearest(xyz, &large);
+    assert_eq!(near.0, 0);
     assert!(want.0 == 0 && open.0 == 0 && short.0 == 0 && short.1 > 0);
 
     REFUSE.store(true, SeqCst);
@@ -211,8 +217,16 @@ fn a_program_without_threads_goes_on() {
     assert!(ASKED.load(SeqCst) > 0);
     assert_ne!(csr(xyz, &large), 0);
     assert_eq!(message(), refused);
-    assert_ne!(nearest(xyz, &large), 0);
+    assert_ne!(nearest(&few, &small).0, 0);
     assert_eq!(message(), refused);
+    // With OpenMP a large k-nearest search has a team of its own, not the
+    // pool, and goes on with this thread when the team cannot start.
+    if cfg!(linkcell_openmp) {
+        assert_eq!(nearest(xyz, &large), near);
+    } else {
+        assert_ne!(nearest(xyz, &large).0, 0);
+        assert_eq!(message(), refused);
+    }
     assert_eq!(grid(xyz, &large), linkcell::LC_STATUS_NO_THREADS);
     assert_eq!(message(), refused);
     let cell = linkcell::Cell::ortho(large.ax, large.by, large.cz).unwrap();
@@ -234,7 +248,7 @@ fn a_program_without_threads_goes_on() {
         assert_eq!(pairs(xyz, &large, [1; 3], want.1), want, "{threads}");
         assert_eq!(pairs(xyz, &large, [1, 1, 0], 0), open, "{threads}");
         assert_eq!(csr(xyz, &large), 0, "{threads}");
-        assert_eq!(nearest(xyz, &large), 0, "{threads}");
+        assert_eq!(nearest(xyz, &large), near, "{threads}");
         assert_eq!(grid(xyz, &large), 0, "{threads}");
         slabs();
     }

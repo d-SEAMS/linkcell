@@ -25,39 +25,6 @@ pub(crate) fn check() -> Result<(), Error> {
     }
 }
 
-/// [`Error::NoThreads`] when the system refuses an OpenMP team of `width`.
-///
-/// libgomp ends the process when it is refused a thread, and no call of it
-/// asks first. So this starts as many threads, which end again, before the
-/// first team and before a wider one. The team is not one of rayon's, and
-/// its caller does not start rayon's pool.
-#[cfg(linkcell_openmp)]
-pub(crate) fn check_team(width: usize) -> Result<(), Error> {
-    use std::sync::{Mutex, PoisonError, RwLock};
-    // The stack libgomp's threads have by default.
-    const STACK: usize = 8 << 20;
-    static STARTED: Mutex<usize> = Mutex::new(1);
-    // Callers that ask at once try one after the other.
-    let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
-    if width <= *started {
-        return Ok(());
-    }
-    // All of them have to exist at the same time.
-    let gate = RwLock::new(());
-    let all = std::thread::scope(|scope| {
-        let _shut = gate.write();
-        (1..width).all(|_| {
-            let thread = std::thread::Builder::new().stack_size(STACK);
-            thread.spawn_scoped(scope, || drop(gate.read())).is_ok()
-        })
-    });
-    if !all {
-        return Err(Error::NoThreads);
-    }
-    *started = width;
-    Ok(())
-}
-
 fn started() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
     *STARTED.get_or_init(start)
