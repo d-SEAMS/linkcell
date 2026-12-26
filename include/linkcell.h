@@ -135,12 +135,6 @@
 #define LC_STATUS_OUT_OF_MEMORY 9
 
 /**
- * The rounding of the cell and of the positions leaves the nearest
- * image undecided. The cell itself is usable.
- */
-#define LC_STATUS_UNDECIDED 10
-
-/**
  * A coordinate or an image offset does not fit a bin index: points too
  * far apart. A host can still take every pair as a candidate.
  */
@@ -182,6 +176,12 @@
  * than the caps allow.
  */
 #define LC_STATUS_TOO_MANY_IMAGES 4
+
+/**
+ * The rounding of the cell and of the positions leaves the nearest
+ * image undecided. The cell itself is usable.
+ */
+#define LC_STATUS_UNDECIDED 10
 
 /**
  * The call needs something this library does not have: a capability
