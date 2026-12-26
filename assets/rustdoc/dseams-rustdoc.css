@@ -480,6 +480,14 @@ body.rustdoc.src {
   padding-top: var(--ds-family-h);
 }
 
+/* Keep line numbers and code together when a source line is wider than the page. */
+body.rustdoc.src #main-content > .example-wrap {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 body.rustdoc.src #sidebar-button {
   top: calc(var(--ds-family-h) + 8px);
 }
