@@ -51,7 +51,9 @@ def current_title(text: str, root: Path, page: Path) -> str:
 
 
 def tags(title: str, description: str, page_url: str) -> str:
-    esc = lambda value: html.escape(value, quote=True)
+    def esc(value: str) -> str:
+        return html.escape(value, quote=True)
+
     data = {
         "@context": "https://schema.org",
         "@graph": [
