@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OmniPotentRPC/rgsafemath
-          ref: e2b4be1aaa716e4ac353f0fc73e4ff91c80e68d1 # rgsafemath 0.14.0
+          ref: f42c0948005dfa9e6150cbfe87b51af55e01d46f # rgsafemath 0.14.0
           path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
