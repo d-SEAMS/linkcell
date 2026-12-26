@@ -260,7 +260,7 @@ pub(crate) fn install<R>(width: usize, spawn: Spawn<'_>, body: impl FnOnce() -> 
 }
 
 /// Whether a caller on this thread chose the workers with [`install`].
-#[cfg(linkcell_openmp)]
+#[cfg(feature = "parallel")]
 pub(crate) fn installed() -> bool {
     INSTALLED
         .try_with(|slot| slot.get().is_some())
@@ -270,7 +270,8 @@ pub(crate) fn installed() -> bool {
 /// Workers and pool for a search on this thread: the ones [`install`]
 /// set, or else the current Rayon pool.
 ///
-/// Width 1 and no pool when the slot has already been destroyed.
+/// Width 1 and no pool when the slot has already been destroyed, or when
+/// the threads of the Rayon pool cannot start.
 pub(crate) fn with_current<R>(body: impl FnOnce(usize, Option<Spawn<'_>>) -> R) -> R {
     match INSTALLED.try_with(|slot| slot.get()) {
         Ok(Some((width, spawn))) => {
@@ -282,6 +283,9 @@ pub(crate) fn with_current<R>(body: impl FnOnce(usize, Option<Spawn<'_>>) -> R) 
         Ok(None) => {
             #[cfg(feature = "parallel")]
             {
+                if !crate::pool::usable() {
+                    return body(1, None);
+                }
                 let spawn = |job: Box<dyn FnOnce() + Send + 'static>| rayon::spawn(job);
                 body(rayon::current_num_threads(), Some(&spawn))
             }

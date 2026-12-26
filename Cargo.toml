@@ -75,8 +75,16 @@ name = "allocator"
 harness = false
 
 [[test]]
+name = "count_only"
+required-features = ["capi"]
+
+[[test]]
 name = "negative_edges"
 required-features = ["capi"]
+
+[[test]]
+name = "no_threads"
+required-features = ["capi", "parallel"]
 
 [[test]]
 name = "one_thread"

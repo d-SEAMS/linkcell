@@ -830,6 +830,9 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
         if self.space.dims() == 0 || !queries.len().is_multiple_of(self.space.dims()) {
             return Err(Error::BadDimensions);
         }
+        if !crate::pool::usable() {
+            return Err(Error::NoThreads);
+        }
         let d = self.space.dims();
         queries
             .par_chunks(d)
@@ -865,6 +868,9 @@ impl<S: Space + Sync, M: Metric + Sync> VpTreeIndex<S, M> {
         use rayon::prelude::*;
         if self.space.dims() == 0 || !queries.len().is_multiple_of(self.space.dims()) {
             return Err(Error::BadDimensions);
+        }
+        if !crate::pool::usable() {
+            return Err(Error::NoThreads);
         }
         let d = self.space.dims();
         queries
@@ -1015,6 +1021,7 @@ impl<S: Space + Sync, M: Metric + Sync> NeighbourIndex for VpTreeIndex<S, M> {
                 Ok(out)
             } else {
                 use rayon::prelude::*;
+                crate::pool::check()?;
                 let nested: Vec<Vec<PairHit>> = (0..self.space.len())
                     .into_par_iter()
                     .map(|i| -> Result<Vec<PairHit>, Error> {

@@ -50,6 +50,11 @@ pub enum Error {
     /// memory: its size exceeds the address space, or the allocator
     /// refused it.
     OutOfMemory,
+    /// The system refused a thread of the default pool, so a search long
+    /// enough to need the pool did not run. The pool is tried once in a
+    /// process. A short search, and one on the calling thread alone, still
+    /// runs.
+    NoThreads,
     /// A periodic face width is zero or non-finite.
     ///
     /// A positive finite width is not this error. The image count
@@ -132,6 +137,7 @@ impl fmt::Display for Error {
             Error::BadNdMinPts => write!(f, "min_pts must be at least 1"),
             Error::TooManyImages => write!(f, "periodic image count exceeds 2^24"),
             Error::OutOfMemory => write!(f, "a buffer of the search does not fit in memory"),
+            Error::NoThreads => write!(f, "the threads of the pool cannot start"),
             Error::Degenerate => {
                 write!(
                     f,

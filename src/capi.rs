@@ -8,6 +8,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::open_cell::{Dest, OpenRows};
+use crate::pairs::Count;
+use crate::tally::Tally;
 use crate::{Cell, Error, NeighbourIndex};
 
 /// How many Rayon threads the next search should use. Zero is unset: the
@@ -77,13 +79,13 @@ pub(crate) fn on_pool<R: Send>(n: usize, work: impl FnOnce() -> R + Send) -> R {
             Some(pool) => *guard = Some(Slot { n, pool }),
             None => {
                 drop(guard);
-                return work();
+                return crate::run_on_caller(work);
             }
         }
     }
     let Some(slot) = guard.as_ref() else {
         drop(guard);
-        return work();
+        return crate::run_on_caller(work);
     };
     // The host can call while its Rayon thread-local latch is being destroyed.
     // Wait on the scope's latch and run the search on the selected pool.
@@ -141,6 +143,12 @@ fn with_team<R>(work: impl FnOnce() -> R) -> R {
 /// starts no thread. `n < 0` selects one thread. With more threads, a
 /// cutoff search that is too short to pay for waking them still runs on
 /// the calling thread. The rows do not depend on it.
+///
+/// With the width unset, a search that needs threads the system refuses
+/// returns nonzero with "the threads of the pool cannot start" in
+/// `lc_last_error`, or `LC_STATUS_NO_THREADS` from a row-grid call. The
+/// default pool is tried once in a process. A chosen width whose threads
+/// cannot start runs on the calling thread.
 #[no_mangle]
 pub extern "C" fn lc_set_threads(n: c_int) {
     let n = if n < 0 { 1 } else { n as usize };
@@ -148,6 +156,7 @@ pub extern "C" fn lc_set_threads(n: c_int) {
 }
 
 /// Width selected by [`lc_set_threads`], or the global pool when unset.
+/// One when the threads of the global pool cannot start.
 #[no_mangle]
 pub extern "C" fn lc_num_threads() -> c_int {
     let n = WANTED_THREADS.load(Ordering::Relaxed);
@@ -158,11 +167,16 @@ pub extern "C" fn lc_num_threads() -> c_int {
     }
 }
 
-/// Width of the global Rayon pool, or one thread without `parallel`.
+/// Width of the global Rayon pool. One thread without `parallel`, or when
+/// the threads of that pool cannot start.
 fn default_width() -> usize {
     #[cfg(feature = "parallel")]
     {
-        rayon::current_num_threads()
+        if crate::pool::usable() {
+            rayon::current_num_threads()
+        } else {
+            1
+        }
     }
     #[cfg(not(feature = "parallel"))]
     {
@@ -263,7 +277,8 @@ pub extern "C" fn lc_for_slabs(
         #[cfg(not(feature = "parallel"))]
         call(0, n);
         #[cfg(feature = "parallel")]
-        if WANTED_THREADS.load(Ordering::Relaxed) <= 1 {
+        if WANTED_THREADS.load(Ordering::Relaxed) <= 1 || rayon::current_thread_index().is_none() {
+            // One thread was asked for, or no pool could be made.
             call(0, n);
         } else {
             rayon::broadcast(move |worker| {
@@ -1082,7 +1097,10 @@ pub unsafe extern "C" fn lc_knearest_csr(
 /// The next call on that thread takes it when every input is the same
 /// bit for bit (`xyz`, the box, `cutoff`, `mask`, `cell_hint`, `half`)
 /// and writes the rows without searching again. Any other call drops
-/// it. A fill that writes does not keep anything.
+/// it. A fill that writes does not keep anything. A query that finds
+/// more pairs than fit in 32 MiB, and more than 512 for each point in
+/// the half list, only counts them, so its memory does not grow with
+/// the count, and the next call searches again.
 ///
 /// # Safety
 ///
@@ -1113,6 +1131,7 @@ pub unsafe extern "C" fn lc_pairs_within(
     // Safety: the caller gave `cap >= rows` slots in each buffer and
     // three times that in `out_shift`.
     let cols = ColumnOut(out_i, out_j, out_shift, out_d2);
+    let query = out_i.is_null() && out_j.is_null() && out_shift.is_null() && out_d2.is_null();
     let whole = !(out_i.is_null() || out_j.is_null() || out_shift.is_null() || out_d2.is_null());
     let fits = move |rows: usize| {
         whole
@@ -1125,7 +1144,11 @@ pub unsafe extern "C" fn lc_pairs_within(
         let (i, j, s, d) = cols.get();
         unsafe { found.write_columns(i, j, s, d) }
     };
-    let made = unsafe { pairs_call(xyz, n, simbox, cutoff, mask, cell_hint, half, fits, write) };
+    let made = unsafe {
+        pairs_call(
+            xyz, n, simbox, cutoff, mask, cell_hint, half, query, fits, write,
+        )
+    };
     let (key, found) = match made {
         Ok(v) => v,
         Err(code) => return code,
@@ -1134,7 +1157,6 @@ pub unsafe extern "C" fn lc_pairs_within(
     unsafe {
         *out_count = rows;
     }
-    let query = out_i.is_null() && out_j.is_null() && out_shift.is_null() && out_d2.is_null();
     if query {
         park(&key, found);
         clear_error();
@@ -1201,11 +1223,16 @@ pub unsafe extern "C" fn lc_pairs_within_rows(
         return fail_msg("null pointer");
     }
     let rows_out = RowOut(out);
-    let whole = !out.is_null();
+    let query = out.is_null();
+    let whole = !query;
     let fits = move |rows: usize| whole && cap >= rows;
     // Safety: the caller gave `cap >= rows` rows.
     let write = move |found: &crate::pairs::Found| unsafe { rows_out.write(found) };
-    let made = unsafe { pairs_call(xyz, n, simbox, cutoff, mask, cell_hint, half, fits, write) };
+    let made = unsafe {
+        pairs_call(
+            xyz, n, simbox, cutoff, mask, cell_hint, half, query, fits, write,
+        )
+    };
     let (key, found) = match made {
         Ok(v) => v,
         Err(code) => return code,
@@ -1214,7 +1241,7 @@ pub unsafe extern "C" fn lc_pairs_within_rows(
     unsafe {
         *out_count = rows;
     }
-    if out.is_null() {
+    if query {
         park(&key, found);
         clear_error();
         return 0;
@@ -1270,6 +1297,10 @@ pub const LC_STATUS_BAD_CUTOFF: i32 = 8;
 /// A buffer the call needs does not fit in memory. The geometry is
 /// valid.
 pub const LC_STATUS_OUT_OF_MEMORY: i32 = 9;
+/// The system refused a thread of the default pool, which the call
+/// needs. The geometry is valid, and the call can run after
+/// `lc_set_threads(1)`.
+pub const LC_STATUS_NO_THREADS: i32 = 10;
 /// A required pointer is null.
 pub const LC_STATUS_NULL: i32 = -1;
 /// A size-prefixed struct is smaller than the members the call reads.
@@ -1317,6 +1348,7 @@ fn row_fail(err: Error) -> i32 {
         Error::Overflow => LC_STATUS_OVERFLOW,
         Error::TooManyImages => LC_STATUS_TOO_MANY_IMAGES,
         Error::OutOfMemory => LC_STATUS_OUT_OF_MEMORY,
+        Error::NoThreads => LC_STATUS_NO_THREADS,
         Error::NonFinite => LC_STATUS_NON_FINITE,
         Error::BadBox | Error::Degenerate => LC_STATUS_BAD_CELL,
         Error::Empty => LC_STATUS_EMPTY,
@@ -2603,7 +2635,7 @@ pub struct lc_row_ops {
     /// bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
     /// `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
     /// `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
-    /// `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NULL`,
+    /// `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NO_THREADS`, `LC_STATUS_NULL`,
     /// `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
     /// `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a
     /// boundary or an open axis [`lc_caps`] reports as 0.
@@ -2869,7 +2901,9 @@ pub unsafe extern "C" fn lc_pairs_open(
 ///
 /// Null `out` is a count query. Otherwise `out` holds `cap` rows.
 /// A query or a short buffer keeps its rows on the calling thread for
-/// the next call with the same inputs bit for bit.
+/// the next call with the same inputs bit for bit. A query that finds
+/// very many rows only counts them, as in [`lc_pairs_within`], and the
+/// next call searches again.
 ///
 /// # Safety
 ///
@@ -2943,7 +2977,9 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
     };
     let list = if let Some(parked) = take_open(key) {
         // Safety: a non-null `out` is writable for `cap` rows.
-        unsafe { parked.fill(out, cap) };
+        if let Err(err) = unsafe { parked.fill(out, cap) } {
+            return fail(err);
+        }
         parked
     } else {
         let mask_vec: Option<Vec<bool>> = mask_raw.map(|m| m.iter().map(|&v| v != 0).collect());
@@ -2962,7 +2998,9 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
     let rows = list.len();
     unsafe { *out_count = rows };
     if out.is_null() {
-        park_open(key(), list);
+        if list.whole() {
+            park_open(key(), list);
+        }
         clear_error();
         return 0;
     }
@@ -2978,6 +3016,8 @@ pub unsafe extern "C" fn lc_pairs_within_pbc(
 enum OpenList {
     /// This many rows, all in the caller's buffer.
     Written(usize),
+    /// This many rows, too many for a query to keep.
+    Counted(usize),
     /// The rows of a cell with an open axis.
     Rows(Vec<lc_pair>),
     /// The hits of a fully periodic cell. No row is written before the
@@ -2988,9 +3028,18 @@ enum OpenList {
 impl OpenList {
     fn len(&self) -> usize {
         match self {
-            Self::Written(rows) => *rows,
+            Self::Written(rows) | Self::Counted(rows) => *rows,
             Self::Rows(rows) => rows.len(),
             Self::Hits(found) => found.rows(),
+        }
+    }
+
+    /// Whether a later call can take its rows from here.
+    fn whole(&self) -> bool {
+        match self {
+            Self::Written(_) | Self::Counted(_) => false,
+            Self::Rows(_) => true,
+            Self::Hits(found) => found.whole(),
         }
     }
 
@@ -2998,12 +3047,12 @@ impl OpenList {
     ///
     /// # Safety
     /// A non-null `out` is writable for `cap` rows.
-    unsafe fn fill(&self, out: *mut lc_pair, cap: usize) {
+    unsafe fn fill(&self, out: *mut lc_pair, cap: usize) -> Result<(), Error> {
         if out.is_null() || cap < self.len() {
-            return;
+            return Ok(());
         }
         match self {
-            Self::Written(_) => {}
+            Self::Written(_) | Self::Counted(_) => {}
             Self::Rows(rows) => unsafe {
                 std::ptr::copy_nonoverlapping(rows.as_ptr(), out, rows.len());
             },
@@ -3011,9 +3060,10 @@ impl OpenList {
                 let out = RowOut(out);
                 with_late_threads(move || {
                     crate::pairs::in_pool(found.writing(), move || unsafe { out.write(found) })
-                });
+                })?;
             }
         }
+        Ok(())
     }
 }
 
@@ -3088,10 +3138,11 @@ unsafe fn open_rows(
     if query.periodic == [true, true, true] {
         let to = RowOut(out);
         let whole = !out.is_null();
+        let tally = (!whole).then(|| Tally::query(pts.len(), crate::pairs::HIT_BYTES));
         let cell = &cell;
         let found = with_late_threads(move || {
             crate::open_cell::check(pts, query)?;
-            crate::open_cell::periodic_hits(pts, given, cell, query, move |found| {
+            crate::open_cell::periodic_hits(pts, given, cell, query, tally, move |found| {
                 if whole && found.rows() <= cap {
                     // Safety: `out` holds the rows.
                     unsafe { to.write(found) };
@@ -3101,11 +3152,14 @@ unsafe fn open_rows(
         .map_err(fail)?;
         return Ok(OpenList::Hits(found));
     }
+    // A query holds a hit and both its rows at once.
+    let bytes = std::mem::size_of::<crate::open_cell::Hit>() + 2 * std::mem::size_of::<lc_pair>();
+    let tally = out.is_null().then(|| Tally::query(pts.len(), bytes));
     let out = Dest(out);
     with_late_threads(|| {
         crate::open_cell::check(pts, query)?;
         let amount = crate::open_cell::open_work(pts.len());
-        crate::open_cell::open_hits(pts, given, &cell, query, amount, |hits| {
+        crate::open_cell::open_hits(pts, given, &cell, query, amount, tally.as_ref(), |hits| {
             let row = |i: u32, j: u32, shift: [c_int; 3], dist2: f64| lc_pair {
                 i: i as c_int,
                 j: j as c_int,
@@ -3119,6 +3173,7 @@ unsafe fn open_rows(
     .map(|rows| match rows {
         OpenRows::Written(rows) => OpenList::Written(rows),
         OpenRows::Owned(rows) => OpenList::Rows(rows),
+        OpenRows::Counted(rows) => OpenList::Counted(rows),
     })
     .map_err(fail)
 }
@@ -3389,8 +3444,8 @@ unsafe fn deliver_csr(
     0
 }
 
-/// Check the inputs, then take the parked search or run a new one. The
-/// rows go through `write` when `room` holds their count, on the thread
+/// Check the inputs, then take the parked search or run a new one, which
+/// may only count the rows for a `query`. The rows go through `write` when `room` holds their count, on the thread
 /// that searched, so that a call enters the pool once.
 #[allow(clippy::too_many_arguments)]
 unsafe fn pairs_call<'a>(
@@ -3401,6 +3456,7 @@ unsafe fn pairs_call<'a>(
     mask: *const c_int,
     cell_hint: f64,
     half: c_int,
+    query: bool,
     room: impl Fn(usize) -> bool + Sync,
     write: impl FnOnce(&crate::pairs::Found) + Send,
 ) -> Result<(PairKey<'a>, crate::pairs::Found), c_int> {
@@ -3441,20 +3497,26 @@ unsafe fn pairs_call<'a>(
     };
     if let Some(found) = take_parked(&key) {
         if room(found.rows()) {
-            with_late_threads(|| crate::pairs::in_pool(found.writing(), || write(&found)));
+            with_late_threads(|| crate::pairs::in_pool(found.writing(), || write(&found)))
+                .map_err(fail)?;
         }
         return Ok((key, found));
     }
     let mask_vec: Option<Vec<bool>> = mask_raw.map(|m| m.iter().map(|&v| v != 0).collect());
     let found = with_late_threads(|| {
         crate::pairs::in_pool(crate::pairs::search_work(n, &sim, cutoff), || {
-            let mask = mask_vec.as_deref();
-            let found = crate::pairs::search(pts, given, &sim, cutoff, mask, hint, half != 0)?;
+            let (mask, half) = (mask_vec.as_deref(), half != 0);
+            let found = if query {
+                let count = Count::all(Tally::query(n, crate::pairs::HIT_BYTES));
+                crate::pairs::count(pts, given, &sim, cutoff, mask, hint, half, &count)?
+            } else {
+                crate::pairs::search(pts, given, &sim, cutoff, mask, hint, half)?
+            };
             if room(found.rows()) {
                 write(&found);
             }
             Ok(found)
-        })
+        })?
     });
     match found {
         Ok(found) => Ok((key, found)),
@@ -3566,6 +3628,9 @@ fn take_parked(key: &PairKey<'_>) -> Option<crate::pairs::Found> {
 }
 
 fn park(key: &PairKey<'_>, found: crate::pairs::Found) {
+    if !found.whole() {
+        return;
+    }
     let parked = ParkedPairs {
         xyz: key.xyz.to_vec(),
         simbox: box_bits(&key.simbox),

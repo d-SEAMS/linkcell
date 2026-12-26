@@ -16,6 +16,7 @@ use crate::bins::{self, axis_gap};
 use crate::cell::{periodic_face_collapsed, Cell};
 use crate::simd::Path;
 use crate::spare::Spare;
+use crate::tally::Tally;
 use crate::Error;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -143,8 +144,8 @@ pub fn pairs_within(
 ///
 /// The tile still plans the bins and tests every candidate. It does not
 /// store a `Pair` row, so the time is the search rather than the row
-/// stream. The count matches `pairs_within(...).len()` for the same
-/// arguments.
+/// stream, and its memory does not grow with the count. The count matches
+/// `pairs_within(...).len()` for the same arguments.
 pub fn pairs_within_count(
     xyz: &[[f64; 3]],
     simbox: &Cell,
@@ -153,12 +154,21 @@ pub fn pairs_within_count(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<usize, Error> {
-    let plan = plan(xyz, simbox, cutoff, mask, cell_hint, half)?;
+    let plan = plan_with(
+        xyz,
+        simbox,
+        cutoff,
+        mask,
+        cell_hint,
+        half,
+        Some(simbox.h()),
+        true,
+    )?;
     #[cfg(all(target_arch = "x86_64", linkcell_avx512, feature = "parallel"))]
     if let Some(words) = plan.fused().filter(|_| knobs::fused()) {
         return Ok(plan.count_rows(&words));
     }
-    Ok(plan.search().rows())
+    Ok(plan.count(&Count::all(Tally::none())).rows())
 }
 
 /// Write [`pairs_within`] into `out`, keeping its allocation.
@@ -234,7 +244,7 @@ pub fn pairs_within_into(
         // Safety: `out` has room for `room >= rows` rows.
         unsafe { found.write_pairs(base.ptr()) };
         Ok((rows, None))
-    })?;
+    })??;
     if let Some(found) = rest {
         return found.fill_pairs(out);
     }
@@ -468,7 +478,7 @@ pub fn pairs_within_columns(
         // Safety: every column holds `rows_guess >= rows` rows.
         unsafe { found.write_columns(ptrs.i.ptr(), ptrs.j.ptr(), ptrs.shift.ptr(), ptrs.d2.ptr()) };
         Ok((rows, None))
-    })?;
+    })??;
     match rest {
         Some(found) => found.fill_columns(out)?,
         // Safety: every row below `rows` is written in every column.
@@ -495,13 +505,17 @@ pub fn pairs_within_columns(
 /// rayon's own. An in-place scope waits on its own latch. A host thread can
 /// therefore call from a destructor after its Rayon thread-local latch is
 /// gone.
-pub(crate) fn in_pool<R: Send>(amount: usize, work: impl FnOnce() -> R + Send) -> R {
+///
+/// [`Error::NoThreads`], and no `work`, when the call needs rayon's pool and
+/// its threads cannot start.
+pub(crate) fn in_pool<R: Send>(amount: usize, work: impl FnOnce() -> R + Send) -> Result<R, Error> {
     #[cfg(feature = "parallel")]
     if long_enough(amount) && rayon::current_thread_index().is_none() {
         #[cfg(feature = "capi")]
         if crate::asked_width() > 1 {
-            return crate::capi::on_pool(crate::asked_width(), work);
+            return Ok(crate::capi::on_pool(crate::asked_width(), work));
         }
+        crate::pool::check()?;
         if crate::pool_width() > 1 {
             let mut result = None;
             rayon::in_place_scope(|scope| {
@@ -510,11 +524,11 @@ pub(crate) fn in_pool<R: Send>(amount: usize, work: impl FnOnce() -> R + Send) -
             let Some(value) = result else {
                 unreachable!("scoped row search returned");
             };
-            return value;
+            return Ok(value);
         }
     }
     let _ = amount;
-    work()
+    Ok(work())
 }
 
 /// Images each way along the shortest axis up to which that axis leaves
@@ -845,6 +859,7 @@ impl Plan {
             margin: self.margin,
             partners: &self.partners,
             path: self.path,
+            count: None,
         }
     }
 
@@ -853,6 +868,32 @@ impl Plan {
         Found {
             images: self.images.clone(),
             chunks: self.walk().collect(self.threads),
+            counted: None,
+            half: self.half,
+            path: self.path,
+        }
+    }
+
+    /// [`Plan::search`] for a caller that wants the number of rows first: the
+    /// hits, or only their number once `count` may not keep them.
+    pub(crate) fn count(&self, count: &Count) -> Found {
+        let walk = Walk {
+            count: Some(count),
+            ..self.walk()
+        };
+        let mut chunks = walk.collect(self.threads);
+        let hits = chunks.iter().map(|c| c.counted + c.js.len()).sum();
+        let counted = count.tally.past(hits).then(|| {
+            chunks.iter_mut().map(|c| {
+                c.count_off(count);
+                c.counted
+            })
+        });
+        let counted = counted.map(Iterator::sum);
+        Found {
+            images: self.images.clone(),
+            chunks,
+            counted,
             half: self.half,
             path: self.path,
         }
@@ -862,7 +903,11 @@ impl Plan {
     /// from the tile kernel in one pass.
     #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
     fn fused(&self) -> Option<RowWords> {
-        if self.threads == 1 && self.path == Path::Avx512 && self.images.is_empty() {
+        if self.threads == 1
+            && self.path == Path::Avx512
+            && self.images.is_empty()
+            && self.partners.far.is_none()
+        {
             RowWords::of_pair()
         } else {
             None
@@ -887,7 +932,51 @@ pub(crate) fn search(
     if n_act > 0 && !reservation_fits::<Pair>(rows_guess) {
         return Err(Error::OutOfMemory);
     }
-    Ok(plan_with(xyz, simbox, cutoff, mask, cell_hint, half, Some(given))?.search())
+    Ok(plan_with(
+        xyz,
+        simbox,
+        cutoff,
+        mask,
+        cell_hint,
+        half,
+        Some(given),
+        false,
+    )?
+    .search())
+}
+
+/// [`search`] for a caller that has no buffer for the rows yet: see
+/// [`Plan::count`].
+#[cfg_attr(not(feature = "capi"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn count(
+    xyz: &[[f64; 3]],
+    given: [[f64; 3]; 3],
+    simbox: &Cell,
+    cutoff: f64,
+    mask: Option<&[bool]>,
+    cell_hint: Option<f64>,
+    half: bool,
+    count: &Count,
+) -> Result<Found, Error> {
+    let n_act = prepare_pairs(xyz, simbox, cutoff, mask, cell_hint)?;
+    let rows_guess = row_guess(hit_estimate(xyz.len(), simbox, cutoff), half);
+    // No memory stops this search, so one whose rows no address space holds
+    // would count for hours what the fill then refuses.
+    if n_act > 0 && !reservation_fits::<Pair>(rows_guess) {
+        return Err(Error::OutOfMemory);
+    }
+    Ok(plan_with(
+        xyz,
+        simbox,
+        cutoff,
+        mask,
+        cell_hint,
+        half,
+        Some(given),
+        true,
+    )?
+    .count(count))
 }
 
 pub(crate) fn plan(
@@ -899,7 +988,16 @@ pub(crate) fn plan(
     half: bool,
 ) -> Result<Plan, Error> {
     let given = simbox.h();
-    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, Some(given))
+    plan_with(
+        xyz,
+        simbox,
+        cutoff,
+        mask,
+        cell_hint,
+        half,
+        Some(given),
+        false,
+    )
 }
 
 /// [`plan`] for a caller that never reads a shift. The per-atom images
@@ -913,11 +1011,13 @@ pub(crate) fn plan_unshifted(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<Plan, Error> {
-    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, None)
+    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, None, false)
 }
 
 /// `given` holds the vectors the shifts are counted along, or `None` when
-/// no shift is read.
+/// no shift is read. `count` when the caller may only want the number of
+/// rows, and [`partners_for`] need not store a long list.
+#[allow(clippy::too_many_arguments)]
 fn plan_with(
     xyz: &[[f64; 3]],
     simbox: &Cell,
@@ -926,6 +1026,7 @@ fn plan_with(
     cell_hint: Option<f64>,
     half: bool,
     given: Option<[[f64; 3]; 3]>,
+    count: bool,
 ) -> Result<Plan, Error> {
     let basis = match given {
         Some(given) => Basis::of(given, simbox, [true; 3], cutoff)?,
@@ -942,6 +1043,7 @@ fn plan_with(
                 items: Vec::new(),
                 s_max: 0.0,
                 d_max: 0.0,
+                far: None,
             }),
             cut2: cutoff * cutoff,
             margin: 0.0,
@@ -959,7 +1061,7 @@ fn plan_with(
         path,
         threads,
     } = binned;
-    let partners = partners_for(&grid, simbox, reach, cut2)?;
+    let partners = partners_for(&grid, simbox, reach, cut2, count)?;
     let margin = expanded_margin(&grid, &partners, cutoff);
     Ok(Plan {
         images: if given.is_some() {
@@ -1134,12 +1236,15 @@ fn bin_atoms(
     // The box is symmetric, so each unordered pair is visited from one
     // side and written out in both shift directions when `half` is off.
     let reach = uniform_reach(dims, w, cut2, max_reach);
-    let threads = walk_threads(search_work(n_act, simbox, cutoff));
-    let grid_threads = if n_act >= knobs::grid_atoms() {
-        threads
-    } else {
-        1
-    };
+    let work = search_work(n_act, simbox, cutoff);
+    let large = n_act >= knobs::grid_atoms();
+    // The walk of a lean grid enters the pool on its own account.
+    #[cfg(feature = "parallel")]
+    if long_enough(work) && (large || !lean) {
+        crate::pool::check()?;
+    }
+    let threads = walk_threads(work);
+    let grid_threads = if large { threads } else { 1 };
     // One path for the fold, the cull, the tile, and the writers.
     // Read on this thread, before the grid's rayon fan-out.
     let path = crate::simd::select();
@@ -1179,9 +1284,9 @@ pub(crate) fn long_enough(amount: usize) -> bool {
 pub(crate) fn walk_threads(amount: usize) -> usize {
     #[cfg(feature = "parallel")]
     {
-        let threads = crate::pool_width().max(1);
-        if threads > 1 && long_enough(amount) {
-            return threads;
+        // A short search does not start the pool.
+        if long_enough(amount) {
+            return crate::pool_width().max(1);
         }
     }
     let _ = amount;
@@ -1209,7 +1314,16 @@ struct PartnerList {
     /// Largest |component| of any shift and of any `delta`.
     s_max: f64,
     d_max: f64,
+    /// The list is not stored: `off` and `items` are empty, and the walk
+    /// forms the partners of each bin again.
+    far: Option<Stencil>,
 }
+
+/// Reach box slots from which a count does not store its partners: beyond a
+/// megabyte or so of them, when they also outnumber the atoms by far. A cell
+/// much thinner than the cutoff has millions for a handful of atoms.
+const FAR_SLOTS: usize = 1 << 15;
+const FAR_SLOTS_PER_ATOM: usize = 1 << 10;
 
 /// The box (edges and origin, as bits), the bin counts, the reach, and
 /// the squared cutoff.
@@ -1218,12 +1332,14 @@ type PartnerKey = ([u64; 12], [i32; 3], [i32; 3], u64);
 static PARTNERS: std::sync::Mutex<Option<std::sync::Arc<PartnerList>>> =
     std::sync::Mutex::new(None);
 
-/// [`build_partners`], or the last list when its key matches.
+/// [`build_partners`], or the last list when its key matches. For a `count`,
+/// a long list of few atoms is only measured, and not kept.
 fn partners_for(
     grid: &Grid,
     simbox: &Cell,
     reach: [i32; 3],
     cut2: f64,
+    count: bool,
 ) -> Result<std::sync::Arc<PartnerList>, Error> {
     let h = simbox.h();
     let o = simbox.origin();
@@ -1242,7 +1358,13 @@ fn partners_for(
             }
         }
     }
-    let built = std::sync::Arc::new(build_partners(grid, simbox, reach, cut2, key)?);
+    let stencil = Stencil::new(grid, simbox, reach, cut2);
+    let slots = stencil.slots()?;
+    let most = grid.atoms().saturating_mul(FAR_SLOTS_PER_ATOM);
+    if count && slots > most.max(FAR_SLOTS) {
+        return Ok(std::sync::Arc::new(measure_partners(grid, stencil, key)?));
+    }
+    let built = std::sync::Arc::new(build_partners(grid, &stencil, key)?);
     if let Ok(mut slot) = PARTNERS.lock() {
         *slot = Some(std::sync::Arc::clone(&built));
     }
@@ -1286,100 +1408,163 @@ fn gaps_too_far(ortho: bool, gap: [f64; 3], cut2: f64) -> bool {
     bound >= cut2
 }
 
-fn build_partners(
-    grid: &Grid,
-    simbox: &Cell,
+/// What decides the partners of a bin.
+struct Stencil {
+    simbox: Cell,
+    n: [i32; 3],
+    width: [f64; 3],
     reach: [i32; 3],
+    ortho: bool,
     cut2: f64,
-    key: PartnerKey,
-) -> Result<PartnerList, Error> {
-    let [nx, ny, nz] = grid.n;
-    let ncell = (nx as usize)
-        .checked_mul(ny as usize)
-        .and_then(|v| v.checked_mul(nz as usize))
-        .ok_or(Error::TooManyCells)?;
-    let mut slots = ncell;
-    for r in reach {
-        let span = i64::from(r)
-            .checked_mul(2)
-            .and_then(|v| v.checked_add(1))
-            .ok_or(Error::TooManyImages)?;
-        let span = usize::try_from(span).map_err(|_| Error::TooManyImages)?;
-        slots = slots.checked_mul(span).ok_or(Error::TooManyImages)?;
+}
+
+impl Stencil {
+    fn new(grid: &Grid, simbox: &Cell, reach: [i32; 3], cut2: f64) -> Self {
+        Self {
+            simbox: *simbox,
+            n: grid.n,
+            width: std::array::from_fn(|a| grid.widths[a] / f64::from(grid.n[a])),
+            reach,
+            ortho: simbox.is_ortho(),
+            cut2,
+        }
     }
-    // The list stores one entry per kept direction. The full reach box is
-    // the most it can hold. A box past the cap, or that does not fit in
-    // `isize::MAX` bytes, is not reserved.
-    if slots > MAX_PARTNERS {
-        return Err(Error::TooManyImages);
+
+    fn bins(&self) -> Result<usize, Error> {
+        let [nx, ny, nz] = self.n;
+        (nx as usize)
+            .checked_mul(ny as usize)
+            .and_then(|v| v.checked_mul(nz as usize))
+            .ok_or(Error::TooManyCells)
     }
-    if !reservation_fits::<Partner>(slots) {
-        return Err(Error::OutOfMemory);
+
+    /// Slots of the full reach box over every bin, the most partners there
+    /// can be. A box past the cap, or a list of it that does not fit in
+    /// `isize::MAX` bytes, is an error.
+    fn slots(&self) -> Result<usize, Error> {
+        let mut slots = self.bins()?;
+        for r in self.reach {
+            let span = i64::from(r)
+                .checked_mul(2)
+                .and_then(|v| v.checked_add(1))
+                .ok_or(Error::TooManyImages)?;
+            let span = usize::try_from(span).map_err(|_| Error::TooManyImages)?;
+            slots = slots.checked_mul(span).ok_or(Error::TooManyImages)?;
+        }
+        if slots > MAX_PARTNERS {
+            return Err(Error::TooManyImages);
+        }
+        if !reservation_fits::<Partner>(slots) {
+            return Err(Error::OutOfMemory);
+        }
+        Ok(slots)
     }
-    let width = [
-        grid.widths[0] / f64::from(nx),
-        grid.widths[1] / f64::from(ny),
-        grid.widths[2] / f64::from(nz),
-    ];
-    let ortho = simbox.is_ortho();
-    let [rx, ry, rz] = reach;
+
+    /// `visit(partner)` for every bin that bin `cell` looks into, one side of
+    /// each pair of bins.
+    #[inline(always)]
+    fn each(
+        &self,
+        grid: &Grid,
+        cell: usize,
+        mut visit: impl FnMut(Partner) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let [nx, ny, nz] = self.n;
+        let [rx, ry, rz] = self.reach;
+        let row = cell / nx as usize;
+        let src = [
+            (cell % nx as usize) as i32,
+            (row % ny as usize) as i32,
+            (row / ny as usize) as i32,
+        ];
+        for dz in -rz..=rz {
+            for dy in -ry..=ry {
+                for dx in -rx..=rx {
+                    if !keep_dir(dx, dy, dz) {
+                        continue;
+                    }
+                    let dst = [src[0] + dx, src[1] + dy, src[2] + dz];
+                    if bins_too_far(self.ortho, src, dst, self.width, self.cut2) {
+                        continue;
+                    }
+                    let jc = bins::wrap_cell(dst, grid.n);
+                    let shift_s = [
+                        dst[0].div_euclid(nx),
+                        dst[1].div_euclid(ny),
+                        dst[2].div_euclid(nz),
+                    ];
+                    let shift = self
+                        .simbox
+                        .lattice_shift(shift_s[0], shift_s[1], shift_s[2]);
+                    let (a, b) = (grid.corners[cell], grid.corners[jc]);
+                    let delta = [
+                        a[0] - b[0] - shift[0],
+                        a[1] - b[1] - shift[1],
+                        a[2] - b[2] - shift[2],
+                    ];
+                    visit(Partner {
+                        jc,
+                        shift_s,
+                        shift,
+                        delta,
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `s_max` and `d_max` raised to what `partner` has.
+fn widen(s_max: &mut f64, d_max: &mut f64, partner: &Partner) {
+    for k in 0..3 {
+        *s_max = s_max.max(partner.shift[k].abs());
+        *d_max = d_max.max(partner.delta[k].abs());
+    }
+}
+
+/// The bounds of a [`PartnerList`] without its partners.
+fn measure_partners(grid: &Grid, stencil: Stencil, key: PartnerKey) -> Result<PartnerList, Error> {
+    let (mut s_max, mut d_max) = (0.0f64, 0.0f64);
+    for cell in 0..stencil.bins()? {
+        stencil.each(grid, cell, |partner| {
+            widen(&mut s_max, &mut d_max, &partner);
+            Ok(())
+        })?;
+    }
+    Ok(PartnerList {
+        key,
+        off: Vec::new(),
+        items: Vec::new(),
+        s_max,
+        d_max,
+        far: Some(stencil),
+    })
+}
+
+/// The list of `stencil`, whose [`Stencil::slots`] have passed.
+fn build_partners(grid: &Grid, stencil: &Stencil, key: PartnerKey) -> Result<PartnerList, Error> {
+    let ncell = stencil.bins()?;
     let mut off = Vec::new();
     try_hold(&mut off, ncell + 1)?;
     off.resize(ncell + 1, 0);
     let mut items = Vec::new();
     let (mut s_max, mut d_max) = (0.0f64, 0.0f64);
-    for iz in 0..nz {
-        for iy in 0..ny {
-            for ix in 0..nx {
-                let cell = ((iz * ny + iy) * nx + ix) as usize;
-                let src = [ix, iy, iz];
-                for dz in -rz..=rz {
-                    for dy in -ry..=ry {
-                        for dx in -rx..=rx {
-                            if !keep_dir(dx, dy, dz) {
-                                continue;
-                            }
-                            let dst = [ix + dx, iy + dy, iz + dz];
-                            if bins_too_far(ortho, src, dst, width, cut2) {
-                                continue;
-                            }
-                            let jc = bins::wrap_cell(dst, grid.n);
-                            let shift_s = [
-                                dst[0].div_euclid(nx),
-                                dst[1].div_euclid(ny),
-                                dst[2].div_euclid(nz),
-                            ];
-                            let shift = simbox.lattice_shift(shift_s[0], shift_s[1], shift_s[2]);
-                            let (a, b) = (grid.corners[cell], grid.corners[jc]);
-                            let delta = [
-                                a[0] - b[0] - shift[0],
-                                a[1] - b[1] - shift[1],
-                                a[2] - b[2] - shift[2],
-                            ];
-                            for k in 0..3 {
-                                s_max = s_max.max(shift[k].abs());
-                                d_max = d_max.max(delta[k].abs());
-                            }
-                            if items.len() == MAX_PARTNERS {
-                                return Err(Error::TooManyImages);
-                            }
-                            if items.len() == items.capacity() {
-                                let room = MAX_PARTNERS - items.len();
-                                let extra = items.capacity().max(64).min(room);
-                                try_hold(&mut items, extra)?;
-                            }
-                            items.push(Partner {
-                                jc,
-                                shift_s,
-                                shift,
-                                delta,
-                            });
-                        }
-                    }
-                }
-                off[cell + 1] = items.len();
+    for cell in 0..ncell {
+        stencil.each(grid, cell, |partner| {
+            widen(&mut s_max, &mut d_max, &partner);
+            if items.len() == MAX_PARTNERS {
+                return Err(Error::TooManyImages);
             }
-        }
+            if items.len() == items.capacity() {
+                let room = MAX_PARTNERS - items.len();
+                let extra = items.capacity().max(64).min(room);
+                try_hold(&mut items, extra)?;
+            }
+            items.push(partner);
+            Ok(())
+        })?;
+        off[cell + 1] = items.len();
     }
     let list = PartnerList {
         key,
@@ -1387,6 +1572,7 @@ fn build_partners(
         items,
         s_max,
         d_max,
+        far: None,
     };
     crate::open_cell::note_stencil_build();
     Ok(list)
@@ -2304,6 +2490,8 @@ struct Walk<'a> {
     /// [`Path`] chosen by the caller. Workers read this and do not call
     /// [`crate::simd::select`].
     path: Path,
+    /// Set when the caller first wants the number of rows.
+    count: Option<&'a Count>,
 }
 
 #[derive(Clone, Copy)]
@@ -2425,6 +2613,10 @@ const DEFAULT_SPLIT_WORK: usize = PARALLEL_WORK;
 #[cfg(not(feature = "parallel"))]
 const DEFAULT_SPLIT_WORK: usize = usize::MAX;
 
+/// Bytes of a hit in a [`Scratch`]: two indices and a squared distance.
+#[cfg(feature = "capi")]
+pub(crate) const HIT_BYTES: usize = 16;
+
 /// Hits for the whole chunk. The distance loop appends here, then one
 /// pass writes the rows. Runs share a shift so the inner loop does not.
 #[derive(Default)]
@@ -2434,6 +2626,32 @@ struct Scratch {
     d2: Vec<f64>,
     run_shift: Vec<[i32; 3]>,
     run_end: Vec<usize>,
+    /// Hits counted and dropped. Zero unless the walk has a [`Count`].
+    counted: usize,
+    /// Hits held that the tally knows of.
+    told: usize,
+    /// Hits from which the walk asks the tally again.
+    ask_at: usize,
+}
+
+/// What a walk does with its hits when the caller has no buffer for the rows
+/// yet: keep them while the tally allows it, for the fill that follows, and
+/// from then on only count them.
+pub(crate) struct Count {
+    pub(crate) tally: Tally,
+    /// The rows to count, as in [`Found::hold_to`].
+    most: f64,
+    apart: bool,
+}
+
+impl Count {
+    pub(crate) fn all(tally: Tally) -> Self {
+        Self::held_to(tally, f64::INFINITY, false)
+    }
+
+    pub(crate) fn held_to(tally: Tally, most: f64, apart: bool) -> Self {
+        Self { tally, most, apart }
+    }
 }
 
 impl Scratch {
@@ -2449,6 +2667,39 @@ impl Scratch {
         self.run_shift.clear();
         self.run_end.clear();
         self.reserve_more(hits);
+        self.counted = 0;
+        self.told = 0;
+        self.ask_at = usize::MAX;
+    }
+
+    /// Tell the tally of the hits held, and count them off when they are too
+    /// many to keep.
+    #[cold]
+    #[inline(never)]
+    fn tell(&mut self, count: &Count) {
+        let held = self.js.len();
+        if count.tally.hold(held - self.told) {
+            self.count_off(count);
+        } else {
+            self.told = held;
+        }
+        self.ask_at = self.told + Tally::STEP;
+    }
+
+    /// Count the hits held, and drop them.
+    fn count_off(&mut self, count: &Count) {
+        self.hold_to(count.most, count.apart);
+        let counted = self.counted + self.js.len();
+        if self.js.capacity() > 2 * MAX_SCRATCH {
+            *self = Self::default();
+        }
+        self.atom.clear();
+        self.js.clear();
+        self.d2.clear();
+        self.run_shift.clear();
+        self.run_end.clear();
+        self.counted = counted;
+        self.told = 0;
     }
 
     /// Drop every hit past `most`, and with `apart` every hit of an atom
@@ -2561,6 +2812,8 @@ impl Drop for Hits {
 pub(crate) struct Found {
     images: ImageOffsets,
     chunks: Hits,
+    /// The number of hits when they were not kept.
+    counted: Option<usize>,
     half: bool,
     /// [`Path`] of the search. The AVX-512 writers use the same path.
     #[cfg_attr(not(all(target_arch = "x86_64", linkcell_avx512)), allow(dead_code))]
@@ -2578,10 +2831,22 @@ impl Found {
 
     /// Output rows over every chunk.
     pub(crate) fn rows(&self) -> usize {
-        self.chunks.iter().map(|c| self.rows_of(c)).sum()
+        match self.counted {
+            Some(hits) if self.half => hits,
+            Some(hits) => 2 * hits,
+            None => self.chunks.iter().map(|c| self.rows_of(c)).sum(),
+        }
+    }
+
+    /// Whether the rows can be written. A [`Plan::count`] of a long list has
+    /// their number alone.
+    #[cfg_attr(not(feature = "capi"), allow(dead_code))]
+    pub(crate) fn whole(&self) -> bool {
+        self.counted.is_none()
     }
 
     fn offsets(&self) -> Vec<usize> {
+        debug_assert!(self.counted.is_none(), "these rows were only counted");
         let mut off = Vec::with_capacity(self.chunks.len() + 1);
         off.push(0usize);
         for chunk in self.chunks.iter() {
@@ -2823,7 +3088,7 @@ impl Found {
     #[cfg_attr(not(feature = "capi"), allow(dead_code))]
     pub(crate) fn hold_to(&mut self, most: f64, apart: bool) {
         #[cfg(feature = "parallel")]
-        if self.chunks.len() > 1 && !crate::on_caller() {
+        if self.chunks.len() > 1 && crate::pool_width() > 1 {
             use rayon::prelude::*;
             self.chunks
                 .par_iter_mut()
@@ -2854,7 +3119,7 @@ impl Found {
     {
         let off = self.offsets();
         #[cfg(feature = "parallel")]
-        if self.chunks.len() > 1 && !crate::on_caller() {
+        if self.chunks.len() > 1 && crate::pool_width() > 1 {
             // Chunk `t` was searched on thread `t`; writing it there reads
             // that core's cache.
             if self.chunks.len() <= crate::pool_width() {
@@ -4934,7 +5199,7 @@ impl Walk<'_> {
     }
 
     fn scan_scalar(&self, scratch: &mut Scratch, block: &Block) {
-        let before = scratch.js.len();
+        let mut before = scratch.js.len();
         let sx = block.shift[0];
         let sy = block.shift[1];
         let sz = block.shift[2];
@@ -4961,8 +5226,20 @@ impl Walk<'_> {
                     scratch.push(i, j, d2);
                 }
             }
+            // One bin can hold more pairs than a count may keep.
+            if scratch.js.len() >= scratch.ask_at {
+                scratch.note(before, block.shift_s);
+                self.tell(scratch);
+                before = scratch.js.len();
+            }
         }
         scratch.note(before, block.shift_s);
+    }
+
+    fn tell(&self, scratch: &mut Scratch) {
+        if let Some(count) = self.count {
+            scratch.tell(count);
+        }
     }
 
     fn append_cell(&self, scratch: &mut Scratch, cell: usize) {
@@ -4988,31 +5265,47 @@ impl Walk<'_> {
                 },
             );
         }
+        if let Some(stencil) = &self.partners.far {
+            let each = stencil.each(self.grid, cell, |partner| {
+                self.append_partner(scratch, cell, &partner);
+                Ok(())
+            });
+            debug_assert!(each.is_ok());
+            return;
+        }
         let p0 = self.partners.off[cell];
         let p1 = self.partners.off[cell + 1];
         for partner in &self.partners.items[p0..p1] {
-            let (j_lo, j_hi) = (
-                self.grid.offsets[partner.jc],
-                self.grid.offsets[partner.jc + 1],
-            );
-            if j_lo == j_hi {
-                continue;
-            }
-            self.scan_block(
-                scratch,
-                &Block {
-                    i_lo: lo,
-                    i_hi: hi,
-                    j_lo,
-                    j_hi,
-                    shift_s: partner.shift_s,
-                    shift: partner.shift,
-                    delta: partner.delta,
-                    tri: false,
-                    jv: self.grid.boxes.vstart[partner.jc],
-                    ig: self.grid.boxes.gstart[cell],
-                },
-            );
+            self.append_partner(scratch, cell, partner);
+        }
+    }
+
+    #[inline(always)]
+    fn append_partner(&self, scratch: &mut Scratch, cell: usize, partner: &Partner) {
+        let (j_lo, j_hi) = (
+            self.grid.offsets[partner.jc],
+            self.grid.offsets[partner.jc + 1],
+        );
+        if j_lo == j_hi {
+            return;
+        }
+        self.scan_block(
+            scratch,
+            &Block {
+                i_lo: self.grid.offsets[cell],
+                i_hi: self.grid.offsets[cell + 1],
+                j_lo,
+                j_hi,
+                shift_s: partner.shift_s,
+                shift: partner.shift,
+                delta: partner.delta,
+                tri: false,
+                jv: self.grid.boxes.vstart[partner.jc],
+                ig: self.grid.boxes.gstart[cell],
+            },
+        );
+        if scratch.js.len() >= scratch.ask_at {
+            self.tell(scratch);
         }
     }
 
@@ -5082,7 +5375,17 @@ impl Walk<'_> {
         // stack they share no cache line with another thread's.
         let mut scratch = std::mem::take(hits);
         let n_src = self.grid.offsets[end] - self.grid.offsets[start];
-        scratch.clear_for(self.guess_hits(n_src));
+        let guess = self.guess_hits(n_src);
+        match self.count {
+            Some(count) => {
+                // Hits that will not be kept need no room.
+                let all = self.guess_hits(self.grid.atoms());
+                let kept = !count.tally.past(all);
+                scratch.clear_for(if kept { guess } else { 2 * Tally::STEP });
+                scratch.ask_at = Tally::STEP;
+            }
+            None => scratch.clear_for(guess),
+        }
         for cell in start..end {
             self.append_cell(&mut scratch, cell);
         }

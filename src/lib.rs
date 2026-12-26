@@ -202,12 +202,15 @@ mod replica;
 #[allow(missing_docs, dead_code, clippy::all)]
 #[rustfmt::skip]
 mod neighbor_capnp;
+#[cfg(feature = "parallel")]
+mod pool;
 #[cfg(feature = "request")]
 mod request;
 mod simd;
 mod skin;
 mod skin_simd;
 mod spare;
+mod tally;
 mod team;
 #[cfg(feature = "capi")]
 mod vesin_abi;
@@ -319,10 +322,11 @@ pub(crate) fn on_caller() -> bool {
 /// one: asked from outside a pool, rayon builds its global pool at
 /// `RAYON_NUM_THREADS` or the cpu count, and the walk then splits over it.
 ///
-/// One, and no pool, when this thread's slot has already been destroyed.
+/// One, and no pool, when this thread's slot has already been destroyed or
+/// the global pool cannot start.
 #[cfg(feature = "parallel")]
 pub(crate) fn pool_width() -> usize {
-    if on_caller() {
+    if on_caller() || !pool::usable() {
         1
     } else {
         rayon::current_num_threads()

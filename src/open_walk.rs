@@ -24,6 +24,7 @@ use crate::pairs::sift::{
 use crate::pairs::{keep_half, room_for, try_hold, walk_threads, work_of, Pair};
 use crate::simd::Path;
 use crate::spare::Spare;
+use crate::tally::Tally;
 use crate::{Cell, Error};
 
 /// One hit of a half list: `i < j`, or a self image [`keep_half`] keeps.
@@ -39,6 +40,8 @@ pub(crate) struct Hit {
 #[derive(Default)]
 pub(crate) struct Hits {
     chunks: Vec<Vec<Hit>>,
+    /// The number of hits when they were not kept.
+    counted: Option<usize>,
 }
 
 /// Buffers of the last search.
@@ -54,8 +57,25 @@ impl Drop for Hits {
 
 impl Hits {
     /// Hits of a search that found them some other way.
-    pub(super) fn of(hits: Vec<Hit>) -> Self {
-        Hits { chunks: vec![hits] }
+    pub(super) fn of(hits: Vec<Hit>, count: Option<Count<'_>>) -> Result<Self, Error> {
+        Hits {
+            chunks: vec![hits],
+            counted: None,
+        }
+        .settle(0, count)
+    }
+
+    /// The hits when `count` lets the caller keep them, or else their number.
+    /// `dropped` were counted before.
+    fn settle(mut self, dropped: usize, count: Option<Count<'_>>) -> Result<Self, Error> {
+        let hits = dropped + self.chunks.iter().map(Vec::len).sum::<usize>();
+        if let Some(count) = count.filter(|count| count.tally.past(hits)) {
+            for chunk in &mut self.chunks {
+                count.off(chunk)?;
+            }
+            self.counted = Some(hits);
+        }
+        Ok(self)
     }
 
     /// Count the shifts along the vectors the caller gave.
@@ -73,7 +93,8 @@ impl Hits {
 
     /// Rows of the list: one for each hit, or two when it is not `half`.
     fn rows(&self, half: bool) -> usize {
-        let hits: usize = self.chunks.iter().map(Vec::len).sum();
+        let kept = || self.chunks.iter().map(Vec::len).sum();
+        let hits: usize = self.counted.unwrap_or_else(kept);
         if half {
             hits
         } else {
@@ -122,7 +143,7 @@ impl Hits {
     }
 
     /// The rows of the list, in `out` when it is not null and `cap` rows
-    /// hold them all.
+    /// hold them all. Only their number when the search kept no hit.
     ///
     /// # Safety
     /// A non-null `out` has room for `cap` rows.
@@ -134,6 +155,9 @@ impl Hits {
         row: impl Fn(u32, u32, [i32; 3], f64) -> R + Sync + Send,
     ) -> Result<OpenRows<R>, Error> {
         let rows = self.rows(half);
+        if self.counted.is_some() {
+            return Ok(OpenRows::Counted(rows));
+        }
         if !out.get().is_null() && rows <= cap {
             unsafe { self.write(half, out.get(), row) };
             return Ok(OpenRows::Written(rows));
@@ -162,7 +186,7 @@ impl Hits {
         }?;
         Ok(match rows {
             OpenRows::Owned(pairs) => pairs,
-            OpenRows::Written(_) => Vec::new(),
+            OpenRows::Written(_) | OpenRows::Counted(_) => Vec::new(),
         })
     }
 }
@@ -173,6 +197,8 @@ pub(crate) enum OpenRows<R> {
     Written(#[cfg_attr(not(feature = "capi"), allow(dead_code))] usize),
     /// The caller has no buffer that holds them.
     Owned(Vec<R>),
+    /// Nowhere: there are this many, more than a count query keeps.
+    Counted(#[cfg_attr(not(feature = "capi"), allow(dead_code))] usize),
 }
 
 /// A buffer several jobs write at disjoint slots.
@@ -499,6 +525,31 @@ pub(super) struct Walk<'a> {
     pub(super) slots: &'a Slots,
     pub(super) exclude_self: bool,
     pub(super) path: Path,
+    /// Set when the caller first wants the number of rows.
+    pub(super) count: Option<Count<'a>>,
+}
+
+/// How a search for the number of rows treats its hits.
+#[derive(Clone, Copy)]
+pub(super) struct Count<'a> {
+    pub(super) tally: &'a Tally,
+    /// What turns the shifts into those of the caller.
+    pub(super) basis: Option<&'a Basis>,
+}
+
+impl Count<'_> {
+    /// Drop `hits`, and return how many there were. A shift that a fill could
+    /// not report is the error of the count too.
+    fn off(&self, hits: &mut Vec<Hit>) -> Result<usize, Error> {
+        if let Some(basis) = self.basis {
+            for hit in &*hits {
+                basis.given_row(hit.shift, hit.i == hit.j)?;
+            }
+        }
+        let count = hits.len();
+        hits.clear();
+        Ok(count)
+    }
 }
 
 /// Chunks per thread, so one with more pairs than its share holds nothing
@@ -531,25 +582,25 @@ impl Walk<'_> {
         let start = |t: usize| offsets[..bins].partition_point(|&at| at < atoms * t / count);
         let mut hits = Hits {
             chunks: CHUNK_POOL.take(),
+            counted: None,
         };
         hits.chunks.resize_with(count, Vec::new);
-        let mut failed: Vec<Option<Error>> = vec![None; count];
-        let (chunks, errors) = (Dest(hits.chunks.as_mut_ptr()), Dest(failed.as_mut_ptr()));
+        let mut done: Vec<Result<usize, Error>> = vec![Ok(0); count];
+        let (chunks, ends) = (Dest(hits.chunks.as_mut_ptr()), Dest(done.as_mut_ptr()));
         each(count, |t| {
-            // Safety: job `t` owns chunk `t` and error `t`.
-            let (chunk, error) = unsafe { (&mut *chunks.get().add(t), &mut *errors.get().add(t)) };
+            // Safety: job `t` owns chunk `t` and result `t`.
+            let (chunk, done) = unsafe { (&mut *chunks.get().add(t), &mut *ends.get().add(t)) };
             chunk.clear();
             let end = if t + 1 == count { bins } else { start(t + 1) };
-            *error = self.range(start(t), end, chunk).err();
+            *done = self.range(start(t), end, chunk);
         });
-        if let Some(error) = failed.into_iter().flatten().next() {
-            return Err(error);
-        }
-        Ok(hits)
+        let dropped = done.into_iter().sum::<Result<usize, Error>>()?;
+        hits.settle(dropped, self.count)
     }
 
-    /// Append the hits whose source bin is in `lo..hi`.
-    fn range(&self, lo: usize, hi: usize, out: &mut Vec<Hit>) -> Result<(), Error> {
+    /// Append the hits whose source bin is in `lo..hi`. Returns how many
+    /// were counted and not kept, which are none without a tally.
+    fn range(&self, lo: usize, hi: usize, out: &mut Vec<Hit>) -> Result<usize, Error> {
         // Safety: `path` is usable here, so its features are on.
         match self.path {
             #[cfg(all(target_arch = "x86_64", linkcell_avx512))]
@@ -571,7 +622,7 @@ impl Walk<'_> {
         lo: usize,
         hi: usize,
         out: &mut Vec<Hit>,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         self.range_w::<8>(lo, hi, out)
     }
 
@@ -584,7 +635,7 @@ impl Walk<'_> {
         lo: usize,
         hi: usize,
         out: &mut Vec<Hit>,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         self.range_w::<4>(lo, hi, out)
     }
 
@@ -607,7 +658,7 @@ impl Walk<'_> {
         lo: usize,
         hi: usize,
         out: &mut Vec<Hit>,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         let slots = self.slots;
         let off = &slots.offsets[..];
         // Two blocks past the sizes malloc hands from one thread to another.
@@ -684,6 +735,24 @@ impl Walk<'_> {
                 self.flush(&mut held, &link, out)?;
             }
         }
+        Ok(held.counted)
+    }
+
+    /// Room for the hits held in `out`, which has none left. A search that
+    /// may not keep what it has found counts that instead.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&self, held: &mut Held, out: &mut Vec<Hit>) -> Result<(), Error> {
+        if let Some(count) = &self.count {
+            if count.tally.hold(out.len() - held.told) {
+                held.counted += count.off(out)?;
+            }
+            held.told = out.len();
+        }
+        if out.capacity() - out.len() < held.len {
+            let more = out.capacity().max(4 * HOLD);
+            try_hold(out, more)?;
+        }
         Ok(())
     }
 
@@ -692,8 +761,7 @@ impl Walk<'_> {
     fn flush(&self, held: &mut Held, link: &Link, out: &mut Vec<Hit>) -> Result<(), Error> {
         let slots = self.slots;
         if out.capacity() - out.len() < held.len {
-            let more = out.capacity().max(4 * HOLD);
-            try_hold(out, more)?;
+            self.make_room(held, out)?;
         }
         if slots.given.is_empty() && !link.images {
             let delta = link.delta;
@@ -897,6 +965,10 @@ struct Held {
     to: Kept,
     from: [MaybeUninit<u32>; HOLD + 2 * SKIP],
     len: usize,
+    /// Hits counted and dropped.
+    counted: usize,
+    /// Hits appended that the tally knows of.
+    told: usize,
 }
 
 impl Held {
@@ -905,6 +977,8 @@ impl Held {
             to: [MaybeUninit::uninit(); HOLD + 8],
             from: [MaybeUninit::uninit(); HOLD + 2 * SKIP],
             len: 0,
+            counted: 0,
+            told: 0,
         }
     }
 
@@ -1177,6 +1251,7 @@ mod tests {
                         slots: &slots,
                         exclude_self: closed,
                         path: Path::Scalar,
+                        count: None,
                     };
                     let want = pair_by_pair(&walk);
                     let apart = |a: usize| {

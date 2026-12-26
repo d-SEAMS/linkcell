@@ -1050,7 +1050,7 @@ impl PeriodicRows {
         };
         let binned = in_pool(work, || {
             bin_atoms(xyz, cell, cutoff, query.mask, query.cell_hint, true)
-        })?;
+        })??;
         let Some(mut binned) = binned else {
             return Ok(None);
         };

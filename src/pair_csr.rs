@@ -158,7 +158,7 @@ pub fn pairs_within_csr(
             }
         }
         Ok(())
-    })
+    })?
 }
 
 /// The staged rows of a fully periodic search, or `None` when no point
@@ -307,7 +307,7 @@ pub(crate) fn csr_rows(
                 Ok(CsrWrite::Owned(owned))
             }
         }
-    })
+    })?
 }
 
 /// The argument checks of [`pairs_within_csr`], before any search.
@@ -425,6 +425,7 @@ impl Source {
             cell,
             &half,
             amount,
+            None,
             |hits| hits,
         )?))
     }

@@ -18,12 +18,13 @@ use crate::cell::periodic_face_collapsed;
 use crate::pairs::sift::Plans;
 use crate::pairs::{in_pool, keep_half, long_enough, try_hold, Pair};
 use crate::simd::Path;
+use crate::tally::Tally;
 use crate::{Cell, Error};
 
 #[path = "open_walk.rs"]
 mod open_walk;
 
-use open_walk::{image_vector, shift_vector, Slots, Walk};
+use open_walk::{image_vector, shift_vector, Count, Slots, Walk};
 #[cfg(feature = "capi")]
 pub(crate) use open_walk::{Dest, OpenRows};
 pub(crate) use open_walk::{Hit, Hits, RowScratch};
@@ -210,7 +211,7 @@ pub fn pairs_within_pbc(
         return Ok(rows);
     }
     let amount = open_work(xyz.len());
-    open_hits(xyz, cell.h(), cell, query, amount, |hits| {
+    open_hits(xyz, cell.h(), cell, query, amount, None, |hits| {
         hits.into_pairs(query.half)
     })?
 }
@@ -231,30 +232,38 @@ fn periodic_cutoff(cell: &Cell, query: &PbcQuery<'_>) -> Result<f64, Error> {
 /// The hits of a query without an open axis, after `take` has seen them on
 /// the pool that searched. They are the rows of [`pairs_within_pbc`], in
 /// their order, with the shifts counted along `given`, the vectors `cell`
-/// was built from. The arguments have passed the checks of [`check`].
+/// was built from, or only their number when `tally` is set and keeps no
+/// more. The arguments have passed the checks of [`check`].
 #[cfg(feature = "capi")]
 pub(crate) fn periodic_hits(
     xyz: &[[f64; 3]],
     given: [[f64; 3]; 3],
     cell: &Cell,
     query: &PbcQuery<'_>,
+    tally: Option<Tally>,
     take: impl FnOnce(&crate::pairs::Found) + Send,
 ) -> Result<crate::pairs::Found, Error> {
     let cutoff = periodic_cutoff(cell, query)?;
     in_pool(crate::pairs::search_work(xyz.len(), cell, cutoff), || {
-        let (mask, hint) = (query.mask, query.cell_hint);
-        let mut found = crate::pairs::search(xyz, given, cell, cutoff, mask, hint, query.half)?;
+        let most = if query.closed {
+            query.cutoff * query.cutoff
+        } else {
+            f64::INFINITY
+        };
+        let (mask, hint, half) = (query.mask, query.cell_hint, query.half);
+        let mut found = match tally {
+            None => crate::pairs::search(xyz, given, cell, cutoff, mask, hint, half)?,
+            Some(tally) => {
+                let count = crate::pairs::Count::held_to(tally, most, query.exclude_self_images);
+                crate::pairs::count(xyz, given, cell, cutoff, mask, hint, half, &count)?
+            }
+        };
         if query.closed || query.exclude_self_images {
-            let most = if query.closed {
-                query.cutoff * query.cutoff
-            } else {
-                f64::INFINITY
-            };
             found.hold_to(most, query.exclude_self_images);
         }
         take(&found);
         Ok(found)
-    })
+    })?
 }
 
 /// The argument checks of [`pairs_within_pbc`].
@@ -283,19 +292,21 @@ pub(crate) fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error>
 /// the other side of each pair, which some shifts do not have. `amount` is
 /// the length of the caller's whole search, by its points. The shifts are
 /// counted along `given`, the vectors `cell` was built from, whichever way
-/// round the cell that is binned stores them. The arguments have passed the
-/// checks of [`check`].
+/// round the cell that is binned stores them. A `tally` is set when the
+/// caller first wants the number of rows, and the hits it does not keep are
+/// only counted. The arguments have passed the checks of [`check`].
 pub(crate) fn open_hits<R: Send>(
     xyz: &[[f64; 3]],
     given: [[f64; 3]; 3],
     cell: &Cell,
     query: &PbcQuery<'_>,
     amount: usize,
+    tally: Option<&Tally>,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
     in_pool(amount, || {
-        placed_hits(xyz, given, cell, query, amount, take)
-    })
+        placed_hits(xyz, given, cell, query, amount, tally, take)
+    })?
 }
 
 fn placed_hits<R: Send>(
@@ -304,11 +315,16 @@ fn placed_hits<R: Send>(
     cell: &Cell,
     query: &PbcQuery<'_>,
     amount: usize,
+    tally: Option<&Tally>,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
     let stored = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
     let basis = Basis::of(given, &stored, query.periodic, query.cutoff)?;
     let cell = basis.as_ref().map_or(&stored, |b| &b.cell);
+    let count = tally.map(|tally| Count {
+        tally,
+        basis: basis.as_ref(),
+    });
     let take = |mut hits: Hits| {
         if let Some(basis) = &basis {
             hits.turn(basis)?;
@@ -321,7 +337,7 @@ fn placed_hits<R: Send>(
     }
     let stencil = stencil_for(&frame, cell, query)?;
     let Some(slots) = Slots::new(&frame, cell, stencil.key.repeats, strict_cut2(query))? else {
-        return take(walk(&frame, cell, &stencil, query)?);
+        return take(walk(&frame, cell, &stencil, query, count)?);
     };
     let walk = Walk {
         frame: &frame,
@@ -330,6 +346,7 @@ fn placed_hits<R: Send>(
         slots: &slots,
         exclude_self: query.exclude_self_images,
         path: crate::simd::select(),
+        count,
     };
     // Without images a cluster has no more pairs than its atoms can form,
     // so its size alone has decided. A few bins leave nothing to share.
@@ -339,7 +356,7 @@ fn placed_hits<R: Send>(
     } else {
         walk.guess(query.cutoff)
     };
-    in_pool(walk.work(guess), || walk.hits(guess).and_then(take))
+    in_pool(walk.work(guess), || walk.hits(guess).and_then(take))?
 }
 
 /// Bins from which a search splits across threads. A bin is the least that
@@ -1208,6 +1225,7 @@ fn walk(
     cell: &Cell,
     stencil: &Stencil,
     query: &PbcQuery<'_>,
+    count: Option<Count<'_>>,
 ) -> Result<Hits, Error> {
     let cut2 = strict_cut2(query);
     let mut hits = Vec::new();
@@ -1226,7 +1244,7 @@ fn walk(
             )?;
         }
     }
-    Ok(Hits::of(hits))
+    Hits::of(hits, count)
 }
 
 /// The partner bins of the bin at `[x, y, z]`: its partner rows clipped
@@ -1334,7 +1352,7 @@ impl MixedRows {
         cell: &Cell,
         query: &PbcQuery<'_>,
     ) -> Result<Option<Self>, Error> {
-        in_pool(placing(xyz.len()), || Self::placed(xyz, given, cell, query))
+        in_pool(placing(xyz.len()), || Self::placed(xyz, given, cell, query))?
     }
 
     fn placed(
@@ -1455,6 +1473,7 @@ impl MixedRows {
                 slots,
                 exclude_self: self.exclude_self,
                 path: self.path,
+                count: None,
             };
             return walk.row(i, src, half, &self.plans, scratch, visit);
         }

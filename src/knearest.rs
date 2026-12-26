@@ -1044,12 +1044,17 @@ fn execute(
         && !force_legacy()
         && (xyz.len() >= bins::PARALLEL_MESH || force_fused())
     {
+        crate::pool::check_team(capped_team())?;
         // The region writes only the slots it finds.
         out_nn.fill(-1);
         if let Some(d2) = out_d2.as_mut() {
             d2.fill(f64::NAN);
         }
         return fused::run(xyz, &walk, k, edge, out_nn, out_d2);
+    }
+    #[cfg(feature = "parallel")]
+    if !crate::team::installed() {
+        crate::pool::check()?;
     }
     let nn = RowsOut(out_nn.as_mut_ptr());
     let dd = out_d2.map(|d| RowsOut(d.as_mut_ptr()));
@@ -2287,7 +2292,7 @@ impl Drop for OmpRestore {
 
 /// Width `team_size` stores with dyn-var off: `omp_get_max_threads()`,
 /// then a positive `omp_get_thread_limit()`, and at least one.
-#[cfg(all(test, feature = "parallel", linkcell_openmp))]
+#[cfg(all(feature = "parallel", linkcell_openmp))]
 fn capped_team() -> usize {
     extern "C" {
         fn omp_get_max_threads() -> i32;

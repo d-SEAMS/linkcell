@@ -404,7 +404,7 @@ fn with_threads<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
         } else {
             let Some(pool) = crate::place::build_pool(n) else {
                 drop(slots);
-                return f();
+                return crate::run_on_caller(f);
             };
             slots.push(Slot { n, pool });
             slots.len() - 1
