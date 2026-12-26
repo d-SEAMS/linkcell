@@ -93,6 +93,10 @@ required-features = ["capi"]
 name = "open_cell"
 required-features = ["capi"]
 
+[[test]]
+name = "undecided_row"
+required-features = ["capi"]
+
 [[example]]
 name = "simd_bench"
 required-features = ["timing"]

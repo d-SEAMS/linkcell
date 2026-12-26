@@ -2707,7 +2707,7 @@ impl Scratch {
     #[cfg_attr(not(feature = "capi"), allow(dead_code))]
     fn hold_to(&mut self, most: f64, apart: bool) {
         let own = |s: &Self| s.atom.iter().zip(&s.js).any(|(a, j)| a == j);
-        if !(self.d2.iter().any(|&d| d > most) || apart && own(self)) {
+        if !(self.d2.iter().any(|&d| d > most) || (apart && own(self))) {
             return;
         }
         let (mut at, mut lo) = (0, 0);
