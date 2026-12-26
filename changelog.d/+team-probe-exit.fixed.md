@@ -1,1 +1,0 @@
-- The k-nearest team probe now waits until its own threads have left before the search continues, and a team of one joins a standing team of workers.
