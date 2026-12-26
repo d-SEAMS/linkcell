@@ -123,7 +123,7 @@
  * needs. The geometry is valid, and the call can run after
  * `lc_set_threads(1)`.
  */
-#define LC_STATUS_NO_THREADS 10
+#define LC_STATUS_NO_THREADS 11
 
 /**
  * A required pointer is null.
@@ -183,6 +183,12 @@
  * than the caps allow.
  */
 #define LC_STATUS_TOO_MANY_IMAGES 4
+
+/**
+ * The rounding of the cell and of the positions leaves the nearest
+ * image undecided. The cell itself is usable.
+ */
+#define LC_STATUS_UNDECIDED 10
 
 /**
  * The call needs something this library does not have: a capability
@@ -686,7 +692,7 @@ typedef struct lc_row_ops {
      * `LC_STATUS_OVERFLOW` are a valid geometry this library cannot
      * bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
      * `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
-     * `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
+     * `LC_STATUS_NON_FINITE`, `LC_STATUS_UNDECIDED`, `LC_STATUS_TOO_MANY_IMAGES`,
      * `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NO_THREADS`, `LC_STATUS_NULL`,
      * `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
      * `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a

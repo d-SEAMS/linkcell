@@ -4080,4 +4080,23 @@ mod graph_tests {
             (vec![0, 1, 2], vec![1, 0])
         );
     }
+
+    #[test]
+    fn an_undecided_image_keeps_a_neighbour_distance() {
+        let cell = Cell::from_vectors(
+            [4.1, 0.3, 0.0],
+            [4.1e7, 3.0e6 + 6.0, 0.0],
+            [0.0, 0.0, 7.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+        let rows = knearest(&xyz, &cell, 1, None, None).unwrap();
+        let brute = knearest_brute(&xyz, &cell, 1, None).unwrap();
+        for row in rows.iter().chain(&brute) {
+            assert_eq!(row.indices.len(), 1);
+            assert!(row.dist2[0].is_finite(), "{:?}", row.dist2);
+            assert!((row.dist2[0] - 9.0).abs() < 1e-6, "{:?}", row.dist2);
+        }
+    }
 }

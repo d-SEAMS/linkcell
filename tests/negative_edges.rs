@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use linkcell::{lc_cell, lc_pair, lc_row, lc_row_build, lc_row_cursor, lc_row_grid, lc_row_ops};
 use linkcell::{pairs_within, pairs_within_pbc, Cell, PbcQuery, RowGrid, VesinOptions};
+use minimage::{filter_shifted, FilterOut};
 
 #[cfg(feature = "request")]
 #[path = "common/request.rs"]
@@ -851,6 +852,36 @@ fn a_rust_shift_counts_the_vectors_of_the_cell() {
     });
 }
 
+/// How many rows `minimage::filter_shifted` keeps when it gets their shifts as
+/// they are.
+fn kept_by_minimage(cell: &Cell, xyz: &[[f64; 3]], rows: &[(Key, f64)], cutoff: f64) -> usize {
+    let i: Vec<u32> = rows.iter().map(|((i, ..), _)| *i as u32).collect();
+    let j: Vec<u32> = rows.iter().map(|((_, j, _), _)| *j as u32).collect();
+    let shift: Vec<[i32; 3]> = rows.iter().map(|((.., s), _)| *s).collect();
+    let mut out = FilterOut::default();
+    filter_shifted(cell, xyz, &i, &j, &shift, cutoff * cutoff, false, &mut out).unwrap();
+    out.i.len()
+}
+
+#[test]
+fn minimage_keeps_the_pair_across_a_negative_edge() {
+    let cell = Cell::from_vectors(
+        [-10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [0.0; 3],
+    )
+    .unwrap();
+    let xyz = [[-0.5, 5.0, 5.0], [-9.5, 5.0, 5.0]];
+    let rows: Vec<(Key, f64)> = pairs_within(&xyz, &cell, 2.0, None, None, true)
+        .unwrap()
+        .iter()
+        .map(|p| ((p.i, p.j, p.shift), p.dist2))
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(kept_by_minimage(&cell, &xyz, &rows, 2.0), 1);
+}
+
 /// The rule of every Rust row, over random cells: `r_j - r_i` plus
 /// [`Cell::lattice_shift`] of the shift is as long as the row says. The
 /// rows are also those of a scan, so none is missing.
@@ -946,6 +977,11 @@ fn every_rust_row_fits_lattice_shift() {
                 calls.push(("pairs_within", rows.collect()));
             }
             for (name, rows) in calls {
+                assert_eq!(
+                    kept_by_minimage(&cell, &xyz, &rows, cutoff),
+                    rows.len(),
+                    "minimage drops rows of {name} in {h:?} {periodic:?}"
+                );
                 for &(key, dist2) in &rows {
                     let d2 = norm2(ends(key));
                     assert!(
