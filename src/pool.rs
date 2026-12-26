@@ -33,53 +33,70 @@ pub(crate) fn check() -> Result<(), Error> {
 /// its caller does not start rayon's pool.
 #[cfg(linkcell_openmp)]
 pub(crate) fn check_team(width: usize) -> Result<(), Error> {
-    use std::sync::{Mutex, PoisonError, RwLock};
-    // The stack libgomp's threads have by default.
-    const STACK: usize = 8 << 20;
+    use std::sync::{Mutex, PoisonError};
     static STARTED: Mutex<usize> = Mutex::new(1);
     // Callers that ask at once try one after the other.
     let mut started = STARTED.lock().unwrap_or_else(PoisonError::into_inner);
     if width <= *started {
         return Ok(());
     }
-    // All of them have to exist at the same time.
-    let before = listed_tasks();
-    let gate = RwLock::new(());
-    let all = std::thread::scope(|scope| {
-        let _shut = gate.write();
-        (1..width).all(|_| {
-            let thread = std::thread::Builder::new().stack_size(STACK);
-            thread.spawn_scoped(scope, || drop(gate.read())).is_ok()
-        })
-    });
-    // A join can return while the kernel still lists the thread.
-    wait_listed_tasks(before);
-    if !all {
+    if !can_start(width - 1) {
         return Err(Error::NoThreads);
     }
     *started = width;
     Ok(())
 }
 
+/// The name of the threads [`can_start`] tries.
+#[cfg(linkcell_openmp)]
+const TRIAL: &str = "linkcell-try";
+
+/// Whether the system starts `count` threads that exist at the same time.
+/// They have ended when this returns.
+#[cfg(linkcell_openmp)]
+fn can_start(count: usize) -> bool {
+    // The stack libgomp's threads have by default.
+    const STACK: usize = 8 << 20;
+    let gate = std::sync::RwLock::new(());
+    std::thread::scope(|scope| {
+        let shut = gate.write();
+        let trials: Vec<_> = (0..count)
+            .map_while(|_| {
+                let thread = std::thread::Builder::new()
+                    .name(TRIAL.into())
+                    .stack_size(STACK);
+                thread.spawn_scoped(scope, || drop(gate.read())).ok()
+            })
+            .collect();
+        let all = trials.len() == count;
+        drop(shut);
+        // The scope waits only for the closures. A thread that is still
+        // ending would count against the limit the team is about to meet.
+        for trial in trials {
+            let _ = trial.join();
+        }
+        // A join can return while the kernel still lists the thread.
+        wait_trials();
+        all
+    })
+}
+
+/// How many of the threads [`can_start`] tries the kernel still lists.
 #[cfg(all(linkcell_openmp, target_os = "linux"))]
-fn listed_tasks() -> usize {
+fn trials_left() -> usize {
     std::fs::read_dir("/proc/self/task")
-        .map(|dir| dir.count())
+        .map(|dir| {
+            dir.filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+                .filter(|name| name.trim_end() == TRIAL)
+                .count()
+        })
         .unwrap_or(0)
 }
 
-#[cfg(all(linkcell_openmp, not(target_os = "linux")))]
-fn listed_tasks() -> usize {
-    0
-}
-
 #[cfg(all(linkcell_openmp, target_os = "linux"))]
-fn wait_listed_tasks(before: usize) {
-    if before == 0 {
-        return;
-    }
+fn wait_trials() {
     for _ in 0..200 {
-        if listed_tasks() <= before {
+        if trials_left() == 0 {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -87,7 +104,7 @@ fn wait_listed_tasks(before: usize) {
 }
 
 #[cfg(all(linkcell_openmp, not(target_os = "linux")))]
-fn wait_listed_tasks(_before: usize) {}
+fn wait_trials() {}
 
 fn started() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
@@ -111,5 +128,22 @@ fn start() -> bool {
         // Rayon was asked before. Its pool runs, or that try failed too and
         // this one panics.
         Err(_) => std::panic::catch_unwind(rayon::current_num_threads).is_ok(),
+    }
+}
+
+#[cfg(all(test, linkcell_openmp, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tried_threads_have_ended() {
+        let rounds = 200;
+        let seen = (0..rounds)
+            .filter(|_| {
+                assert!(can_start(7));
+                trials_left() > 0
+            })
+            .count();
+        assert_eq!(seen, 0, "{seen} of {rounds} rounds left a thread");
     }
 }
