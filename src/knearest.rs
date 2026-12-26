@@ -4097,11 +4097,15 @@ mod graph_tests {
         .unwrap();
         let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
         let rows = knearest(&xyz, &cell, 1, None, None).unwrap();
-        let brute = knearest_brute(&xyz, &cell, 1, None).unwrap();
-        for row in rows.iter().chain(&brute) {
+        for row in &rows {
             assert_eq!(row.indices.len(), 1);
             assert!(row.dist2[0].is_finite(), "{:?}", row.dist2);
             assert!((row.dist2[0] - 9.0).abs() < 1e-6, "{:?}", row.dist2);
         }
+        // The all-pairs search names an undecided image instead of keeping it.
+        assert_eq!(
+            knearest_brute(&xyz, &cell, 1, None).err(),
+            Some(Error::UndecidedImage)
+        );
     }
 }

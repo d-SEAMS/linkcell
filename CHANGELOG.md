@@ -43,7 +43,8 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
   On a skewed cell the fractional wrap can be far longer than that image.
 - An undecided nearest image from minimage becomes `Error::UndecidedImage`.
   A minimage error added after 0.4.0 becomes `Error::Degenerate`.
-  The neighbour searches keep the finite distance of the candidate minimage found.
+  The cell walk keeps the finite distance of the candidate minimage found.
+  `knearest_brute` and `ReplicaList` return `Error::UndecidedImage`.
   A row grid keeps that candidate and returns success.
   `Error::UndecidedImage` maps to `LC_STATUS_UNDECIDED` (10).
 - `open_dist2_many` and `open_pair_distances` follow `LINKCELL_SIMD`: only the AVX-512 path runs the rgsafemath-core kernels. `dist2_many` and `wrap_many` are minimage's again, so a forced `MINIMAGE_SIMD` path, a difference of many boxes and a nearly orthorhombic cell store the bits of the single-pair calls.
