@@ -112,7 +112,7 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "linkcell"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "capnp",
  "cc",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "linkcell-python"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "cc",
  "dlpk",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "minimage"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "rgsafemath-core",
 ]
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.13.1"
+version = "0.14.0"
 
 [[package]]
 name = "shlex"

@@ -1,6 +1,6 @@
 # linkcell
 
-The Rust crate depends on sibling checkouts of rgsafemath and minimage beside this repository. CI fetches those sibling repositories beside linkcell.
+A build from this repository needs checkouts of rgsafemath and minimage beside it, as CI makes them. The crate from crates.io and the wheels from PyPI need neither.
 
 <p align="center">
   <img src="assets/branding/linkcell-logo-light.svg" width="360" alt="linkcell">
@@ -78,7 +78,7 @@ As a wrap, Meson exposes `linkcell_dep`:
 ```
 [wrap-git]
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.9.1
+revision = v0.10.0
 depth = 1
 
 [provide]
@@ -109,7 +109,7 @@ cmake --install build
 ```
 
 ```cmake
-find_package(linkcell 0.9 REQUIRED)
+find_package(linkcell 0.10 REQUIRED)
 target_link_libraries(c_app PRIVATE linkcell::linkcell)
 target_link_libraries(cpp_app PRIVATE linkcell::cpp)
 target_link_libraries(device_app PRIVATE linkcell::gpu)
