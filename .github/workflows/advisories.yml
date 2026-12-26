@@ -16,7 +16,7 @@ permissions:
 env:
   # The sibling crates of a build from the repository. They move with a
   # release, so that a merge over there does not break a build here.
-  MINIMAGE_REF: 00182549b64a4053775939a22ef1d583d16eb983 # minimage 0.3.7
+  MINIMAGE_REF: 77c2b35b10463b1b2cbdd352851c8b4e0eba3e12 # minimage 0.3.7
   RGSAFEMATH_REF: aa365ce8d11f4fa43e8eb570a09c733c919b5c8b # rgsafemath 0.13.1
 
 jobs:
