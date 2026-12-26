@@ -419,9 +419,14 @@ impl Source {
             .closed(query.closed)
             .exclude_self_images(true);
         let amount = length(xyz.len(), cell, query);
-        Ok(Source::Open(open_hits(xyz, cell, &half, amount, |hits| {
-            hits
-        })?))
+        Ok(Source::Open(open_hits(
+            xyz,
+            cell.h(),
+            cell,
+            &half,
+            amount,
+            |hits| hits,
+        )?))
     }
 
     /// The hits in at most `most` lanes, in search order.

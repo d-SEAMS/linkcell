@@ -403,3 +403,31 @@ def test_pairs_error_paths():
     with pytest.raises(RuntimeError):
         linkcell.pairs_within_pbc(pts, eye, False, 1e12, cell_hint=1.0)
 
+
+
+def test_a_shift_counts_the_negative_edge_given():
+    two = np.array([[-0.5, 5.0, 5.0], [-9.5, 5.0, 5.0]])
+    cell = np.diag([-10.0, 10.0, 10.0])
+    i, j, shift, d2 = _pairs(two, cell, 2.0, half=True)
+    assert (i.tolist(), j.tolist(), shift.tolist()) == ([0], [1], [[-1, 0, 0]])
+    np.testing.assert_allclose(d2, [1.0])
+
+    xyz = np.random.default_rng(23).uniform(-6.0, 6.0, (24, 3))
+    for signs in np.ndindex(2, 2, 2):
+        edges = np.diag([5.0, 6.0, 7.0]) * np.where(signs, -1.0, 1.0)
+        for off in (0.0, 1.0e-13):
+            rows = np.ascontiguousarray(edges + off * (1.0 - np.eye(3)))
+            listed = [
+                np.from_dlpack(a)
+                for a in linkcell.NeighborList(5.5, True).compute(xyz, rows, True, "ijSd")
+            ]
+            found = [
+                _pairs(xyz, rows, 5.5, half=False),
+                _pbc_pairs(xyz, rows, [True, True, True], 5.5),
+                _pbc_pairs(xyz, rows, [True, False, True], 5.5),
+                (*listed[:3], listed[3] ** 2),
+            ]
+            for i, j, shift, d2 in found:
+                assert np.any(shift[:, 0]) and np.any(shift[:, 2])
+                apart = xyz[j] - xyz[i] + shift @ rows
+                np.testing.assert_allclose((apart**2).sum(axis=1), d2, atol=1.0e-9)

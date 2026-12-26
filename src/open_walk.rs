@@ -17,6 +17,7 @@
 use std::mem::MaybeUninit;
 
 use super::{each_job, placing_jobs, reported_shift, Frame, Stencil};
+use crate::basis::Turned;
 use crate::pairs::sift::{
     join, keep_run, Cols, Kept, Kind, Plan, Plans, Probe, Sift, Step, Target, EMPTY_BOX, HOLD,
 };
@@ -55,6 +56,16 @@ impl Hits {
     /// Hits of a search that found them some other way.
     pub(super) fn of(hits: Vec<Hit>) -> Self {
         Hits { chunks: vec![hits] }
+    }
+
+    /// Count the shifts along the vectors the caller gave.
+    pub(super) fn turn(&mut self, turned: Turned) -> Result<(), Error> {
+        if turned.any() {
+            for hit in self.chunks.iter_mut().flatten() {
+                hit.shift = turned.given(hit.shift, hit.i == hit.j)?.0;
+            }
+        }
+        Ok(())
     }
 
     /// The hits, a chunk at a time.
@@ -1198,7 +1209,9 @@ mod tests {
                         }
                         entries += want.len();
                         let _on = crate::simd::force(path);
-                        let rows = MixedRows::build(&xyz, &cell, &query).unwrap().unwrap();
+                        let rows = MixedRows::build(&xyz, cell.h(), &cell, &query)
+                            .unwrap()
+                            .unwrap();
                         // The second visit reads the runs the first one kept.
                         for half in [true, false] {
                             let mut scratch = RowScratch::default();
