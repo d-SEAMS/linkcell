@@ -479,8 +479,12 @@ fn knearest<'py>(
 /// `xyz` is float64 `(n, 3)`. `cell` is the same shapes as
 /// [`knearest`]. Each row is one atom-image whose squared distance is
 /// strictly below `cutoff` squared. `S` is the integer shift of the
-/// target in the caller's basis. `half` keeps one side of
-/// `(i, j, S)` and `(j, i, -S)`.
+/// target in the caller's basis: the rows of `cell`, also along a
+/// negative edge. `half` keeps one side of `(i, j, S)` and `(j, i, -S)`.
+///
+/// `minimage.filter_shifted` counts along `a`, `b` and `c` of its `Cell`,
+/// which are positive in a box with a negative edge. For that call give
+/// linkcell those rows as `cell`.
 ///
 /// Returns `(i, j, S, dist2)`. `i` and `j` are int32 `(n_pairs,)`,
 /// `S` is int32 `(n_pairs, 3)`, `dist2` is float64 `(n_pairs,)`.
