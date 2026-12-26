@@ -68,6 +68,9 @@ impl ReplicaList {
     /// zero. Otherwise the result is [`Error::BadCutoff`]. `beads == 0`,
     /// an empty `xyz`, or a length that is not a multiple of `beads`
     /// returns [`Error::Empty`].
+    ///
+    /// Returns [`Error::UndecidedImage`] when rounding leaves the nearest
+    /// image between two beads, or between the centroid and a bead, open.
     pub fn build(
         xyz: &[[f64; 3]],
         beads: usize,
@@ -437,6 +440,7 @@ impl ReplicaList {
                 return Err(Error::NonFinite);
             }
         }
+        self.refuse_undecided_beads(xyz)?;
         if self.needs_rebuild(xyz) {
             self.rebuild_from(xyz)?;
             self.last_reused = false;
@@ -511,6 +515,16 @@ impl ReplicaList {
             self.update(&next)?;
             return Ok(&self.frames[b]);
         }
+        for a in 0..self.atoms {
+            if b == 0 {
+                for other in 1..self.beads {
+                    self.cell
+                        .try_displacement_euclidean(xyz[a], self.last[other * self.atoms + a])?;
+                }
+            } else {
+                self.cell.try_displacement_euclidean(self.last[a], xyz[a])?;
+            }
+        }
         let moved = self.bead_moved(b, xyz);
         if moved {
             let mut next = self.last.clone();
@@ -558,6 +572,19 @@ impl ReplicaList {
         )
     }
 
+    /// [`Error::UndecidedImage`] when the nearest image from bead 0 to
+    /// another bead of the same atom is open.
+    fn refuse_undecided_beads(&self, xyz: &[[f64; 3]]) -> Result<(), Error> {
+        for a in 0..self.atoms {
+            let first = xyz[a];
+            for b in 1..self.beads {
+                self.cell
+                    .try_displacement_euclidean(first, xyz[b * self.atoms + a])?;
+            }
+        }
+        Ok(())
+    }
+
     fn rebuild_from(&mut self, xyz: &[[f64; 3]]) -> Result<(), Error> {
         let Some(n) = self.beads.checked_mul(self.atoms) else {
             return Err(Error::Overflow);
@@ -565,6 +592,7 @@ impl ReplicaList {
         if xyz.len() != n {
             return Err(Error::BufferSize);
         }
+        self.refuse_undecided_beads(xyz)?;
         let centroid = ring_centroid(&self.cell, self.beads, xyz)?;
         if centroid.len() != self.atoms {
             return Err(Error::BufferSize);
@@ -574,7 +602,10 @@ impl ReplicaList {
             for b in 0..self.beads {
                 // The Euclidean candidate. On a skewed cell the fractional
                 // wrap can be far longer than the nearest image.
-                let d2 = self.cell.dist2_euclidean(*centre, xyz[b * self.atoms + a]);
+                let [x, y, z] = self
+                    .cell
+                    .try_displacement_euclidean(*centre, xyz[b * self.atoms + a])?;
+                let d2 = x * x + y * y + z * z;
                 if !d2.is_finite() {
                     return Err(Error::NonFinite);
                 }

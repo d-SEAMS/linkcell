@@ -43,6 +43,7 @@ pub(crate) fn check_team(width: usize) -> Result<(), Error> {
         return Ok(());
     }
     // All of them have to exist at the same time.
+    let before = listed_tasks();
     let gate = RwLock::new(());
     let all = std::thread::scope(|scope| {
         let _shut = gate.write();
@@ -51,12 +52,42 @@ pub(crate) fn check_team(width: usize) -> Result<(), Error> {
             thread.spawn_scoped(scope, || drop(gate.read())).is_ok()
         })
     });
+    // A join can return while the kernel still lists the thread.
+    wait_listed_tasks(before);
     if !all {
         return Err(Error::NoThreads);
     }
     *started = width;
     Ok(())
 }
+
+#[cfg(all(linkcell_openmp, target_os = "linux"))]
+fn listed_tasks() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .map(|dir| dir.count())
+        .unwrap_or(0)
+}
+
+#[cfg(all(linkcell_openmp, not(target_os = "linux")))]
+fn listed_tasks() -> usize {
+    0
+}
+
+#[cfg(all(linkcell_openmp, target_os = "linux"))]
+fn wait_listed_tasks(before: usize) {
+    if before == 0 {
+        return;
+    }
+    for _ in 0..200 {
+        if listed_tasks() <= before {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(all(linkcell_openmp, not(target_os = "linux")))]
+fn wait_listed_tasks(_before: usize) {}
 
 fn started() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();

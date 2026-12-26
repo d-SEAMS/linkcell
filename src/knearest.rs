@@ -28,8 +28,9 @@ use crate::Error;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-fn pair_dist2(simbox: &Cell, p: [f64; 3], q: [f64; 3]) -> f64 {
-    simbox.dist2_euclidean(p, q)
+fn pair_dist2(simbox: &Cell, p: [f64; 3], q: [f64; 3]) -> Result<f64, Error> {
+    let [x, y, z] = simbox.try_displacement_euclidean(p, q)?;
+    Ok(x * x + y * y + z * z)
 }
 
 /// Orthorhombic MIC for every candidate, via minimage's Highway kernel.
@@ -2191,9 +2192,13 @@ fn visit_cell<const MODE: u8>(q: &mut CellQuery<'_>, jx: i32, jy: i32, jz: i32, 
 /// differences, one reciprocal per axis, then the Highway wrap
 /// `dr -= box * round(dr / box)`. On a rectangular box that wrap is
 /// the Euclidean nearest image. Any other box stays on
-/// [`Cell::dist2_euclidean`]: Smith half-edge test, then a
+/// [`Cell::try_displacement_euclidean`]: Smith half-edge test, then a
 /// Minkowski-reduced 27-image. A hex-prism body diagonal is a
 /// fractional wrap that is not the nearest image.
+///
+/// Returns [`Error::UndecidedImage`] when the cell is so slanted, or two
+/// points are so many cells apart, that rounding leaves their nearest
+/// image open.
 ///
 /// ```
 /// use linkcell::{knearest, knearest_brute, Cell};
@@ -2242,7 +2247,7 @@ pub fn knearest_brute(
             others
                 .iter()
                 .map(|&j| pair_dist2(simbox, xyz[i], xyz[j]))
-                .collect()
+                .collect::<Result<_, _>>()?
         };
         let mut pairs: Vec<(f64, usize)> = d2.into_iter().zip(others).collect();
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
