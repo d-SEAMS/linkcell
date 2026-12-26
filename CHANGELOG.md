@@ -10,7 +10,9 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
 
 <!-- towncrier release notes start -->
 
-## [0.9.1] - 2026-12-25
+## [0.10.0] - 2026-12-26
+
+Version 0.9.1 was never published. Its changes are part of this release.
 
 ### Added
 
@@ -18,9 +20,10 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
 
 ### Changed
 
+- **Breaking in Rust:** `linkcell::Cell` is `minimage::Cell` of minimage 0.4, which Rust takes for another type than that of minimage 0.3. A program that hands linkcell a `minimage::Cell` of its own has to move to minimage 0.4 with it. A cause of failure that a later minimage adds is `Error::Minimage`, so it no longer stops the build of linkcell. Versions 0.7.0 to 0.9.0 do not build with the minimage of this release; they ask for 0.3, so Cargo keeps them on 0.3.6.
 - A periodic cutoff search (`pairs_within`, `pairs_within_csr`, `RowGrid`, `partition`, and their C, C++ and Python calls) of a slab, a rod or any cell with an axis shorter than the cutoff no longer cuts the other axes into bins as short as that axis. A pair list of such a cell takes about half the time. The pairs stay the same. The rows of such a cell come in another order than before, a distance can differ in its last bits, and `partition` has fewer, larger bins. Other cells keep their rows, their order, and their bits.
 - A search with an open axis (`pairs_open`, `pairs_within_pbc`, `pairs_within_csr`, `RowGrid`, and their C calls) tests several atoms at a time, leaves out the bins past the cutoff by the box of their atoms, and splits across threads. The rows, their order, and the bits of every distance stay the same. `RowGrid` keeps up to 65,536 runs of bins between visits on such a cell too.
-- The default build requires rgsafemath-core 0.13.1 and minimage 0.3.7.
+- The default build requires rgsafemath-core 0.13.1 and minimage 0.4.0.
 - `RowGrid` and `lc_row_ops` walk the rows of a periodic cell faster, most of all in a cell shorter than twice the cutoff. The rows, their order, and the bits of every distance stay the same. In a cell a few cutoffs wide the grid keeps up to 65,536 runs of images between visits.
 - `pairs_within_csr` and `lc_pairs_within_csr` put the columns of a row in order without comparing them, in time in proportion to its length. A search with some 200 neighbours per atom takes some 60 % less time in a periodic cell and 40 % less with open axes. The rows and the bits of every distance stay the same.
 - `pairs_within_csr` and its C, C++ and Python calls take 10 to 30% less time for up to 4,096 atoms with more than 24 neighbours each. Such a row is put in order through a table with one place for each atom, which takes up to 32 KB for each thread. The rows and the bits of every distance stay the same.
@@ -30,6 +33,10 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
 
 ### Fixed
 
+- The image shifts of the C calls, of `linkcell.hpp` and of the Python module count the cell vectors that the caller gives, as `linkcell.h` promises. In a cell with a negative edge whose off-diagonal entries are zero or below about 1e-12 of its size, such as `diag(-10, 10, 10)`, they had the wrong sign on that axis, so `r_j - r_i + S H` was not the separation of the pair. Pairs and distances were right. In Rust every shift fits `Cell::lattice_shift`, which counts the edge of such a `Cell` as positive, and that stays so. It did not hold for a cell with a negative edge that is slanted only along an open axis, and does now. Update linkcell and minimage together: this change and minimage 0.4.0 belong to each other. Both count along the caller's edges, so linkcell's shifts go to `minimage_filter_shifted` in C and `minimage.filter_shifted` in Python as they are. With only one of the two updated, that filter drops the pairs across a negative edge without an error. The CMake package refuses an older minimage in the same project, and in Python a search in such a cell warns once when an older one is imported. `pip install 'linkcell[minimage]'` installs one that fits. pkg-config and Meson do not check it, so a program that uses both asks for `minimage >= 0.4.0` itself. A program that turned these shifts itself has to stop doing so. Cells with positive edges and slanted cells are not affected.
+- A call that only asks for the number of pairs (null buffers in `lc_pairs_within`, `lc_pairs_within_rows` and `lc_pairs_within_pbc`, and `pairs_within_count`) no longer takes memory that grows with that number: 67 million pairs of 4 atoms peak at 40 MB where they took 708 MB. A C count of more pairs than fit in 32 MiB, and more than 512 for each point in the half list, is not kept for the fill that follows, which then searches again. Smaller counts are kept as before.
+- A cutoff search with one open axis (`pairs_within_pbc`, `RowGrid`, and their C, C++ and Python calls) of a very slanted cell no longer takes memory and time that grow with the slant, and is no longer refused from a slant of about 200. The two periodic vectors are replaced by short vectors of the same plane, the open axis stays as it is, and every shift is reported in the vectors given. With every axis periodic, a cell near a slant of 1e6 is searched when the shifts within reach fit in 32 bits, where about half of such cells were refused, and distances no longer lose digits to the rounding of long vectors. A shift that does not fit in 32 bits is `Error::Overflow` and no longer `periodic image count exceeds 2^24`. An open search checks its image count before it stores the bins. Cells of ordinary tilt keep their rows, their order, and their bits.
+- When the system refuses the threads of the default pool, a search that needs them returns `Error::NoThreads`, and from C a nonzero code with `the threads of the pool cannot start` or `LC_STATUS_NO_THREADS` (11). It ended the process before. Short searches start no pool and still run, `lc_set_threads(1)` runs any search without one, and partitions, `lc_for_slabs`, `lc_team_run` and a width chosen with `lc_set_threads` go on with one thread.
 - The Pages workflow gives `pages: write` and `id-token: write` to the deploy job alone.
   The build job keeps read access.
 - The changelog links its fragment folder on GitHub, so the link names a page.

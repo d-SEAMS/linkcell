@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
-          ref: 77c2b35b10463b1b2cbdd352851c8b4e0eba3e12 # minimage 0.3.7
+          ref: beed7966bb457537e631555d671c34a5147e79e4 # minimage 0.4.0
           path: minimage
       - name: The tag names the version
         if: github.ref_type == 'tag'

@@ -1,6 +1,6 @@
 [package]
 name = "linkcell"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.91.1"
 description = "Periodic linked-cell cutoff pairs and k-nearest neighbour search"
@@ -48,8 +48,11 @@ scotch = []
 ptscotch = []
 
 [dependencies]
-# 0.3.7 provides the rgsafemath feature that the default build enables.
-minimage = { path = "../minimage", version = "0.3.7", default-features = false }
+# 0.4.0 counts the shifts of its C and Python calls along the caller's edges, as
+# linkcell does. With an older one `filter_shifted` drops pairs that linkcell
+# found across a negative edge. `linkcellConfig.cmake` and the Python module
+# look for an older minimage too.
+minimage = { path = "../minimage", version = "0.4.0", default-features = false }
 capnp = { version = "0.27", optional = true }
 rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = "0.13.1", optional = true }
 rayon = { version = "1.10", optional = true }

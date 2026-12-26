@@ -122,6 +122,8 @@ pub enum Error {
     /// image undecided. The distance calls keep the candidate minimage
     /// found.
     UndecidedImage,
+    /// minimage failed for a cause that this release does not know.
+    Minimage,
 }
 
 impl fmt::Display for Error {
@@ -171,6 +173,7 @@ impl fmt::Display for Error {
             Error::IndexOutOfRange => write!(f, "point index is out of range"),
             Error::NdProduct => write!(f, "n * d overflows"),
             Error::UndecidedImage => write!(f, "the nearest image is undecided"),
+            Error::Minimage => write!(f, "minimage returned an error unknown to linkcell"),
         }
     }
 }
@@ -190,6 +193,8 @@ impl From<minimage::Error> for Error {
                 Error::TooManyImages
             }
             minimage::Error::UndecidedImage => Error::UndecidedImage,
+            // minimage may add a cause in any release.
+            _ => Error::Minimage,
         }
     }
 }

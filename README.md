@@ -78,7 +78,7 @@ As a wrap, Meson exposes `linkcell_dep`:
 ```
 [wrap-git]
 url = https://github.com/d-SEAMS/linkcell.git
-revision = v0.9.1
+revision = v0.10.0
 depth = 1
 
 [provide]
@@ -109,7 +109,7 @@ cmake --install build
 ```
 
 ```cmake
-find_package(linkcell 0.9 REQUIRED)
+find_package(linkcell 0.10 REQUIRED)
 target_link_libraries(c_app PRIVATE linkcell::linkcell)
 target_link_libraries(cpp_app PRIVATE linkcell::cpp)
 target_link_libraries(device_app PRIVATE linkcell::gpu)

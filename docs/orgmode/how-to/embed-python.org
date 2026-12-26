@@ -24,6 +24,8 @@ CUDA =xyz= (=kDLCUDA=, including a =torch.Tensor= on GPU) is passed by device po
 
 An open cluster is =pairs_open(xyz, cutoff)=. The return is =(i, j, S, dist2)= with =i < j= and shift zero. =pairs_within_pbc= takes a periodicity mask. =stencil_builds()= counts partner stencils that were built.
 
+The =S= of =pairs_within= goes to =minimage.filter_shifted= as it is. This needs minimage 0.4.0 or later: an older one drops the pairs across a negative edge of a box. =pip install "linkcell[minimage]"= installs one that fits. A search in such a box warns once when an older minimage is imported.
+
 Wheels:
 
 - =abi3-py312=: one wheel per platform, GIL CPython 3.12+
