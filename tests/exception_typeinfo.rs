@@ -313,6 +313,13 @@ impl Build {
     }
 }
 
+/// The objects and libraries of a test go with it, also when it fails.
+impl Drop for Build {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 #[test]
 fn hidden_dso_shares_error_typeinfo() {
     let dir = std::env::temp_dir().join(format!(
