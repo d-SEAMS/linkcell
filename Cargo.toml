@@ -48,8 +48,10 @@ scotch = []
 ptscotch = []
 
 [dependencies]
-# 0.3 stores a diagonal cell with positive edges; 0.3.6 filters under
-# every cell shift, through `minimage_filter_shifted` with `minimage-capi`.
+# 0.4 counts the shifts of its C calls along the caller's edges, as linkcell
+# does. With an older one `minimage_filter_shifted` drops pairs that linkcell
+# found across a negative edge. `linkcellConfig.cmake` refuses an older
+# minimage too.
 minimage = { path = "../minimage", version = "0.4.0", default-features = false }
 capnp = { version = "0.27", optional = true }
 rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = "0.14.0", optional = true }
