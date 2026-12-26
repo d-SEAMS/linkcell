@@ -100,7 +100,8 @@ pub(crate) fn keep_half(i: usize, j: usize, shift: [i32; 3]) -> bool {
 /// Returns [`Error::BadCutoff`] when `cutoff` is not finite and
 /// strictly positive, [`Error::Empty`] when `xyz` is empty,
 /// [`Error::MaskLen`] when `mask` has the wrong length,
-/// [`Error::Overflow`] when `n` exceeds `u32::MAX`,
+/// [`Error::Overflow`] when `n` exceeds `u32::MAX` or a shift along the
+/// vectors of a very slanted cell does not fit in `i32`,
 /// [`Error::TooManyImages`] when the image count exceeds 2^24 or the
 /// partner stencil's reach box exceeds 2^31 slots,
 /// [`Error::OutOfMemory`] when a buffer for the rows does not fit,
@@ -630,7 +631,8 @@ pub(crate) fn search_work(n: usize, simbox: &Cell, cutoff: f64) -> usize {
 /// Ideal-gas count of unordered pairs within `cutoff` for `n` points.
 pub(crate) fn hit_estimate(n: usize, simbox: &Cell, cutoff: f64) -> usize {
     // The product of the widths is the volume only of a cell near a box.
-    let basis = Basis::of_slanted(simbox, cutoff);
+    // The search itself reports a cell it cannot shorten.
+    let basis = Basis::of_slanted(simbox, cutoff).unwrap_or(None);
     let w = basis.as_ref().map_or(simbox, |b| &b.cell).widths();
     let volume = (w[0] * w[1] * w[2]).max(1.0e-30);
     let shell = 4.1887902047863905 * cutoff * cutoff * cutoff;
@@ -926,8 +928,8 @@ fn plan_with(
     given: Option<[[f64; 3]; 3]>,
 ) -> Result<Plan, Error> {
     let basis = match given {
-        Some(given) => Basis::of(given, simbox, cutoff),
-        None => Basis::of_slanted(simbox, cutoff),
+        Some(given) => Basis::of(given, simbox, [true; 3], cutoff)?,
+        None => Basis::of_slanted(simbox, cutoff)?,
     };
     let simbox = basis.as_ref().map_or(simbox, |b| &b.cell);
     let Some(binned) = bin_atoms(xyz, simbox, cutoff, mask, cell_hint, false)? else {
@@ -1100,7 +1102,7 @@ pub(crate) fn prepare_pairs(
     if n_act == 0 {
         return Ok(0);
     }
-    let basis = Basis::of_slanted(simbox, cutoff);
+    let basis = Basis::of_slanted(simbox, cutoff)?;
     let simbox = basis.as_ref().map_or(simbox, |b| &b.cell);
     let _ = stencil_limits(simbox, cutoff, cell_hint, n_act)?;
     Ok(n_act)

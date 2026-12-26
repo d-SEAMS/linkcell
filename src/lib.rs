@@ -74,8 +74,10 @@
 //!
 //! [`pairs_within`] searches the vectors of the [`Cell`], or the short
 //! vectors of the same lattice when the cell's volume is at least 8 times the
-//! product of its face widths. The image count is the product of
-//! `2 * ceil(cutoff / width) + 1` over the three axes searched, and
+//! product of its face widths. With one open axis [`pairs_within_pbc`] does the
+//! same to the two periodic vectors. A shift that does not fit in `i32` along
+//! the vectors of the cell is [`Error::Overflow`]. The image count is the
+//! product of `2 * ceil(cutoff / width) + 1` over the axes searched, and
 //! a count above 2^24 is [`Error::TooManyImages`]. Those caps, and a
 //! checked reservation of the estimated rows, run before any buffer is
 //! reserved. Rows that do not fit in memory are

@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::basis::Turned;
+use crate::basis::Basis;
 use crate::bins::certify;
 use crate::cell::periodic_face_collapsed;
 use crate::pairs::sift::Plans;
@@ -184,7 +184,9 @@ pub fn pairs_open(
 /// not fit in `i32`. A NaN in that floor is [`Error::NonFinite`]; any
 /// other non-finite value is [`Error::Overflow`]. The same
 /// [`Error::Overflow`] is returned when `shift + image_i - image_j`
-/// (or its negation on a full list) does not fit in `i32`.
+/// (or its negation on a full list) does not fit in `i32`. A very slanted
+/// cell is searched in the short vectors of its periodic axes, and a shift
+/// that does not fit along the vectors of `cell` is that error too.
 /// [`Error::TooManyImages`] is also
 /// a stencil reach `ceil(cutoff / edge)` that is not finite or above
 /// `i32::MAX - 2`.
@@ -304,10 +306,13 @@ fn placed_hits<R: Send>(
     amount: usize,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
-    let cell = &cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
-    let turned = Turned::of(given, cell);
+    let stored = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
+    let basis = Basis::of(given, &stored, query.periodic, query.cutoff)?;
+    let cell = basis.as_ref().map_or(&stored, |b| &b.cell);
     let take = |mut hits: Hits| {
-        hits.turn(turned)?;
+        if let Some(basis) = &basis {
+            hits.turn(basis)?;
+        }
         Ok(take(hits))
     };
     let frame = place(xyz, cell, query)?;
@@ -561,6 +566,8 @@ struct Frame {
     occ: Vec<u32>,
     origin: [i32; 3],
     dims: [i32; 3],
+    /// Images on each side of the cell, 0 on an open axis.
+    repeats: [i32; 3],
     edge: f64,
     n_active: usize,
     any_image: bool,
@@ -802,6 +809,7 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
             occ: Vec::new(),
             origin: [0; 3],
             dims: [1, 1, 1],
+            repeats: [0; 3],
             edge,
             n_active: 0,
             any_image: false,
@@ -820,6 +828,8 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
             return Err(Error::TooManyCells);
         }
     }
+    // Before the bins take memory.
+    let repeats = repeats_of(cell, query.periodic, query.cutoff)?;
     let ncell = ncell as usize;
     // Counted one place late, so that the running sum gives each bin its
     // start, and filling it moves that to its end: the next bin's start.
@@ -855,6 +865,7 @@ fn place(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Frame, E
         occ,
         origin: lo,
         dims,
+        repeats,
         edge,
         n_active,
         any_image,
@@ -1109,11 +1120,6 @@ impl Stencil {
 
 fn stencil_for(frame: &Frame, cell: &Cell, query: &PbcQuery<'_>) -> Result<Arc<Stencil>, Error> {
     let open = query.periodic == [false, false, false];
-    let repeats = if open {
-        [0; 3]
-    } else {
-        repeats_of(cell, query.periodic, query.cutoff)?
-    };
     let key = Key {
         edge: frame.edge.to_bits(),
         cut: query.cutoff.to_bits(),
@@ -1124,7 +1130,7 @@ fn stencil_for(frame: &Frame, cell: &Cell, query: &PbcQuery<'_>) -> Result<Arc<S
         ],
         origin: if open { [0; 3] } else { frame.origin },
         dims: if open { [0; 3] } else { frame.dims },
-        repeats,
+        repeats: frame.repeats,
         box_bits: box_bits(cell, query.periodic),
     };
     let mut need = [frame.dims[1] - 1, frame.dims[2] - 1];
@@ -1304,9 +1310,9 @@ const MASKED: u32 = u32::MAX;
 /// so the row of one point can be read without a pair list.
 pub(crate) struct MixedRows {
     frame: Frame,
+    /// The cell searched, that of `basis` when there is one.
     cell: Cell,
-    /// Where `cell` stores a vector the other way round from the caller's.
-    turned: Turned,
+    basis: Option<Box<Basis>>,
     stencil: Arc<Stencil>,
     /// Bin of each point, or [`MASKED`].
     bin_of: Vec<u32>,
@@ -1337,7 +1343,9 @@ impl MixedRows {
         cell: &Cell,
         query: &PbcQuery<'_>,
     ) -> Result<Option<Self>, Error> {
-        let cell = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
+        let stored = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
+        let basis = Basis::of(given, &stored, query.periodic, query.cutoff)?.map(Box::new);
+        let cell = basis.as_ref().map_or(stored, |b| b.cell);
         let frame = place(xyz, &cell, query)?;
         if frame.n_active == 0 {
             return Ok(None);
@@ -1354,8 +1362,8 @@ impl MixedRows {
         let slots = Slots::new(&frame, &cell, stencil.key.repeats, cut2)?;
         Ok(Some(MixedRows {
             frame,
-            turned: Turned::of(given, &cell),
             cell,
+            basis,
             stencil,
             bin_of,
             slots,
@@ -1408,13 +1416,12 @@ impl MixedRows {
         scratch: &mut RowScratch,
         visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
     ) -> Result<bool, Error> {
-        let turned = self.turned;
         let mut failed = None;
         let done = self.stored_row(i, half, scratch, &mut |j, shift, vector, dist2| {
-            if !turned.any() {
+            let Some(basis) = &self.basis else {
                 return visit(j, shift, vector, dist2);
-            }
-            match turned.given(shift, half && j == i) {
+            };
+            match basis.given_row(shift, half && j == i) {
                 Ok((shift, false)) => visit(j, shift, vector, dist2),
                 Ok((shift, true)) => visit(j, shift, vector.map(|v| -v), dist2),
                 Err(err) => {

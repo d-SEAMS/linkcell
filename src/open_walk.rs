@@ -17,7 +17,7 @@
 use std::mem::MaybeUninit;
 
 use super::{each_job, placing_jobs, reported_shift, Frame, Stencil};
-use crate::basis::Turned;
+use crate::basis::Basis;
 use crate::pairs::sift::{
     join, keep_run, Cols, Kept, Kind, Plan, Plans, Probe, Sift, Step, Target, EMPTY_BOX, HOLD,
 };
@@ -59,11 +59,9 @@ impl Hits {
     }
 
     /// Count the shifts along the vectors the caller gave.
-    pub(super) fn turn(&mut self, turned: Turned) -> Result<(), Error> {
-        if turned.any() {
-            for hit in self.chunks.iter_mut().flatten() {
-                hit.shift = turned.given(hit.shift, hit.i == hit.j)?.0;
-            }
+    pub(super) fn turn(&mut self, basis: &Basis) -> Result<(), Error> {
+        for hit in self.chunks.iter_mut().flatten() {
+            hit.shift = basis.given_row(hit.shift, hit.i == hit.j)?.0;
         }
         Ok(())
     }

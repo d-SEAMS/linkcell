@@ -170,7 +170,7 @@ fn gathered(
     dist2: bool,
 ) -> Result<Option<Gathered>, Error> {
     let threads = walk_threads(length(xyz.len(), cell, query));
-    let basis = Basis::of_slanted(cell, query.cutoff);
+    let basis = Basis::of_slanted(cell, query.cutoff)?;
     let cell = basis.as_ref().map_or(cell, |b| &b.cell);
     let Some(mut binned) = bin_atoms(xyz, cell, query.cutoff, query.mask, query.cell_hint, true)?
     else {

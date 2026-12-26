@@ -1040,7 +1040,7 @@ impl PeriodicRows {
         } else {
             query.cutoff
         };
-        let basis = Basis::of(given, cell, cutoff);
+        let basis = Basis::of(given, cell, [true; 3], cutoff)?;
         let cell = basis.as_ref().map_or(cell, |b| &b.cell);
         // Only the bins can use the pool, from so many atoms on.
         let work = if n < knobs::grid_atoms() {
