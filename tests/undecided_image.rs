@@ -22,7 +22,7 @@ fn brute_search_names_an_undecided_image() {
     assert_eq!(refused, Err(Error::UndecidedImage));
     assert_eq!(
         Error::UndecidedImage.to_string(),
-        "the rounding of the cell and the positions leaves the nearest image undecided"
+        "the nearest image is undecided"
     );
 }
 

@@ -118,14 +118,17 @@ pub enum Error {
     IndexOutOfRange,
     /// `n * d` does not fit in `usize`.
     NdProduct,
-    /// The rounding of the cell and of the positions leaves more than one
-    /// candidate for the nearest image of two points.
+    /// The rounding of the cell and of the positions leaves the nearest
+    /// image undecided. The distance calls keep the candidate minimage
+    /// found.
     ///
     /// Only a strongly slanted cell, or points hundreds of cells apart,
     /// give this, and only in the calls that take one nearest image from
     /// minimage: [`crate::knearest_brute`] and the bead centres of
     /// [`crate::ReplicaList`].
     UndecidedImage,
+    /// minimage failed for a cause that this release does not know.
+    Minimage,
 }
 
 impl fmt::Display for Error {
@@ -174,10 +177,8 @@ impl fmt::Display for Error {
             Error::BadPeriod => write!(f, "period length must be finite and positive"),
             Error::IndexOutOfRange => write!(f, "point index is out of range"),
             Error::NdProduct => write!(f, "n * d overflows"),
-            Error::UndecidedImage => write!(
-                f,
-                "the rounding of the cell and the positions leaves the nearest image undecided"
-            ),
+            Error::UndecidedImage => write!(f, "the nearest image is undecided"),
+            Error::Minimage => write!(f, "minimage returned an error unknown to linkcell"),
         }
     }
 }
@@ -197,9 +198,8 @@ impl From<minimage::Error> for Error {
                 Error::TooManyImages
             }
             minimage::Error::UndecidedImage => Error::UndecidedImage,
-            // minimage::Error is non-exhaustive. A later variant is reported
-            // as a degenerate cell rather than left untranslated.
-            _ => Error::Degenerate,
+            // minimage may add a cause in any release.
+            _ => Error::Minimage,
         }
     }
 }

@@ -16,9 +16,10 @@ use linkcell::{
     Cell, Method, NeighborCalc, PairColumns, PartRequest, PbcQuery, VesinOptions,
 };
 use ndarray::{Array1, Array2, Array3};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod gpu;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyRuntimeWarning, PyValueError};
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyModule};
@@ -367,6 +368,48 @@ fn vectors(c: &lc_cell) -> [[f64; 3]; 3] {
     [[c.ax, c.ay, c.az], [c.bx, c.by, c.bz], [c.cx, c.cy, c.cz]]
 }
 
+/// Warns once when the shifts of a box with a negative edge can go to an
+/// imported minimage before 0.4.0, whose `filter_shifted` counts them along the
+/// positive edge and drops pairs without an error. `level` counts the Python
+/// frames up to the caller.
+fn warn_of_old_minimage(
+    py: Python<'_>,
+    given: [[f64; 3]; 3],
+    cell: &Cell,
+    level: i32,
+) -> PyResult<()> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let stored = cell.h();
+    let turned = (0..3).any(|a| stored[a][a] * given[a][a] < 0.0);
+    if !turned || WARNED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let modules = py.import("sys")?.getattr("modules")?;
+    let Ok(version) = modules
+        .get_item("minimage")
+        .and_then(|minimage| minimage.getattr("__version__")?.extract::<String>())
+    else {
+        return Ok(());
+    };
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+        return Ok(());
+    };
+    if (major, minor) >= (0, 4) || WARNED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let text = format!(
+        "minimage {version} does not fit linkcell {}: in a cell with a negative edge \
+         minimage.filter_shifted drops pairs that linkcell found. Update minimage to 0.4.0 \
+         or later.",
+        env!("CARGO_PKG_VERSION")
+    );
+    let text = std::ffi::CString::new(text)?;
+    // Under an "error" filter the next search has to raise it again.
+    PyErr::warn(py, &py.get_type::<PyRuntimeWarning>(), &text, level)
+        .inspect_err(|_| WARNED.store(false, Ordering::Relaxed))
+}
+
 fn to_pydlpack<A>(py: Python<'_>, arr: A) -> PyResult<Py<PyAny>>
 where
     DLPackTensor: TryFrom<A>,
@@ -483,9 +526,8 @@ fn knearest<'py>(
 /// negative edge. `half` keeps one side of `(i, j, S)` and `(j, i, -S)`.
 ///
 /// `S` goes to `minimage.filter_shifted` as it is, with a `minimage.Cell`
-/// from the same rows. This needs minimage 0.4.0. An older one stores a
-/// box with positive edges: negate the shift along each negative edge of
-/// a box for it.
+/// from the same rows. This needs minimage 0.4.0: an older one drops the
+/// pairs across a negative edge of a box.
 ///
 /// Returns `(i, j, S, dist2)`. `i` and `j` are int32 `(n_pairs,)`,
 /// `S` is int32 `(n_pairs, 3)`, `dist2` is float64 `(n_pairs,)`.
@@ -531,6 +573,7 @@ fn pairs_within_py<'py>(
         Some(m) => Some(take_mask(m, n)?),
     };
     let hint = cell_hint.filter(|h| *h > 0.0);
+    warn_of_old_minimage(py, vectors(&given), &sim, 1)?;
     let mut cols = PairColumns::default();
     py.detach(|| {
         pairs_within_columns(
@@ -956,6 +999,7 @@ fn pairs_within_pbc_py<'py>(
         .closed(closed)
         .exclude_self_images(exclude_self_images);
     query.mask = mask_vec.as_deref();
+    warn_of_old_minimage(py, given, &sim, 1)?;
     let rows = py
         .detach(|| pairs_within_pbc(&pts, &sim, &query))
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -1058,6 +1102,10 @@ impl PyNeighborList {
         let cell_buf = take_f64(cell)?;
         let (cell, given) = parse_cell(&cell_buf)?;
         let given = vectors(&given);
+        if quantities.contains('S') {
+            // `NeighborList` of the package wraps this call.
+            warn_of_old_minimage(py, given, &cell, 2)?;
+        }
         let opt = VesinOptions::cpu(
             self.cutoff,
             self.full,

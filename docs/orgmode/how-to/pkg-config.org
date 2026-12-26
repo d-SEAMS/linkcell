@@ -18,6 +18,13 @@ On Debian multiarch the =.pc= may sit under =$PREFIX/lib/x86_64-linux-gnu/pkgcon
 
 CPU =--cflags= contains =-I$PREFIX/include=; GPU cflags also define =LINKCELL_HAS_GPULITE=. CPU =--libs= also contains =-llinkcell_eh=, the shared library that owns =linkcell::Error=. A fully static build adds =-DLINKCELL_EH_STATIC= to =--cflags= and the archive of the same name; that object is one copy per final link. The GPU query adds =-llinkcell_gpu= and the CPU package. =pkg-config --static --libs linkcell= includes the private Rust system libraries (=dl=, threads, and =m= where required).
 
+* With minimage
+A program that hands the shifts of linkcell to minimage's C library needs minimage 0.4.0 or later. pkg-config does not check that between two packages, so ask for it. In Meson, that is =dependency('minimage', version: '>=0.4.0')=.
+
+#+begin_example
+pkg-config --exists --print-errors 'linkcell >= 0.10.0' 'minimage >= 0.4.0'
+#+end_example
+
 * Compile
 #+begin_example
 cc app.c $(pkg-config --cflags --libs linkcell) -o app

@@ -39,8 +39,8 @@ defaults:
 env:
   # The sibling crates of a build from the repository. They move with a
   # release, so that a merge over there does not break a build here.
-  MINIMAGE_REF: v0.4.0
-  RGSAFEMATH_REF: v0.14.0
+  MINIMAGE_REF: af5847c59fd393281ef34f4fe5c3a094e5bd2448 # minimage 0.4.0
+  RGSAFEMATH_REF: e2b4be1aaa716e4ac353f0fc73e4ff91c80e68d1 # rgsafemath 0.14.0
 
 jobs:
   # One abi3 wheel per platform (CPython 3.12+ GIL).
