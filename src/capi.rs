@@ -3445,8 +3445,9 @@ unsafe fn deliver_csr(
 }
 
 /// Check the inputs, then take the parked search or run a new one, which
-/// may only count the rows for a `query`. The rows go through `write` when `room` holds their count, on the thread
-/// that searched, so that a call enters the pool once.
+/// may only count the rows for a `query`. The rows go through `write` when
+/// `room` holds their count, on the thread that searched, so that a call
+/// enters the pool once.
 #[allow(clippy::too_many_arguments)]
 unsafe fn pairs_call<'a>(
     xyz: *const f64,

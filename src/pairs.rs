@@ -2707,7 +2707,7 @@ impl Scratch {
     #[cfg_attr(not(feature = "capi"), allow(dead_code))]
     fn hold_to(&mut self, most: f64, apart: bool) {
         let own = |s: &Self| s.atom.iter().zip(&s.js).any(|(a, j)| a == j);
-        if !self.d2.iter().any(|&d| d > most) && !(apart && own(self)) {
+        if !(self.d2.iter().any(|&d| d > most) || apart && own(self)) {
             return;
         }
         let (mut at, mut lo) = (0, 0);
@@ -3249,7 +3249,7 @@ fn write_columns(
             let d = chunk.d2[k];
             // Every eighth row: eight rows are under a line of `i`, `j`,
             // and `dist2`, and a line and a half of `shift`.
-            if ahead && out % 8 == 0 {
+            if ahead && out.is_multiple_of(8) {
                 let at = out + AHEAD_ROWS;
                 prefetch(ci.as_ptr().wrapping_add(at));
                 prefetch(cj.as_ptr().wrapping_add(at));

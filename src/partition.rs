@@ -628,8 +628,7 @@ struct Prepared {
 
 /// Threads the point binning splits over. A one-thread search on the
 /// caller bins there, as its walks do, and so does one whose pool cannot
-/// start. A build without `parallel`
-/// keeps the whole search serial.
+/// start. A build without `parallel` keeps the whole search serial.
 #[cfg(feature = "parallel")]
 fn bin_threads() -> usize {
     if crate::on_caller() || !crate::pool::usable() {
