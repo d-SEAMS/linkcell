@@ -1,1 +1,0 @@
-`lc_pairs_within_pbc` and the C++ `pairs_within_pbc` write the pairs of a fully periodic cell straight from the search, on every thread. They copied each row twice on one thread. 100,000 atoms at 6 Å take less than a tenth of the time on 8 threads and about a third on one, with less than half the memory. The rows, their order and the bits of every distance stay the same.

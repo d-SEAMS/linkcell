@@ -135,6 +135,12 @@
 #define LC_STATUS_OUT_OF_MEMORY 9
 
 /**
+ * The rounding of the cell and of the positions leaves the nearest
+ * image undecided. The cell itself is usable.
+ */
+#define LC_STATUS_UNDECIDED 10
+
+/**
  * A coordinate or an image offset does not fit a bin index: points too
  * far apart. A host can still take every pair as a candidate.
  */
@@ -679,7 +685,7 @@ typedef struct lc_row_ops {
      * `LC_STATUS_OVERFLOW` are a valid geometry this library cannot
      * bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
      * `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
-     * `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
+     * `LC_STATUS_NON_FINITE`, `LC_STATUS_UNDECIDED`, `LC_STATUS_TOO_MANY_IMAGES`,
      * `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NULL`,
      * `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
      * `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a

@@ -39,8 +39,8 @@ defaults:
 env:
   # The sibling crates of a build from the repository. They move with a
   # release, so that a merge over there does not break a build here.
-  MINIMAGE_REF: 1871fb31c8e5b65a53dec89e1d71829e6b7746cb # develop before Error::UndecidedImage
-  RGSAFEMATH_REF: 9e181c77335222a91919c5ed1c6fea8416e91cba # develop at 0.13.0
+  MINIMAGE_REF: 00182549b64a4053775939a22ef1d583d16eb983 # minimage 0.3.7
+  RGSAFEMATH_REF: aa365ce8d11f4fa43e8eb570a09c733c919b5c8b # rgsafemath 0.13.1
 
 jobs:
   # One abi3 wheel per platform (CPython 3.12+ GIL).

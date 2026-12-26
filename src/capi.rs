@@ -1270,6 +1270,9 @@ pub const LC_STATUS_BAD_CUTOFF: i32 = 8;
 /// A buffer the call needs does not fit in memory. The geometry is
 /// valid.
 pub const LC_STATUS_OUT_OF_MEMORY: i32 = 9;
+/// The rounding of the cell and of the positions leaves the nearest
+/// image undecided. The cell itself is usable.
+pub const LC_STATUS_UNDECIDED: i32 = 10;
 /// A required pointer is null.
 pub const LC_STATUS_NULL: i32 = -1;
 /// A size-prefixed struct is smaller than the members the call reads.
@@ -1318,6 +1321,7 @@ fn row_fail(err: Error) -> i32 {
         Error::TooManyImages => LC_STATUS_TOO_MANY_IMAGES,
         Error::OutOfMemory => LC_STATUS_OUT_OF_MEMORY,
         Error::NonFinite => LC_STATUS_NON_FINITE,
+        Error::UndecidedImage => LC_STATUS_UNDECIDED,
         Error::BadBox | Error::Degenerate => LC_STATUS_BAD_CELL,
         Error::Empty => LC_STATUS_EMPTY,
         Error::BadCutoff => LC_STATUS_BAD_CUTOFF,
@@ -2602,7 +2606,7 @@ pub struct lc_row_ops {
     /// `LC_STATUS_OVERFLOW` are a valid geometry this library cannot
     /// bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
     /// `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
-    /// `LC_STATUS_NON_FINITE`, `LC_STATUS_TOO_MANY_IMAGES`,
+    /// `LC_STATUS_NON_FINITE`, `LC_STATUS_UNDECIDED`, `LC_STATUS_TOO_MANY_IMAGES`,
     /// `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NULL`,
     /// `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
     /// `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a
@@ -4368,5 +4372,9 @@ mod status_tests {
             text.to_str(),
             Ok("a buffer of the search does not fit in memory")
         );
+        assert_eq!(row_fail(Error::UndecidedImage), LC_STATUS_UNDECIDED);
+        // Safety: the failure above set this thread's message.
+        let text = unsafe { CStr::from_ptr(lc_last_error()) };
+        assert_eq!(text.to_str(), Ok("the nearest image is undecided"));
     }
 }
