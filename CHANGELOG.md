@@ -40,6 +40,7 @@ Version 0.9.1 was never published. Its changes are part of this release.
 - The Pages workflow gives `pages: write` and `id-token: write` to the deploy job alone.
   The build job keeps read access.
 - The changelog links its fragment folder on GitHub, so the link names a page.
+- The Rust API reference now uses the same statistics, citation links and sentence layout switch as the manual. Redirects and local Cargo documentation do not send page views.
 
 - A cutoff search with one or two periodic axes no longer takes minutes when few atoms spread over many bins, and no longer stores a partner list for each bin. It compared every bin with every other bin: 252 atoms in 57,000 bins took over a minute, and now take milliseconds. The partner bins of such a cell are now one table of offsets for all bins, built from the images that come near the atoms, which also makes films of a very slanted cell as fast as those of its short cell. The rows, their order and their bits do not change.
 - A periodic cutoff search (`pairs_within`, `pairs_within_csr`, `RowGrid`, and their C, C++ and Python calls) of a very slanted cell no longer takes memory and time that grow with the slant, and no longer stops with `periodic image count exceeds 2^24`. A cell whose volume is at least 8 times the product of its face widths is searched in the short vectors of the same lattice, and every shift is reported in the vectors given. The rows of such a cell come in another order than before, and a distance can differ in its last bits. Other cells keep their rows, their order, and their bits.
