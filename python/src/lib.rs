@@ -482,9 +482,10 @@ fn knearest<'py>(
 /// target in the caller's basis: the rows of `cell`, also along a
 /// negative edge. `half` keeps one side of `(i, j, S)` and `(j, i, -S)`.
 ///
-/// `minimage.filter_shifted` counts along `a`, `b` and `c` of its `Cell`,
-/// which are positive in a box with a negative edge. For that call give
-/// linkcell those rows as `cell`.
+/// `S` goes to `minimage.filter_shifted` as it is, with a `minimage.Cell`
+/// from the same rows. This needs minimage 0.4.0. An older one stores a
+/// box with positive edges: negate the shift along each negative edge of
+/// a box for it.
 ///
 /// Returns `(i, j, S, dist2)`. `i` and `j` are int32 `(n_pairs,)`,
 /// `S` is int32 `(n_pairs, 3)`, `dist2` is float64 `(n_pairs,)`.
