@@ -739,9 +739,10 @@ mod tests {
         v
     }
 
-    /// The bead centroid keeps the candidate of an undecided nearest image.
+    /// A replica list names an undecided bead image. Where the same cell
+    /// decides, the spread is the Euclidean nearest image.
     #[test]
-    fn an_undecided_bead_image_builds_its_list() {
+    fn an_undecided_bead_image_refuses_its_list() {
         let cell = Cell::from_vectors(
             [4.1, 0.3, 0.0],
             [4.1e7, 3.0e6 + 6.0, 0.0],
@@ -749,11 +750,18 @@ mod tests {
             [0.0; 3],
         )
         .unwrap();
-        let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
-        let rep = ReplicaList::build(&xyz, 2, cell, 1.0, 0.0, true).unwrap();
+        let open = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+        assert_eq!(
+            ReplicaList::build(&open, 2, cell, 1.0, 0.0, true).err(),
+            Some(Error::UndecidedImage)
+        );
+        // [0, 5, 0] is one unit from the next lattice point along [0, 6, 0].
+        // The fractional wrap of the long vector is far longer.
+        let decided = [[0.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+        let rep = ReplicaList::build(&decided, 2, cell, 1.0, 0.0, true).unwrap();
         let centre = rep.centroid()[0];
         assert!(centre.iter().all(|x| x.is_finite()), "{centre:?}");
-        assert!((rep.spread() - 1.5).abs() < 1e-6, "{}", rep.spread());
+        assert!((rep.spread() - 0.5).abs() < 1e-6, "{}", rep.spread());
     }
 
     /// Beads on both sides of a face, and a centre on it or within rounding
