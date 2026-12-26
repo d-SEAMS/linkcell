@@ -5430,8 +5430,8 @@ mod tests {
                 .filter(|&(i, j, s, _)| !half || keep_half(i, j, s))
                 .collect();
             let mut have: Vec<_> = got.iter().map(|p| (p.i, p.j, p.shift, p.dist2)).collect();
-            expect.sort_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
-            have.sort_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
+            expect.sort_by_key(|x| (x.0, x.1, x.2));
+            have.sort_by_key(|x| (x.0, x.1, x.2));
             assert_eq!(have.len(), expect.len(), "half {half}");
             for (h, e) in have.iter().zip(expect.iter()) {
                 assert_eq!((h.0, h.1, h.2), (e.0, e.1, e.2), "half {half}");
