@@ -4442,5 +4442,9 @@ mod status_tests {
         // Safety: the failure above set this thread's message.
         let text = unsafe { CStr::from_ptr(lc_last_error()) };
         assert_eq!(text.to_str(), Ok("the rounding of the cell and the positions leaves the nearest image undecided"));
+        assert_eq!(row_fail(Error::NoThreads), 11);
+        // Safety: the failure above set this thread's message.
+        let text = unsafe { CStr::from_ptr(lc_last_error()) };
+        assert_eq!(text.to_str(), Ok("the threads of the pool cannot start"));
     }
 }

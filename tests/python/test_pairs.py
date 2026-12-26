@@ -431,3 +431,27 @@ def test_a_shift_counts_the_negative_edge_given():
                 assert np.any(shift[:, 0]) and np.any(shift[:, 2])
                 apart = xyz[j] - xyz[i] + shift @ rows
                 np.testing.assert_allclose((apart**2).sum(axis=1), d2, atol=1.0e-9)
+
+
+def test_minimage_keeps_the_pairs_across_a_negative_edge():
+    minimage = pytest.importorskip("minimage")
+    two = np.array([[-0.5, 5.0, 5.0], [-9.5, 5.0, 5.0]])
+    xyz = np.random.default_rng(29).uniform(-6.0, 6.0, (24, 3))
+    for signs in np.ndindex(2, 2, 2):
+        turn = np.where(signs, -1.0, 1.0)
+        for off in (0.0, 1.0e-13):
+            beside = off * (1.0 - np.eye(3))
+            for atoms, edges, cutoff in ((two, [10.0] * 3, 2.0), (xyz, [5.0, 6.0, 7.0], 5.5)):
+                rows = np.ascontiguousarray(np.diag(edges) * turn + beside)
+                i, j, shift, d2 = _pairs(atoms, rows, cutoff, half=True)
+                assert len(i) > 0
+                kept = minimage.filter_shifted(
+                    minimage.Cell.from_vesin(rows),
+                    atoms,
+                    i.astype(np.uint32),
+                    j.astype(np.uint32),
+                    shift,
+                    cutoff**2,
+                )
+                assert len(kept["i"]) == len(i), (signs, off)
+                np.testing.assert_allclose(np.asarray(kept["dist2"]), d2, atol=1.0e-9)

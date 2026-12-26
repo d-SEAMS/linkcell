@@ -5754,7 +5754,7 @@ mod tests {
             col_rows.sort_unstable();
             let keys: Vec<_> = have.iter().map(|h| (h.0, h.1, h.2)).collect();
             assert_eq!(col_rows, keys, "half {half}");
-            let found = search(&xyz, &skewed, cutoff, None, None, half).unwrap();
+            let found = search(&xyz, skewed.h(), &skewed, cutoff, None, None, half).unwrap();
             let mut again = PairColumns::default();
             found.fill_columns(&mut again).unwrap();
             let mut found_rows: Vec<_> = (0..again.len())
