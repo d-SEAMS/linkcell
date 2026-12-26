@@ -56,7 +56,8 @@ pub struct Pair {
     pub i: usize,
     /// Target index.
     pub j: usize,
-    /// Integer cell shift applied to the target (`S` in vesin/tonari).
+    /// Integer cell shift applied to the target (`S` in vesin/tonari),
+    /// along the vectors of [`Cell::h`].
     pub shift: [i32; 3],
     /// Squared distance after the shift.
     pub dist2: f64,
@@ -79,10 +80,12 @@ pub(crate) fn keep_half(i: usize, j: usize, shift: [i32; 3]) -> bool {
 /// `cutoff` is a length in the same unit as the cell vectors. `dist2`
 /// is that unit squared. `half` keeps the canonical side of `(i, j, S)`
 /// versus `(j, i, -S)`. Zero-shift self pairs are omitted. Periodic
-/// self-images stay. `S` is an integer combination of the caller's H,
-/// also in a triclinic cell. A cell whose volume is at least 8 times the
-/// product of its face widths is searched in the short vectors of the same
-/// lattice, so that its slant costs no time or memory.
+/// self-images stay. `S` counts along the vectors of [`Cell::h`], also in
+/// a triclinic cell, and [`Cell::lattice_shift`] turns it into a vector. A
+/// box with a negative edge is held with that edge positive. A cell whose
+/// volume is at least 8 times the product of its face widths is searched in
+/// the short vectors of the same lattice, so that its slant costs no time
+/// or memory.
 ///
 /// `cell_hint` of `None`, or a value that is not finite and strictly
 /// positive, selects `cutoff / k` with `k` in `1..=6` from the
@@ -732,7 +735,7 @@ struct ImageOffsets {
     /// `None` when no atom has one and the search is in the caller's
     /// vectors.
     images: Option<std::sync::Arc<Vec<[i64; 3]>>>,
-    /// The search is in these short vectors. `images` is in the caller's.
+    /// The search is in these vectors. `images` is in the caller's.
     basis: Option<Box<Basis>>,
 }
 
@@ -865,10 +868,12 @@ impl Plan {
     }
 }
 
-/// [`Plan::search`] after [`plan`], for the rows [`pairs_within`] accepts.
+/// [`Plan::search`] after [`plan`], for the rows [`pairs_within`] accepts,
+/// with shifts counted along `given`, the vectors `simbox` was built from.
 #[cfg_attr(not(feature = "capi"), allow(dead_code))]
 pub(crate) fn search(
     xyz: &[[f64; 3]],
+    given: [[f64; 3]; 3],
     simbox: &Cell,
     cutoff: f64,
     mask: Option<&[bool]>,
@@ -880,7 +885,7 @@ pub(crate) fn search(
     if n_act > 0 && !reservation_fits::<Pair>(rows_guess) {
         return Err(Error::OutOfMemory);
     }
-    Ok(plan(xyz, simbox, cutoff, mask, cell_hint, half)?.search())
+    Ok(plan_with(xyz, simbox, cutoff, mask, cell_hint, half, Some(given))?.search())
 }
 
 pub(crate) fn plan(
@@ -891,7 +896,8 @@ pub(crate) fn plan(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<Plan, Error> {
-    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, true)
+    let given = simbox.h();
+    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, Some(given))
 }
 
 /// [`plan`] for a caller that never reads a shift. The per-atom images
@@ -905,9 +911,11 @@ pub(crate) fn plan_unshifted(
     cell_hint: Option<f64>,
     half: bool,
 ) -> Result<Plan, Error> {
-    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, false)
+    plan_with(xyz, simbox, cutoff, mask, cell_hint, half, None)
 }
 
+/// `given` holds the vectors the shifts are counted along, or `None` when
+/// no shift is read.
 fn plan_with(
     xyz: &[[f64; 3]],
     simbox: &Cell,
@@ -915,9 +923,12 @@ fn plan_with(
     mask: Option<&[bool]>,
     cell_hint: Option<f64>,
     half: bool,
-    shifts: bool,
+    given: Option<[[f64; 3]; 3]>,
 ) -> Result<Plan, Error> {
-    let basis = Basis::of_slanted(simbox, cutoff);
+    let basis = match given {
+        Some(given) => Basis::of(given, simbox, cutoff),
+        None => Basis::of_slanted(simbox, cutoff),
+    };
     let simbox = basis.as_ref().map_or(simbox, |b| &b.cell);
     let Some(binned) = bin_atoms(xyz, simbox, cutoff, mask, cell_hint, false)? else {
         return Ok(Plan {
@@ -949,7 +960,7 @@ fn plan_with(
     let partners = partners_for(&grid, simbox, reach, cut2)?;
     let margin = expanded_margin(&grid, &partners, cutoff);
     Ok(Plan {
-        images: if shifts {
+        images: if given.is_some() {
             ImageOffsets::new(xyz, simbox, basis.as_ref(), active.as_deref(), repeats)?
         } else {
             ImageOffsets::default()
@@ -6168,7 +6179,8 @@ mod tests {
                         let c_rows = |mode: u8| {
                             AHEAD_TEST.store(mode, Relaxed);
                             on_threads(threads, || {
-                                let found = search(xyz, sim, 4.0, None, None, half).unwrap();
+                                let found =
+                                    search(xyz, sim.h(), sim, 4.0, None, None, half).unwrap();
                                 let n = found.rows();
                                 let mut out: Vec<(i32, i32, [i32; 3], u64)> = Vec::with_capacity(n);
                                 // Safety: `out` holds `n` rows.

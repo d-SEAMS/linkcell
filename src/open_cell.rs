@@ -12,6 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::basis::Turned;
 use crate::bins::certify;
 use crate::cell::periodic_face_collapsed;
 use crate::pairs::sift::Plans;
@@ -170,6 +171,9 @@ pub fn pairs_open(
 /// non-finite returns [`Error::Degenerate`]. A positive finite width
 /// uses the cutoff-aware image and bin caps.
 ///
+/// Each row is `r_j - r_i` plus [`Cell::lattice_shift`] of its shift
+/// apart, with the vectors of `cell`. The shift of an open axis is 0.
+///
 /// Returns [`Error::BadCutoff`] when `cutoff` is not finite and strictly
 /// positive, [`Error::Empty`] when `xyz` is empty, [`Error::MaskLen`]
 /// when `mask` has the wrong length, and [`Error::NonFinite`] when a
@@ -204,7 +208,9 @@ pub fn pairs_within_pbc(
         return Ok(rows);
     }
     let amount = open_work(xyz.len());
-    open_hits(xyz, cell, query, amount, |hits| hits.into_pairs(query.half))?
+    open_hits(xyz, cell.h(), cell, query, amount, |hits| {
+        hits.into_pairs(query.half)
+    })?
 }
 
 /// The cutoff to search a fully periodic cell with. A closed one is a
@@ -222,18 +228,20 @@ fn periodic_cutoff(cell: &Cell, query: &PbcQuery<'_>) -> Result<f64, Error> {
 
 /// The hits of a query without an open axis, after `take` has seen them on
 /// the pool that searched. They are the rows of [`pairs_within_pbc`], in
-/// their order. The arguments have passed the checks of [`check`].
+/// their order, with the shifts counted along `given`, the vectors `cell`
+/// was built from. The arguments have passed the checks of [`check`].
 #[cfg(feature = "capi")]
 pub(crate) fn periodic_hits(
     xyz: &[[f64; 3]],
+    given: [[f64; 3]; 3],
     cell: &Cell,
     query: &PbcQuery<'_>,
     take: impl FnOnce(&crate::pairs::Found) + Send,
 ) -> Result<crate::pairs::Found, Error> {
     let cutoff = periodic_cutoff(cell, query)?;
     in_pool(crate::pairs::search_work(xyz.len(), cell, cutoff), || {
-        let mut found =
-            crate::pairs::search(xyz, cell, cutoff, query.mask, query.cell_hint, query.half)?;
+        let (mask, hint) = (query.mask, query.cell_hint);
+        let mut found = crate::pairs::search(xyz, given, cell, cutoff, mask, hint, query.half)?;
         if query.closed || query.exclude_self_images {
             let most = if query.closed {
                 query.cutoff * query.cutoff
@@ -271,33 +279,44 @@ pub(crate) fn check(xyz: &[[f64; 3]], query: &PbcQuery<'_>) -> Result<(), Error>
 /// The half list of a query with an open axis, handed to `take` on the
 /// pool that searched it. `query.half` says whether the caller will write
 /// the other side of each pair, which some shifts do not have. `amount` is
-/// the length of the caller's whole search, by its points. The arguments
-/// have passed the checks of [`check`].
+/// the length of the caller's whole search, by its points. The shifts are
+/// counted along `given`, the vectors `cell` was built from, whichever way
+/// round the cell that is binned stores them. The arguments have passed the
+/// checks of [`check`].
 pub(crate) fn open_hits<R: Send>(
     xyz: &[[f64; 3]],
+    given: [[f64; 3]; 3],
     cell: &Cell,
     query: &PbcQuery<'_>,
     amount: usize,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
-    in_pool(amount, || placed_hits(xyz, cell, query, amount, take))
+    in_pool(amount, || {
+        placed_hits(xyz, given, cell, query, amount, take)
+    })
 }
 
 fn placed_hits<R: Send>(
     xyz: &[[f64; 3]],
+    given: [[f64; 3]; 3],
     cell: &Cell,
     query: &PbcQuery<'_>,
     amount: usize,
     take: impl FnOnce(Hits) -> R + Send,
 ) -> Result<R, Error> {
     let cell = &cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
+    let turned = Turned::of(given, cell);
+    let take = |mut hits: Hits| {
+        hits.turn(turned)?;
+        Ok(take(hits))
+    };
     let frame = place(xyz, cell, query)?;
     if frame.n_active == 0 {
-        return Ok(take(Hits::default()));
+        return take(Hits::default());
     }
     let stencil = stencil_for(&frame, cell, query)?;
     let Some(slots) = Slots::new(&frame, cell, stencil.key.repeats, strict_cut2(query))? else {
-        return Ok(take(walk(&frame, cell, &stencil, query)?));
+        return take(walk(&frame, cell, &stencil, query)?);
     };
     let walk = Walk {
         frame: &frame,
@@ -315,7 +334,7 @@ fn placed_hits<R: Send>(
     } else {
         walk.guess(query.cutoff)
     };
-    in_pool(walk.work(guess), || walk.hits(guess).map(take))
+    in_pool(walk.work(guess), || walk.hits(guess).and_then(take))
 }
 
 /// Bins from which a search splits across threads. A bin is the least that
@@ -1286,6 +1305,8 @@ const MASKED: u32 = u32::MAX;
 pub(crate) struct MixedRows {
     frame: Frame,
     cell: Cell,
+    /// Where `cell` stores a vector the other way round from the caller's.
+    turned: Turned,
     stencil: Arc<Stencil>,
     /// Bin of each point, or [`MASKED`].
     bin_of: Vec<u32>,
@@ -1300,15 +1321,22 @@ pub(crate) struct MixedRows {
 impl MixedRows {
     /// The frame and stencil [`pairs_within_pbc`] walks for `query`, which
     /// has an open axis. `None` when no point is active.
+    /// The shifts are counted along `given`, as in [`open_hits`].
     pub(crate) fn build(
         xyz: &[[f64; 3]],
+        given: [[f64; 3]; 3],
         cell: &Cell,
         query: &PbcQuery<'_>,
     ) -> Result<Option<Self>, Error> {
-        in_pool(placing(xyz.len()), || Self::placed(xyz, cell, query))
+        in_pool(placing(xyz.len()), || Self::placed(xyz, given, cell, query))
     }
 
-    fn placed(xyz: &[[f64; 3]], cell: &Cell, query: &PbcQuery<'_>) -> Result<Option<Self>, Error> {
+    fn placed(
+        xyz: &[[f64; 3]],
+        given: [[f64; 3]; 3],
+        cell: &Cell,
+        query: &PbcQuery<'_>,
+    ) -> Result<Option<Self>, Error> {
         let cell = cell_for_pbc(cell.h(), cell.origin(), query.periodic)?;
         let frame = place(xyz, &cell, query)?;
         if frame.n_active == 0 {
@@ -1326,6 +1354,7 @@ impl MixedRows {
         let slots = Slots::new(&frame, &cell, stencil.key.repeats, cut2)?;
         Ok(Some(MixedRows {
             frame,
+            turned: Turned::of(given, &cell),
             cell,
             stencil,
             bin_of,
@@ -1373,6 +1402,32 @@ impl MixedRows {
     /// same `dist2`. A row read here from the other side computes that
     /// same expression and negates the vector, so the bits agree.
     pub(crate) fn row(
+        &self,
+        i: usize,
+        half: bool,
+        scratch: &mut RowScratch,
+        visit: &mut impl FnMut(usize, [i32; 3], [f64; 3], f64) -> bool,
+    ) -> Result<bool, Error> {
+        let turned = self.turned;
+        let mut failed = None;
+        let done = self.stored_row(i, half, scratch, &mut |j, shift, vector, dist2| {
+            if !turned.any() {
+                return visit(j, shift, vector, dist2);
+            }
+            match turned.given(shift, half && j == i) {
+                Ok((shift, false)) => visit(j, shift, vector, dist2),
+                Ok((shift, true)) => visit(j, shift, vector.map(|v| -v), dist2),
+                Err(err) => {
+                    failed = Some(err);
+                    false
+                }
+            }
+        })?;
+        failed.map_or(Ok(done), Err)
+    }
+
+    /// [`MixedRows::row`] with the shifts along the vectors of `cell`.
+    fn stored_row(
         &self,
         i: usize,
         half: bool,

@@ -16,7 +16,8 @@ pub enum Error {
     /// in the cube of its length unit, and every face width positive. A
     /// negative edge of a diagonal cell is its length: the cell stores
     /// the vector with a positive diagonal entry, which spans the same
-    /// lattice, and shifts count that vector.
+    /// lattice, and shifts count that vector. The C calls take the nine
+    /// numbers of an `lc_cell` and count the vectors in it as given.
     BadBox,
     /// `n == 0` or the point list is empty. Not a buffer-size mismatch.
     Empty,

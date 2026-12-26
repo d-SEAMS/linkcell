@@ -1724,6 +1724,9 @@ const _: () = {
 /// A resolved build: the points, the cell, and the query.
 struct Bound<'a> {
     pts: &'a [[f64; 3]],
+    /// The host's lattice, which the shifts are counted along.
+    given: [[f64; 3]; 3],
+    /// The cell built from it.
     cell: Cell,
     periodic: [bool; 3],
     radius: f64,
@@ -1827,26 +1830,19 @@ unsafe fn resolve_build<'a>(args: *const lc_row_build) -> Result<Bound<'a>, i32>
             "skin must be finite and not negative",
         ));
     }
-    let cell = if periodic == [false, false, false] {
-        row_lattice([[0.0; 3]; 3], [0.0; 3], periodic)?
+    let (given, origin) = if periodic == [false, false, false] {
+        ([[0.0; 3]; 3], [0.0; 3])
     } else {
         if args.cell.is_null() {
             return Err(row_status(LC_STATUS_NULL, NULL_POINTER));
         }
         let raw = unsafe { *args.cell };
-        row_lattice(
-            [
-                [raw.ax, raw.ay, raw.az],
-                [raw.bx, raw.by, raw.bz],
-                [raw.cx, raw.cy, raw.cz],
-            ],
-            [raw.ox, raw.oy, raw.oz],
-            periodic,
-        )?
+        (vectors(&raw), [raw.ox, raw.oy, raw.oz])
     };
     Ok(Bound {
         pts,
-        cell,
+        given,
+        cell: row_lattice(given, origin, periodic)?,
         periodic,
         radius: args.cutoff + args.skin,
         closed,
@@ -1876,14 +1872,12 @@ unsafe fn resolve_request<'a>(args: *const lc_row_request) -> Result<(Bound<'a>,
         .map_err(|msg| row_status(LC_STATUS_BAD_ARGUMENT, &msg))?;
     row_supported(decoded.periodic, decoded.closed)?;
     let h = decoded.lattice;
-    let cell = row_lattice(
-        [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], h[8]]],
-        decoded.origin,
-        decoded.periodic,
-    )?;
+    let given = [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], h[8]]];
+    let cell = row_lattice(given, decoded.origin, decoded.periodic)?;
     Ok((
         Bound {
             pts,
+            given,
             cell,
             periodic: decoded.periodic,
             radius: decoded.cutoff,
@@ -1899,7 +1893,8 @@ unsafe fn resolve_request<'a>(args: *const lc_row_request) -> Result<(Bound<'a>,
 /// Bins `bound` into a new handle and writes it to `*out`.
 unsafe fn row_new(bound: &Bound<'_>, out: *mut *mut lc_row_grid) -> i32 {
     let query = bound.query();
-    match with_late_threads(|| crate::RowGrid::build(bound.pts, &bound.cell, &query)) {
+    let build = || crate::RowGrid::build_for(bound.pts, bound.given, &bound.cell, &query);
+    match with_late_threads(build) {
         Ok(grid) => {
             let handle = RowHandle {
                 grid,
@@ -1984,10 +1979,12 @@ unsafe extern "C" fn row_update(grid: *mut lc_row_grid, args: *const lc_row_buil
         let query = bound.query();
         let mut next = handle.spare.take();
         let binned = with_late_threads(|| match next.as_mut() {
-            Some(spare) => spare.update(bound.pts, &bound.cell, &query),
-            None => crate::RowGrid::build(bound.pts, &bound.cell, &query).map(|built| {
-                next = Some(built);
-            }),
+            Some(spare) => spare.update_for(bound.pts, bound.given, &bound.cell, &query),
+            None => crate::RowGrid::build_for(bound.pts, bound.given, &bound.cell, &query).map(
+                |built| {
+                    next = Some(built);
+                },
+            ),
         });
         match binned {
             Ok(()) => {
@@ -3080,21 +3077,13 @@ unsafe fn open_rows(
     out: *mut lc_pair,
     cap: usize,
 ) -> Result<OpenList, c_int> {
-    let cell = if query.periodic == [false, false, false] {
-        Cell::ortho(1.0, 1.0, 1.0).map_err(|err| fail(err.into()))?
+    let (given, origin) = if query.periodic == [false, false, false] {
+        ([[0.0; 3]; 3], [0.0; 3])
     } else {
         let raw = unsafe { *simbox };
-        crate::cell_for_pbc(
-            [
-                [raw.ax, raw.ay, raw.az],
-                [raw.bx, raw.by, raw.bz],
-                [raw.cx, raw.cy, raw.cz],
-            ],
-            [raw.ox, raw.oy, raw.oz],
-            query.periodic,
-        )
-        .map_err(fail)?
+        (vectors(&raw), [raw.ox, raw.oy, raw.oz])
     };
+    let cell = crate::cell_for_pbc(given, origin, query.periodic).map_err(fail)?;
     // The caller refused a point count past `c_int`.
     if query.periodic == [true, true, true] {
         let to = RowOut(out);
@@ -3102,7 +3091,7 @@ unsafe fn open_rows(
         let cell = &cell;
         let found = with_late_threads(move || {
             crate::open_cell::check(pts, query)?;
-            crate::open_cell::periodic_hits(pts, cell, query, move |found| {
+            crate::open_cell::periodic_hits(pts, given, cell, query, move |found| {
                 if whole && found.rows() <= cap {
                     // Safety: `out` holds the rows.
                     unsafe { to.write(found) };
@@ -3116,7 +3105,7 @@ unsafe fn open_rows(
     with_late_threads(|| {
         crate::open_cell::check(pts, query)?;
         let amount = crate::open_cell::open_work(pts.len());
-        crate::open_cell::open_hits(pts, &cell, query, amount, |hits| {
+        crate::open_cell::open_hits(pts, given, &cell, query, amount, |hits| {
             let row = |i: u32, j: u32, shift: [c_int; 3], dist2: f64| lc_pair {
                 i: i as c_int,
                 j: j as c_int,
@@ -3425,13 +3414,9 @@ unsafe fn pairs_call<'a>(
         return Err(fail(Error::Overflow));
     }
     let box_c = unsafe { *simbox };
-    let sim = Cell::from_vectors(
-        [box_c.ax, box_c.ay, box_c.az],
-        [box_c.bx, box_c.by, box_c.bz],
-        [box_c.cx, box_c.cy, box_c.cz],
-        [box_c.ox, box_c.oy, box_c.oz],
-    )
-    .map_err(|e| {
+    let given = vectors(&box_c);
+    let [a, b, c] = given;
+    let sim = Cell::from_vectors(a, b, c, [box_c.ox, box_c.oy, box_c.oz]).map_err(|e| {
         set_error(&e.to_string());
         1
     })?;
@@ -3463,8 +3448,8 @@ unsafe fn pairs_call<'a>(
     let mask_vec: Option<Vec<bool>> = mask_raw.map(|m| m.iter().map(|&v| v != 0).collect());
     let found = with_late_threads(|| {
         crate::pairs::in_pool(crate::pairs::search_work(n, &sim, cutoff), || {
-            let found =
-                crate::pairs::search(pts, &sim, cutoff, mask_vec.as_deref(), hint, half != 0)?;
+            let mask = mask_vec.as_deref();
+            let found = crate::pairs::search(pts, given, &sim, cutoff, mask, hint, half != 0)?;
             if room(found.rows()) {
                 write(&found);
             }
@@ -3522,6 +3507,11 @@ struct ParkedPairs {
 
 thread_local! {
     static PARKED_PAIRS: RefCell<Option<ParkedPairs>> = const { RefCell::new(None) };
+}
+
+/// The lattice vectors as rows.
+fn vectors(c: &lc_cell) -> [[f64; 3]; 3] {
+    [[c.ax, c.ay, c.az], [c.bx, c.by, c.bz], [c.cx, c.cy, c.cz]]
 }
 
 fn box_bits(c: &lc_cell) -> [u64; 12] {

@@ -75,6 +75,10 @@ name = "allocator"
 harness = false
 
 [[test]]
+name = "negative_edges"
+required-features = ["capi"]
+
+[[test]]
 name = "one_thread"
 required-features = ["capi"]
 

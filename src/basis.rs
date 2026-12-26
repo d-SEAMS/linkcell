@@ -6,8 +6,14 @@
 //! stencil then holds images that are far away, in time and memory that
 //! grow with the slant. A search of such a cell takes the short vectors of
 //! the same lattice and reports its shifts in the vectors it was given.
+//!
+//! A box with a negative edge has the same need. Its [`Cell`] stores that
+//! vector turned round, so a caller that holds the vectors it built the cell
+//! from counts its shifts the other way along it ([`Turned`]).
 
 use crate::cell::Cell;
+use crate::pairs::{keep_half, PairColumns};
+use crate::Error;
 
 /// Cell volume over the product of the face widths, from which a cell is
 /// searched in its short vectors. The ratio is 1 for a box and about 2 at
@@ -20,16 +26,100 @@ const SLANTED: f64 = 8.0;
 /// vectors given, and the caps they are held to.
 const IMAGES: f64 = (1u64 << 20) as f64;
 
-/// Short vectors of a slanted cell.
+/// The axes on which a cell stores the vector given turned round: those of
+/// a negative edge, when the cell is a box to within rounding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Turned([bool; 3]);
+
+impl Turned {
+    /// `given` holds the vectors `cell` was built from. They are compared
+    /// with the stored ones, so what counts as a box is left to minimage.
+    pub(crate) fn of(given: [[f64; 3]; 3], cell: &Cell) -> Self {
+        let stored = cell.h();
+        Turned(std::array::from_fn(|a| {
+            stored[a] == given[a].map(|x: f64| -x)
+        }))
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.0 != [false; 3]
+    }
+
+    /// A shift counted along the stored vectors, along the ones given.
+    ///
+    /// `one_side` says that the row is an atom with its own image in a half
+    /// list. Such a list holds the image [`keep_half`] keeps, and that is
+    /// the opposite one when the first nonzero count changes its sign. The
+    /// second value is true then, and the vector of the row turns with it.
+    pub(crate) fn given(self, shift: [i32; 3], one_side: bool) -> Result<([i32; 3], bool), Error> {
+        if !self.any() {
+            return Ok((shift, false));
+        }
+        let back = |s: [i32; 3], turned: [bool; 3]| -> Result<[i32; 3], Error> {
+            let mut out = s;
+            for a in 0..3 {
+                if turned[a] {
+                    out[a] = s[a].checked_neg().ok_or(Error::Overflow)?;
+                }
+            }
+            Ok(out)
+        };
+        let given = back(shift, self.0)?;
+        if one_side && !keep_half(0, 0, given) {
+            Ok((back(given, [true; 3])?, true))
+        } else {
+            Ok((given, false))
+        }
+    }
+}
+
+/// The shifts of `rows` in the vectors `given` that `cell` was built from,
+/// where the search counted them along the stored ones. For the Python
+/// module, whose caller never sees the cell.
+#[doc(hidden)]
+pub fn shifts_as_given(
+    given: [[f64; 3]; 3],
+    cell: &Cell,
+    half: bool,
+    rows: &mut PairColumns,
+) -> Result<(), Error> {
+    let turned = Turned::of(given, cell);
+    if turned.any() {
+        for ((shift, i), j) in rows.shift.iter_mut().zip(&rows.i).zip(&rows.j) {
+            *shift = turned.given(*shift, half && i == j)?.0;
+        }
+    }
+    Ok(())
+}
+
+/// The vectors a search works in, where they are not the ones given.
 #[derive(Clone, Debug)]
 pub(crate) struct Basis {
-    /// The same lattice and origin in the short vectors.
+    /// The same lattice and origin in the vectors of the search.
     pub(crate) cell: Cell,
-    /// Each short vector as whole numbers of the vectors given.
+    /// Each vector of the search as whole numbers of the vectors given.
     turn: [[i64; 3]; 3],
 }
 
 impl Basis {
+    /// The vectors to search `cell` in within `cutoff`, for shifts counted
+    /// along `given`, or `None` when those of `cell` serve both.
+    pub(crate) fn of(given: [[f64; 3]; 3], cell: &Cell, cutoff: f64) -> Option<Self> {
+        let turned = Turned::of(given, cell);
+        if turned.any() {
+            // A turned cell is a box, which has no shorter vectors.
+            return Some(Basis {
+                cell: *cell,
+                turn: std::array::from_fn(|a| {
+                    let mut row = [0; 3];
+                    row[a] = if turned.0[a] { -1 } else { 1 };
+                    row
+                }),
+            });
+        }
+        Self::of_slanted(cell, cutoff)
+    }
+
     /// The short vectors of `cell` for a search within `cutoff`, or `None`
     /// when it can use `cell` as it is.
     pub(crate) fn of_slanted(cell: &Cell, cutoff: f64) -> Option<Self> {
@@ -92,7 +182,7 @@ impl Basis {
         })
     }
 
-    /// A shift counted in the short vectors, in the vectors given.
+    /// A shift counted in the vectors of the search, in the vectors given.
     #[inline]
     pub(crate) fn given(&self, s: [i64; 3]) -> [i64; 3] {
         std::array::from_fn(|b| {
@@ -103,7 +193,7 @@ impl Basis {
     }
 
     /// The largest shift, on each of the vectors given, of an image at most
-    /// `repeats` short vectors away.
+    /// `repeats` vectors of the search away.
     pub(crate) fn given_repeats(&self, repeats: [i32; 3]) -> [i64; 3] {
         std::array::from_fn(|b| {
             (0..3)
