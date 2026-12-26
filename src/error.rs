@@ -197,6 +197,9 @@ impl From<minimage::Error> for Error {
                 Error::TooManyImages
             }
             minimage::Error::UndecidedImage => Error::UndecidedImage,
+            // minimage::Error is non-exhaustive. A later variant is reported
+            // as a degenerate cell rather than left untranslated.
+            _ => Error::Degenerate,
         }
     }
 }

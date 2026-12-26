@@ -42,6 +42,7 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
 - A replica list measures its bead spread with the Euclidean nearest image.
   On a skewed cell the fractional wrap can be far longer than that image.
 - An undecided nearest image from minimage becomes `Error::UndecidedImage`.
+  A minimage error added after 0.4.0 becomes `Error::Degenerate`.
   The neighbour searches keep the finite distance of the candidate minimage found.
   A row grid keeps that candidate and returns success.
   `Error::UndecidedImage` maps to `LC_STATUS_UNDECIDED` (10).
