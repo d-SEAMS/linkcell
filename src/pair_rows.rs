@@ -1040,7 +1040,7 @@ impl PeriodicRows {
         } else {
             query.cutoff
         };
-        let basis = Basis::of(given, cell, cutoff);
+        let basis = Basis::of(given, cell, [true; 3], cutoff)?;
         let cell = basis.as_ref().map_or(cell, |b| &b.cell);
         // Only the bins can use the pool, from so many atoms on.
         let work = if n < knobs::grid_atoms() {
@@ -1050,7 +1050,7 @@ impl PeriodicRows {
         };
         let binned = in_pool(work, || {
             bin_atoms(xyz, cell, cutoff, query.mask, query.cell_hint, true)
-        })?;
+        })??;
         let Some(mut binned) = binned else {
             return Ok(None);
         };

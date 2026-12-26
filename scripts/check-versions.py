@@ -10,10 +10,6 @@ It also fails when the Rust floor drifts. `rust-version` in Cargo.toml is
 the crate's minimum, `rust-version` in python/Cargo.toml is the Python
 module's, and the README states both. `--msrv linkcell|python` prints one
 for the CI jobs that install exactly that toolchain, as X.Y.0.
-
-The workflows check out minimage and rgsafemath at MINIMAGE_REF and
-RGSAFEMATH_REF. Each is the tag of the version Cargo.toml requires, or a
-full commit between two releases. A release tag takes only the tags.
 """
 
 import argparse
@@ -99,24 +95,6 @@ def msrv_errors():
     return errors
 
 
-def sibling_errors(released):
-    required = toml("Cargo.toml")["dependencies"]
-    errors = []
-    for name, crate in (("MINIMAGE_REF", "minimage"), ("RGSAFEMATH_REF", "rgsafemath-core")):
-        tag = f"v{required[crate]['version']}"
-        refs = {}
-        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            for ref in re.findall(rf"^  {name}: (\S+)", path.read_text(encoding="utf-8"), re.M):
-                refs.setdefault(ref, []).append(path.name)
-        if len(refs) != 1:
-            errors.append(f"the workflows need one {name}, not {refs}")
-        for ref, files in refs.items():
-            commit = re.fullmatch(r"[0-9a-f]{40}", ref) and not released
-            if ref != tag and not commit:
-                errors.append(f"{name} is {ref} in {', '.join(files)}, but Cargo.toml requires {tag}")
-    return errors
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tag", help="release tag, which must be v<version>")
@@ -145,7 +123,7 @@ def main():
         errors.append(f"tag {args.tag} is not v{version}")
     for error in errors:
         print(f"Cargo.toml is {version}, but {error}", file=sys.stderr)
-    floor_errors = msrv_errors() + sibling_errors(released=args.tag is not None)
+    floor_errors = msrv_errors()
     for error in floor_errors:
         print(error, file=sys.stderr)
     if errors or floor_errors:

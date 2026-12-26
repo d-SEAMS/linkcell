@@ -28,9 +28,8 @@ use crate::Error;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-fn pair_dist2(simbox: &Cell, p: [f64; 3], q: [f64; 3]) -> Result<f64, Error> {
-    let [x, y, z] = simbox.try_displacement_euclidean(p, q)?;
-    Ok(x * x + y * y + z * z)
+fn pair_dist2(simbox: &Cell, p: [f64; 3], q: [f64; 3]) -> f64 {
+    simbox.dist2_euclidean(p, q)
 }
 
 /// Orthorhombic MIC for every candidate, via minimage's Highway kernel.
@@ -1045,12 +1044,17 @@ fn execute(
         && !force_legacy()
         && (xyz.len() >= bins::PARALLEL_MESH || force_fused())
     {
+        crate::pool::check_team(capped_team())?;
         // The region writes only the slots it finds.
         out_nn.fill(-1);
         if let Some(d2) = out_d2.as_mut() {
             d2.fill(f64::NAN);
         }
         return fused::run(xyz, &walk, k, edge, out_nn, out_d2);
+    }
+    #[cfg(feature = "parallel")]
+    if !crate::team::installed() {
+        crate::pool::check()?;
     }
     let nn = RowsOut(out_nn.as_mut_ptr());
     let dd = out_d2.map(|d| RowsOut(d.as_mut_ptr()));
@@ -2191,10 +2195,6 @@ fn visit_cell<const MODE: u8>(q: &mut CellQuery<'_>, jx: i32, jy: i32, jz: i32, 
 /// Minkowski-reduced 27-image. A hex-prism body diagonal is a
 /// fractional wrap that is not the nearest image.
 ///
-/// Returns [`Error::UndecidedImage`] when the cell is so slanted, or two
-/// points are so many cells apart, that rounding leaves their nearest
-/// image open.
-///
 /// ```
 /// use linkcell::{knearest, knearest_brute, Cell};
 ///
@@ -2242,7 +2242,7 @@ pub fn knearest_brute(
             others
                 .iter()
                 .map(|&j| pair_dist2(simbox, xyz[i], xyz[j]))
-                .collect::<Result<_, _>>()?
+                .collect()
         };
         let mut pairs: Vec<(f64, usize)> = d2.into_iter().zip(others).collect();
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -2292,7 +2292,7 @@ impl Drop for OmpRestore {
 
 /// Width `team_size` stores with dyn-var off: `omp_get_max_threads()`,
 /// then a positive `omp_get_thread_limit()`, and at least one.
-#[cfg(all(test, feature = "parallel", linkcell_openmp))]
+#[cfg(all(feature = "parallel", linkcell_openmp))]
 fn capped_team() -> usize {
     extern "C" {
         fn omp_get_max_threads() -> i32;
@@ -4079,5 +4079,24 @@ mod graph_tests {
             knearest_csr(&two, &cell, 3, None, None, false).unwrap(),
             (vec![0, 1, 2], vec![1, 0])
         );
+    }
+
+    #[test]
+    fn an_undecided_image_keeps_a_neighbour_distance() {
+        let cell = Cell::from_vectors(
+            [4.1, 0.3, 0.0],
+            [4.1e7, 3.0e6 + 6.0, 0.0],
+            [0.0, 0.0, 7.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+        let rows = knearest(&xyz, &cell, 1, None, None).unwrap();
+        let brute = knearest_brute(&xyz, &cell, 1, None).unwrap();
+        for row in rows.iter().chain(&brute) {
+            assert_eq!(row.indices.len(), 1);
+            assert!(row.dist2[0].is_finite(), "{:?}", row.dist2);
+            assert!((row.dist2[0] - 9.0).abs() < 1e-6, "{:?}", row.dist2);
+        }
     }
 }

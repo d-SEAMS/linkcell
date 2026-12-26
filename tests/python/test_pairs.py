@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -431,3 +434,101 @@ def test_a_shift_counts_the_negative_edge_given():
                 assert np.any(shift[:, 0]) and np.any(shift[:, 2])
                 apart = xyz[j] - xyz[i] + shift @ rows
                 np.testing.assert_allclose((apart**2).sum(axis=1), d2, atol=1.0e-9)
+
+
+def test_minimage_keeps_the_pairs_across_a_negative_edge():
+    minimage = pytest.importorskip("minimage", minversion="0.4.0")
+    two = np.array([[-0.5, 5.0, 5.0], [-9.5, 5.0, 5.0]])
+    xyz = np.random.default_rng(29).uniform(-6.0, 6.0, (24, 3))
+    for signs in np.ndindex(2, 2, 2):
+        turn = np.where(signs, -1.0, 1.0)
+        for off in (0.0, 1.0e-13):
+            beside = off * (1.0 - np.eye(3))
+            for atoms, edges, cutoff in ((two, [10.0] * 3, 2.0), (xyz, [5.0, 6.0, 7.0], 5.5)):
+                rows = np.ascontiguousarray(np.diag(edges) * turn + beside)
+                i, j, shift, d2 = _pairs(atoms, rows, cutoff, half=True)
+                assert len(i) > 0
+                kept = minimage.filter_shifted(
+                    minimage.Cell.from_vesin(rows),
+                    atoms,
+                    i.astype(np.uint32),
+                    j.astype(np.uint32),
+                    shift,
+                    cutoff**2,
+                )
+                assert len(kept["i"]) == len(i), (signs, off)
+                np.testing.assert_allclose(np.asarray(kept["dist2"]), d2, atol=1.0e-9)
+
+
+_WARNS = """
+import sys, types, warnings
+import numpy as np
+import linkcell
+
+call = sys.argv[1]
+xyz = np.array([[-0.5, 5.0, 5.0], [-9.5, 5.0, 5.0]])
+
+def beside(version):
+    sys.modules["minimage"] = types.SimpleNamespace(__version__=version)
+
+def search(edge, tilt=0.0):
+    cell = np.array([[edge, 0.0, 0.0], [tilt, 10.0, 0.0], [0.0, 0.0, 10.0]])
+    if call == "pbc":
+        linkcell.pairs_within_pbc(xyz, cell, [True, False, True], 2.0)
+    elif call == "list":
+        linkcell.NeighborList(2.0, True).compute(xyz, cell, True, "ijS")
+    else:
+        linkcell.pairs_within(xyz, cell, 2.0)
+
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+"""
+
+
+def _beside_minimage(call, *lines):
+    body = "".join(f"    {line}\n" for line in lines)
+    run = subprocess.run(
+        [sys.executable, "-c", _WARNS + body, call], capture_output=True, text=True, check=False
+    )
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize("call", ["within", "pbc", "list"])
+@pytest.mark.parametrize("version", ["0.3.6", "0.3.10", "0.3.6rc1"])
+def test_an_old_minimage_beside_a_negative_edge_warns_once(call, version):
+    _beside_minimage(
+        call,
+        "search(-10.0)",
+        f"beside({version!r})",
+        "search(10.0)",
+        "search(-10.0, 2.0)",
+        "assert not seen",
+        "search(-10.0)",
+        "search(-10.0)",
+        "assert [w.category for w in seen] == [RuntimeWarning]",
+        f"assert 'minimage {version} ' in str(seen[0].message)",
+        "assert seen[0].filename == '<string>'",
+    )
+
+
+@pytest.mark.parametrize("version", ["0.4.0", "0.4.0rc1", "0.10.1", "1.0.0", "unknown", 9])
+def test_no_other_minimage_warns(version):
+    _beside_minimage("within", f"beside({version!r})", "search(-10.0)", "assert not seen")
+
+
+def test_a_search_does_not_import_minimage():
+    _beside_minimage("within", "search(-10.0)", "assert 'minimage' not in sys.modules")
+
+
+def test_the_warning_as_an_error_is_raised_each_time():
+    _beside_minimage(
+        "within",
+        "beside('0.3.6')",
+        "warnings.simplefilter('error')",
+        "for _ in range(2):",
+        "    try:",
+        "        search(-10.0)",
+        "    except RuntimeWarning:",
+        "        continue",
+        "    raise SystemExit('no warning')",
+    )

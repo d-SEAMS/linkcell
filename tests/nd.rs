@@ -1191,7 +1191,7 @@ fn to_f64(mant: i128, exp: i32) -> f64 {
     let sign = mant < 0;
     let mut m = mant.unsigned_abs();
     let mut e = exp;
-    while m % 2 == 0 {
+    while m.is_multiple_of(2) {
         m /= 2;
         e += 1;
     }
@@ -1281,7 +1281,7 @@ fn rounded_square(mant: i128, exp: i32) -> f64 {
     }
     let mut m = mant.unsigned_abs();
     let mut e = exp;
-    while m % 2 == 0 {
+    while m.is_multiple_of(2) {
         m /= 2;
         e += 1;
     }
