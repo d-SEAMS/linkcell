@@ -7,6 +7,7 @@ import argparse
 import html
 import json
 import re
+from functools import cache
 from pathlib import Path
 from urllib.parse import urljoin
 from xml.etree import ElementTree as ET
@@ -50,7 +51,9 @@ def current_title(text: str, root: Path, page: Path) -> str:
 
 
 def tags(title: str, description: str, page_url: str) -> str:
-    esc = lambda value: html.escape(value, quote=True)
+    def esc(value: str) -> str:
+        return html.escape(value, quote=True)
+
     data = {
         "@context": "https://schema.org",
         "@graph": [
@@ -92,6 +95,46 @@ def tags(title: str, description: str, page_url: str) -> str:
     return "\n".join(values)
 
 
+def rustdoc_page(root: Path, page: Path, text: str) -> bool:
+    """The API landing page and renamed items redirect to the actual reference."""
+    return page.is_relative_to(root / "api") and not re.search(
+        r"""<meta\b[^>]*http-equiv=["']?refresh\b""", text, re.I
+    )
+
+
+@cache
+def reader_markup(depth: int) -> tuple[str, str]:
+    """Render the same partials as Sphinx, with paths relative to this API page."""
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+    templates = Path(__file__).resolve().parents[1] / "docs" / "_templates"
+    env = Environment(
+        loader=FileSystemLoader(templates), autoescape=True, undefined=StrictUndefined
+    )
+
+    def pathto(path: str, resource: int) -> str:
+        return "../" * depth + path
+
+    head = env.get_template("partials/reader-head.html").render()
+    controls = env.get_template("partials/reader-controls.html").render(pathto=pathto)
+    return head, controls
+
+
+def add_readers(root: Path, page: Path, text: str) -> str:
+    if not rustdoc_page(root, page, text):
+        return text
+    head, controls = reader_markup(len(page.relative_to(root).parts) - 1)
+    if head not in text:
+        text = text.replace("</head>", head + "\n</head>", 1)
+    if controls not in text:
+        end = "</main>" if "</main>" in text else "</body>"
+        content, marker, rest = text.rpartition(end)
+        if not marker:
+            raise RuntimeError(f"{page}: cannot locate the end of the reference")
+        text = content + controls + marker + rest
+    return text
+
+
 def enhance(root: Path) -> None:
     root = root.resolve()
     pages = all_pages(root)
@@ -112,7 +155,7 @@ def enhance(root: Path) -> None:
         if not HEAD.search(text):
             raise RuntimeError(f"{page}: missing closing head element")
         text = HEAD.sub(tags(title, description, canonical(root, page)) + "\n</head>", text, count=1)
-        page.write_text(text, encoding="utf-8")
+        page.write_text(add_readers(root, page, text), encoding="utf-8")
     sitemap = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
     for page in pages:
         ET.SubElement(ET.SubElement(sitemap, "url"), "loc").text = canonical(root, page)
@@ -144,6 +187,11 @@ def validate(root: Path) -> None:
     canonicals: set[str] = set()
     for page in pages:
         text = page.read_text(encoding="utf-8")
+        if rustdoc_page(root, page, text):
+            head, controls = reader_markup(len(page.relative_to(root).parts) - 1)
+            for part in (head, controls, "antics.js", "sembr.js", 'class="sembr-toggle"'):
+                if text.count(part) != 1:
+                    raise RuntimeError(f"{page}: missing or duplicate reader markup")
         titles = TITLE.findall(text)
         if len(titles) != 1:
             raise RuntimeError(f"{page}: expected exactly one title")
