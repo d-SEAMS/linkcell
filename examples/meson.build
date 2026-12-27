@@ -56,4 +56,21 @@ if _gpu_on
     build_rpath: meson.project_build_root(),
   )
   test('gpu-agree', gpu_agree, env: _test_env)
+
+  # No device has the index -1: the CUDA runtime loads and shows none.
+  _no_device_env = _test_env
+  _no_device_env.set('CUDA_VISIBLE_DEVICES', '-1')
+  test(
+    'gpu-agree-no-device',
+    gpu_agree,
+    args: ['--no-device'],
+    env: _no_device_env,
+  )
+  curve_host = executable(
+    'curve_host',
+    meson.project_source_root() / 'tests/curve_host.cpp',
+    dependencies: linkcell_gpu_dep,
+    build_rpath: meson.project_build_root(),
+  )
+  test('curve-host', curve_host, env: _no_device_env)
 endif

@@ -20,7 +20,8 @@ extern "C" {
  * doubles) and inverts H on device.
  * Link the package's GPU target: linkcell::gpu, linkcell_gpu_dep, or
  * linkcell-gpu.pc. The target uses gpulite and needs no CUDA SDK at build
- * time. lc_gpu_available is 0 when a CUDA driver or NVRTC cannot be loaded.
+ * time. lc_gpu_available is 0 when the CUDA driver or NVRTC cannot be loaded
+ * and when no CUDA device is visible.
  *
  * Distinct workspaces may run concurrently. Each workspace owns one
  * CUDA stream (lc_gpu_queue). Call lc_gpu_wait before reading device
@@ -60,7 +61,7 @@ int lc_gpu_memcpy(void *dst, const void *src, size_t bytes, int kind);
 
 /**
  * Curve split on the device. Copies both ways are inside the call.
- * Returns 0 on success, 2 when CUDA is not loaded, 1 on failure.
+ * Returns 0 on success, 2 when lc_gpu_available is 0, 1 on failure.
  * `method` 0 is Morton. Any other code is the Hilbert key.
  * `out_weight` receives the histogram of `atom_bin`.
  */

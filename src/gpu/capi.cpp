@@ -66,7 +66,7 @@ struct lc_gpu_workspace {
 lc_gpu_workspace *lc_gpu_workspace_new(void) {
 #if defined(LINKCELL_HAS_GPULITE)
   if (!linkcell::gpu::available()) {
-    set_err("CUDA driver or nvrtc not loaded");
+    set_err(linkcell::gpu::kNoDevice);
     return nullptr;
   }
   try {
@@ -221,7 +221,7 @@ int lc_gpu_alloc(void **ptr, size_t bytes) {
     return 1;
   }
   if (!linkcell::gpu::available()) {
-    set_err("CUDA driver or nvrtc not loaded");
+    set_err(linkcell::gpu::kNoDevice);
     return 1;
   }
   try {
@@ -270,7 +270,7 @@ int lc_gpu_memcpy(void *dst, const void *src, size_t bytes, int kind) {
     return 1;
   }
   if (!linkcell::gpu::available()) {
-    set_err("CUDA driver or nvrtc not loaded");
+    set_err(linkcell::gpu::kNoDevice);
     return 1;
   }
   try {
@@ -303,7 +303,7 @@ int lc_gpu_fill_i32(void *ptr, int value, size_t n) {
     return 1;
   }
   if (!linkcell::gpu::available()) {
-    set_err("CUDA driver or nvrtc not loaded");
+    set_err(linkcell::gpu::kNoDevice);
     return 1;
   }
   if (n > SIZE_MAX / sizeof(int)) {

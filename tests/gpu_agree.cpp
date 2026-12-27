@@ -1,9 +1,11 @@
 #include "linkcell.hpp"
+#include "linkcell_gpu.h"
 #include "linkcell_gpu.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -54,16 +56,40 @@ int runCase(const char *name, const std::vector<double> &xyz, std::size_t n,
   }
   return 0;
 }
+
+/// With every device hidden no search can run, also where the CUDA runtime and
+/// nvrtc load.
+int checkNoDevice() {
+  int bad = 0;
+  if (linkcell::gpu::available()) {
+    bad = fail("available() is true without a device");
+  }
+  if (lc_gpu_available() != 0) {
+    bad = fail("lc_gpu_available() is not 0 without a device");
+  }
+  if (lc_gpu_workspace *ws = lc_gpu_workspace_new()) {
+    lc_gpu_workspace_free(ws);
+    bad = fail("lc_gpu_workspace_new() gives a workspace without a device");
+  } else if (lc_gpu_last_error() == nullptr) {
+    bad = fail("lc_gpu_workspace_new() fails without an error text");
+  }
+  return bad;
+}
 #endif
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
 #ifndef LINKCELL_HAS_GPULITE
+  (void)argc;
+  (void)argv;
   return 0;
 #else
+  if (argc > 1 && std::strcmp(argv[1], "--no-device") == 0) {
+    return checkNoDevice();
+  }
   if (!linkcell::gpu::available()) {
-    std::cerr << "skip: no CUDA/nvrtc\n";
+    std::cerr << "skip: no CUDA device, driver or nvrtc\n";
     return 0;
   }
   const linkcell::Cell ortho = linkcell::Cell::ortho(10.0, 10.0, 10.0);

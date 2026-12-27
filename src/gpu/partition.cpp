@@ -9,9 +9,9 @@
 
 #if defined(LINKCELL_HAS_GPULITE)
 #include "gpulite_compat.hpp"
+#include "linkcell_gpu.hpp"
 using gpulite::CUDART;
 using gpulite::KernelFactory;
-using gpulite::NVRTC;
 #endif
 
 namespace {
@@ -239,7 +239,7 @@ int lc_gpu_curve_split(const uint32_t *atom_bin, size_t natom,
   (void)method;
   return 2;
 #else
-  if (!CUDART::loaded() || !NVRTC::loaded()) {
+  if (!linkcell::gpu::available()) {
     return 2;
   }
   if (parts == 0 || assign == nullptr || out_weight == nullptr || ncell == 0) {
