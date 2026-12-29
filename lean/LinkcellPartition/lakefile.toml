@@ -1,6 +1,8 @@
 name = "LinkcellPartition"
 version = "0.1.0"
 defaultTargets = ["LinkcellPartition"]
+# The files import Mathlib as plain Lean files, not as modules.
+allowNonModules = true
 
 [[require]]
 name = "mathlib"
