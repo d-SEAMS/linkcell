@@ -1,0 +1,38 @@
+name: lean
+# Checks the lemmas on the balance, the curve and the halo of a partition
+# again when one of them, a locked package, the version of Lean or this
+# file changes.
+on:
+  push:
+    branches: [main, develop]
+    paths: ["lean/**", ".github/workflows/lean.yml"]
+  pull_request:
+    paths: ["lean/**", ".github/workflows/lean.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  lake-build:
+    runs-on: ubuntu-latest
+    # Mathlib comes compiled from its own cache. A build of it from source
+    # takes hours and means that this cache was not found.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Lean only warns of a proof with a hole, so a warning fails the build.
+      - name: Run lake build in lean/LinkcellPartition
+        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: lean/LinkcellPartition
+          build-args: --wfail
+          # An unpacked Mathlib is larger than the caches of the other
+          # workflows, and would push them out.
+          use-github-cache: false
