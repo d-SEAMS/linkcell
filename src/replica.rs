@@ -1,7 +1,7 @@
 //! One neighbour structure for every bead of a ring polymer.
 //!
 //! The candidates are built on the bead centroid at
-//! `cutoff + 2 R + skin`, where `R` is the largest minimum-image
+//! `cutoff + 2 R + skin`, where `R` is the largest consistent-lift
 //! distance from the centroid to a bead (assuming each ring's spread
 //! along any periodic axis stays below half the box width so the
 //! minimum-image centroid is uniquely defined). Any pair inside `cutoff`
@@ -19,11 +19,21 @@ use minimage::ring_centroid;
 
 use crate::cell::Cell;
 use crate::pairs::PairColumns;
+use crate::replica_exact_predicate;
 use crate::skin::{
-    filter_with_wraps, gather_candidates, lattice_wraps, same_lattice, skin_spent, WrapFrame,
+    filter_with_wraps, gather_candidates, lattice_shift_wide, lattice_wraps, same_lattice,
+    skin_spent, step_wrap, WrapFrame,
 };
 use crate::skin_simd::Soa;
 use crate::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReachMode {
+    Global,
+    Localized,
+    #[cfg(test)]
+    ForceOwner,
+}
 
 /// Shared candidate list and one filtered frame per bead.
 pub struct ReplicaList {
@@ -35,6 +45,7 @@ pub struct ReplicaList {
     half: bool,
     sorted: bool,
     ref_sorted: bool,
+    reach_mode: ReachMode,
     beads: usize,
     atoms: usize,
     soa: Soa,
@@ -46,8 +57,12 @@ pub struct ReplicaList {
     /// Bead-major positions from the last build or update.
     last: Vec<[f64; 3]>,
     frames: Vec<PairColumns>,
-    /// Largest minimum-image distance from the centroid at the last build.
+    /// Largest Euclidean minimum-image distance from the centroid at the last build.
     spread: f64,
+    /// Largest consistent-lift candidate envelope from the last build.
+    envelope: f64,
+    /// Whether the last build used the per-bead skin union fallback.
+    used_union: bool,
     builds: u64,
     reuses: u64,
     last_reused: bool,
@@ -79,6 +94,48 @@ impl ReplicaList {
         skin: f64,
         half: bool,
     ) -> Result<Self, Error> {
+        Self::build_impl(xyz, beads, cell, cutoff, skin, half, ReachMode::Global)
+    }
+
+    /// Build the shared list using per-atom localized candidate ownership with
+    /// per-bead common-translation removal and conservative exact affine pruning.
+    ///
+    /// Automatically chooses between owner-based localized candidate generation
+    /// and common-translation global search via a parameter-free volume proxy.
+    /// Accepts the same inputs and returns the same errors as [`Self::build`].
+    pub fn build_localized(
+        xyz: &[[f64; 3]],
+        beads: usize,
+        cell: Cell,
+        cutoff: f64,
+        skin: f64,
+        half: bool,
+    ) -> Result<Self, Error> {
+        Self::build_impl(xyz, beads, cell, cutoff, skin, half, ReachMode::Localized)
+    }
+
+    #[cfg(test)]
+    fn build_with_mode(
+        xyz: &[[f64; 3]],
+        beads: usize,
+        cell: Cell,
+        cutoff: f64,
+        skin: f64,
+        half: bool,
+        reach_mode: ReachMode,
+    ) -> Result<Self, Error> {
+        Self::build_impl(xyz, beads, cell, cutoff, skin, half, reach_mode)
+    }
+
+    fn build_impl(
+        xyz: &[[f64; 3]],
+        beads: usize,
+        cell: Cell,
+        cutoff: f64,
+        skin: f64,
+        half: bool,
+        reach_mode: ReachMode,
+    ) -> Result<Self, Error> {
         if !cutoff.is_finite()
             || cutoff <= 0.0
             || !skin.is_finite()
@@ -105,6 +162,7 @@ impl ReplicaList {
             half,
             sorted: false,
             ref_sorted: false,
+            reach_mode,
             beads,
             atoms,
             soa: Soa::empty(),
@@ -114,6 +172,8 @@ impl ReplicaList {
             last: xyz.to_vec(),
             frames: (0..beads).map(|_| PairColumns::default()).collect(),
             spread: 0.0,
+            envelope: 0.0,
+            used_union: false,
             builds: 0,
             reuses: 0,
             last_reused: false,
@@ -137,6 +197,29 @@ impl ReplicaList {
         skin: f64,
         half: bool,
     ) -> Result<Self, Error> {
+        Self::from_frames_with_mode(frames, cell, cutoff, skin, half, ReachMode::Global)
+    }
+
+    /// Build the shared list from per-bead coordinate frames using localized
+    /// per-atom candidate ownership (see [`Self::build_localized`]).
+    pub fn from_frames_localized<F: AsRef<[[f64; 3]]>>(
+        frames: &[F],
+        cell: Cell,
+        cutoff: f64,
+        skin: f64,
+        half: bool,
+    ) -> Result<Self, Error> {
+        Self::from_frames_with_mode(frames, cell, cutoff, skin, half, ReachMode::Localized)
+    }
+
+    fn from_frames_with_mode<F: AsRef<[[f64; 3]]>>(
+        frames: &[F],
+        cell: Cell,
+        cutoff: f64,
+        skin: f64,
+        half: bool,
+        reach_mode: ReachMode,
+    ) -> Result<Self, Error> {
         let Some(first) = frames.first() else {
             return Err(Error::Empty);
         };
@@ -154,7 +237,7 @@ impl ReplicaList {
             }
             xyz.extend_from_slice(slice);
         }
-        Self::build(&xyz, beads, cell, cutoff, skin, half)
+        Self::build_impl(&xyz, beads, cell, cutoff, skin, half, reach_mode)
     }
 
     /// Periodic cell currently held by the list.
@@ -216,6 +299,27 @@ impl ReplicaList {
     /// Minimum-image ring centroid from the last shared build.
     pub fn centroid(&self) -> &[[f64; 3]] {
         &self.centroid
+    }
+
+    /// Largest consistent-lift candidate envelope from the last shared build.
+    ///
+    /// Distinct from [`Self::spread`], which reports the Euclidean minimum-image
+    /// diagnostic distance from the centroid.
+    pub fn envelope(&self) -> f64 {
+        self.envelope
+    }
+
+    /// `true` when the last shared build fell back to the per-bead skin union.
+    pub fn used_union(&self) -> bool {
+        self.used_union
+    }
+
+    /// Number of candidate rows currently stored in the shared list, counting
+    /// periodic images and respecting the full/half convention.
+    pub fn candidate_rows(&self) -> usize {
+        let mut n = 0;
+        self.soa.each_end(|_, _| n += 1);
+        n
     }
 
     /// Shared candidate-list rebuilds performed so far.
@@ -597,26 +701,106 @@ impl ReplicaList {
         if centroid.len() != self.atoms {
             return Err(Error::BufferSize);
         }
-        let mut spread2 = 0.0;
-        for (a, centre) in centroid.iter().enumerate() {
-            for b in 0..self.beads {
-                // The Euclidean candidate. On a skewed cell the fractional
-                // wrap can be far longer than the nearest image.
-                let [x, y, z] = self
-                    .cell
-                    .try_displacement_euclidean(*centre, xyz[b * self.atoms + a])?;
-                let d2 = x * x + y * y + z * z;
-                if !d2.is_finite() {
+        let mut radii = vec![0.0_f64; self.atoms];
+        let mut envelope = 0.0_f64;
+        let mut spread2 = 0.0_f64;
+        for b in 0..self.beads {
+            let bead = &xyz[b * self.atoms..(b + 1) * self.atoms];
+            let mut lifts = Vec::with_capacity(self.atoms);
+            let mut wraps = Vec::with_capacity(self.atoms);
+            for (&p, &c) in bead.iter().zip(&centroid) {
+                let w = step_wrap(&self.cell, c, p)?;
+                let shift = lattice_shift_wide(&self.cell, w);
+                let lift: [f64; 3] = std::array::from_fn(|a| p[a] - shift[a]);
+                if lift.iter().any(|x| !x.is_finite()) {
                     return Err(Error::NonFinite);
                 }
-                if d2 > spread2 {
-                    spread2 = d2;
+                lifts.push(lift);
+                wraps.push(w);
+                let [ex, ey, ez] = self.cell.try_displacement_euclidean(c, p)?;
+                let eu = ex * ex + ey * ey + ez * ez;
+                if !eu.is_finite() {
+                    return Err(Error::NonFinite);
                 }
+                spread2 = spread2.max(eu);
+            }
+            // Any common per-bead translation cancels in every pair; a component
+            // median is robust when only a few atoms have broad bead excursions.
+            // It is only a proposal: the actual residuals are bounded below.
+            let common = if self.reach_mode != ReachMode::Global {
+                std::array::from_fn(|axis| {
+                    let mut x: Vec<f64> = lifts
+                        .iter()
+                        .zip(&centroid)
+                        .map(|(p, c)| p[axis] - c[axis])
+                        .collect();
+                    let mid = x.len() / 2;
+                    *x.select_nth_unstable_by(mid, f64::total_cmp).1
+                })
+            } else {
+                [0.0; 3]
+            };
+            if common.iter().any(|x| !x.is_finite()) {
+                return Err(Error::NonFinite);
+            }
+            for a in 0..self.atoms {
+                let d = consistent_radius(
+                    &self.cell,
+                    centroid[a],
+                    bead[a],
+                    wraps[a],
+                    lifts[a],
+                    common,
+                )?;
+                radii[a] = radii[a].max(d);
+                envelope = envelope.max(radii[a]);
             }
         }
-        let spread = spread2.sqrt();
-        let reach = self.cutoff + 2.0 * spread + self.skin;
-        let soa = gather_candidates(&centroid, &self.cell, reach, self.half, self.sorted)?;
+        let base = upper_add(self.cutoff, self.skin);
+        let reach = upper_add(base, upper_add(envelope, envelope));
+        // The owner walk visits directed rows, while the ordinary half walk
+        // amortizes both directions. Use the volume estimate only as a
+        // performance choice: both arms preserve the same envelope logic.
+        let ratio: f64 = radii
+            .iter()
+            .map(|&r| ((base + 2.0 * r) / reach).powi(3))
+            .sum();
+        let use_owner = match self.reach_mode {
+            ReachMode::Global => false,
+            ReachMode::Localized => 2.0 * ratio < (self.atoms as f64),
+            #[cfg(test)]
+            ReachMode::ForceOwner => true,
+        };
+        let result = if use_owner {
+            localized_candidates(
+                &centroid,
+                &self.cell,
+                base,
+                &radii,
+                reach,
+                self.half,
+                self.sorted,
+            )
+        } else {
+            gather_candidates(&centroid, &self.cell, reach, self.half, self.sorted)
+        };
+        let (soa, used_union) = match result {
+            Ok(s) => (s, false),
+            Err(Error::TooManyImages | Error::TooManyCells | Error::OutOfMemory) => (
+                union_candidates(
+                    xyz,
+                    &centroid,
+                    self.beads,
+                    self.atoms,
+                    &self.cell,
+                    base,
+                    self.half,
+                    self.sorted,
+                )?,
+                true,
+            ),
+            Err(e) => return Err(e),
+        };
         let frames = self.filter_beads_from(&soa, &centroid, &self.cell, xyz, xyz)?;
         self.soa = soa;
         self.centroid = centroid;
@@ -627,7 +811,9 @@ impl ReplicaList {
         self.ref_cell = self.cell;
         self.frames_cell = self.cell;
         self.ref_sorted = self.sorted;
-        self.spread = spread;
+        self.spread = spread2.sqrt();
+        self.envelope = envelope;
+        self.used_union = used_union;
         self.frames = frames;
         self.builds += 1;
         self.filter_known = false;
@@ -687,6 +873,296 @@ impl ReplicaList {
         }
         Ok(frames)
     }
+}
+
+// Outward positive arithmetic under IEEE-754 binary64 round-to-nearest with gradual underflow.
+fn upper_add(a: f64, b: f64) -> f64 {
+    if a == 0.0 {
+        b
+    } else if b == 0.0 {
+        a
+    } else {
+        (a + b).next_up()
+    }
+}
+
+fn upper_mul(a: f64, b: f64) -> f64 {
+    if a == 0.0 || b == 0.0 {
+        0.0
+    } else {
+        (a * b).next_up()
+    }
+}
+
+fn upper_abs_diff(a: f64, b: f64) -> f64 {
+    if a == b {
+        0.0
+    } else {
+        (a - b).abs().next_up()
+    }
+}
+
+fn upper_norm(components: [f64; 3]) -> f64 {
+    let m = components.into_iter().fold(0.0, f64::max);
+    if m == 0.0 || !m.is_finite() {
+        return m;
+    }
+    // Scale to avoid squaring a large finite vector.
+    let mut s = 0.0;
+    for a in components {
+        if a != 0.0 {
+            let q = (a / m).next_up();
+            s = upper_add(s, upper_mul(q, q));
+        }
+    }
+    upper_mul(m, s.sqrt().next_up())
+}
+
+#[cfg_attr(not(feature = "rgsafemath"), allow(unused_variables))]
+fn consistent_radius(
+    cell: &Cell,
+    centre: [f64; 3],
+    p: [f64; 3],
+    w: [i64; 3],
+    lift: [f64; 3],
+    common: [f64; 3],
+) -> Result<f64, Error> {
+    // Enclose the translated residual of the actual lift. Both original
+    // subtraction and subtraction of the chosen common offset are bounded.
+    let comps = std::array::from_fn(|a| {
+        if common[a] == 0.0 {
+            return upper_abs_diff(lift[a], centre[a]);
+        }
+        if lift[a] == centre[a] {
+            return common[a].abs();
+        }
+        let d = lift[a] - centre[a];
+        let lo = (d.next_down() - common[a]).next_down();
+        let hi = (d.next_up() - common[a]).next_up();
+        lo.abs().max(hi.abs())
+    });
+    let mut r = upper_norm(comps);
+    if w != [0; 3] {
+        // Also enclose the exact-real shifted coordinates, not only the rounded lifted
+        // coordinates. Split large i64 shifts into two exactly represented pieces.
+        let h = cell.h();
+        const BASE: i64 = 1 << 32;
+        let hi = w.map(|v| v / BASE);
+        let lo = std::array::from_fn::<_, 3, _>(|a| w[a] - hi[a] * BASE);
+        let weights = [
+            1.0,
+            -1.0,
+            -1.0,
+            -(hi[0] as f64) * (BASE as f64),
+            -(lo[0] as f64),
+            -(hi[1] as f64) * (BASE as f64),
+            -(lo[1] as f64),
+            -(hi[2] as f64) * (BASE as f64),
+            -(lo[2] as f64),
+        ];
+        let bound = std::array::from_fn(|a| {
+            let values = [
+                p[a], centre[a], common[a], h[0][a], h[0][a], h[1][a], h[1][a], h[2][a], h[2][a],
+            ];
+            #[cfg(feature = "rgsafemath")]
+            {
+                rgsafemath_core::exact_dot_f64(&weights, &values)
+                    .abs()
+                    .next_up()
+            }
+            #[cfg(not(feature = "rgsafemath"))]
+            {
+                let mut v = 0.0_f64;
+                let mut mag = 0.0_f64;
+                for k in 0..9 {
+                    let prod = weights[k] * values[k];
+                    v += prod;
+                    mag = upper_add(mag, prod.abs());
+                }
+                let err = upper_add(upper_mul(1.0e-14, mag), upper_mul(64.0, f64::from_bits(1)));
+                upper_add(v.abs(), err)
+            }
+        });
+        r = r.max(upper_norm(bound));
+    }
+    if !r.is_finite() {
+        return Err(Error::NonFinite);
+    }
+    Ok(r)
+}
+
+/// Conservative exclusion predicate for a candidate pair image: returns `true`
+/// only when `||q - p + H s||_2 > radius` is strictly proved in real arithmetic.
+fn definitely_outside(cell: &Cell, p: [f64; 3], q: [f64; 3], s: [i32; 3], radius: f64) -> bool {
+    let h = cell.h();
+    let mut lower = 0.0_f64;
+    let radius2 = upper_mul(radius, radius);
+    for a in 0..3 {
+        let x = [q[a], p[a], h[0][a], h[1][a], h[2][a]];
+        let y = [1.0, -1.0, s[0] as f64, s[1] as f64, s[2] as f64];
+        // A 5-term standard binary64 dot under RN; use gamma_10 and absolute
+        // product bound, including gradual-underflow allowance.
+        let mut v = 0.0_f64;
+        let mut mag = 0.0_f64;
+        for k in 0..5 {
+            v += x[k] * y[k];
+            mag = upper_add(mag, upper_mul(x[k].abs(), y[k].abs()));
+        }
+        if !v.is_finite() || !mag.is_finite() {
+            return false;
+        }
+        let u = f64::EPSILON * 0.5;
+        let g = ((10.0 * u) / (1.0 - 10.0 * u)).next_up();
+        let err = upper_add(upper_mul(g, mag), 32.0 * f64::from_bits(1));
+        let l = (v.abs() - err).next_down().max(0.0);
+        lower = (lower + (l * l).next_down().max(0.0)).next_down().max(0.0);
+    }
+    if lower > radius2 {
+        return true;
+    }
+    // The interval cannot exclude it: decide the exact dyadic affine norm.
+    if let Some(order) = replica_exact_predicate::compare(p, q, h, s, radius) {
+        return order == std::cmp::Ordering::Greater;
+    }
+    false
+}
+
+fn localized_candidates(
+    xyz: &[[f64; 3]],
+    cell: &Cell,
+    base: f64,
+    r: &[f64],
+    reach: f64,
+    half: bool,
+    sorted: bool,
+) -> Result<Soa, Error> {
+    use crate::{PbcQuery, RowGrid};
+    let grid = RowGrid::build(
+        xyz,
+        cell,
+        &PbcQuery::periodic(reach).closed(true).cell_hint(Some(base)),
+    )?;
+    let mut cols = PairColumns::default();
+    let mut overflow = false;
+    for i in 0..xyz.len() {
+        let ri = upper_add(base, upper_add(r[i], r[i]));
+        grid.for_point_within(i, ri, false, |row| {
+            let j = row.j;
+            if i != j && (r[i] < r[j] || (r[i] == r[j] && i > j)) {
+                return;
+            }
+            if i == j {
+                // Self-image offsets cancel, independent of the atom's spread.
+                if row.shift >= [0, 0, 0] {
+                    return;
+                }
+            }
+            let b = if i == j {
+                base
+            } else {
+                upper_add(base, upper_add(r[i], r[j]))
+            };
+            if row.dist2 > upper_mul(b, b) && definitely_outside(cell, xyz[i], xyz[j], row.shift, b)
+            {
+                return;
+            }
+            let (Ok(ii), Ok(jj)) = (i32::try_from(i), i32::try_from(j)) else {
+                overflow = true;
+                return;
+            };
+            let ss = row.shift;
+            let neg = || -> Option<[i32; 3]> {
+                Some([
+                    ss[0].checked_neg()?,
+                    ss[1].checked_neg()?,
+                    ss[2].checked_neg()?,
+                ])
+            };
+            let mut push = |a, b_idx, s| {
+                cols.i.push(a);
+                cols.j.push(b_idx);
+                cols.shift.push(s);
+                cols.dist2.push(row.dist2);
+            };
+            if ii <= jj {
+                push(ii, jj, ss);
+                if !half {
+                    if let Some(s) = neg() {
+                        push(jj, ii, s);
+                    } else {
+                        overflow = true;
+                    }
+                }
+            } else {
+                if let Some(s) = neg() {
+                    push(jj, ii, s);
+                } else {
+                    overflow = true;
+                }
+                if !half {
+                    push(ii, jj, ss);
+                }
+            }
+        })?;
+        if overflow {
+            return Err(Error::Overflow);
+        }
+    }
+    Soa::from_columns_ordered(&cols, xyz.len(), sorted)
+}
+
+/// Fallback when consistent-lift spread makes the shared stencil unrepresentable:
+/// union the exact per-bead skin lists in the same reference shift frame.
+#[allow(clippy::too_many_arguments)]
+fn union_candidates(
+    xyz: &[[f64; 3]],
+    centroid: &[[f64; 3]],
+    beads: usize,
+    atoms: usize,
+    cell: &Cell,
+    base: f64,
+    half: bool,
+    sorted: bool,
+) -> Result<Soa, Error> {
+    let mut rows = Vec::new();
+    for b in 0..beads {
+        let p = &xyz[b * atoms..(b + 1) * atoms];
+        let wraps: Vec<[i64; 3]> = p
+            .iter()
+            .zip(centroid)
+            .map(|(&x, &c)| step_wrap(cell, c, x))
+            .collect::<Result<_, _>>()?;
+        let mut cols = PairColumns::default();
+        crate::pairs::pairs_within_columns(p, cell, base.next_up(), None, None, half, &mut cols)?;
+        for k in 0..cols.len() {
+            let (mut i, mut j) = (cols.i[k], cols.j[k]);
+            let mut s = [0; 3];
+            for a in 0..3 {
+                let v = i64::from(cols.shift[k][a])
+                    .checked_sub(wraps[i as usize][a])
+                    .and_then(|v| v.checked_add(wraps[j as usize][a]))
+                    .ok_or(Error::Overflow)?;
+                s[a] = i32::try_from(v).map_err(|_| Error::Overflow)?;
+            }
+            if half && (i > j || (i == j && s > [0, 0, 0])) {
+                std::mem::swap(&mut i, &mut j);
+                for x in &mut s {
+                    *x = x.checked_neg().ok_or(Error::Overflow)?;
+                }
+            }
+            rows.push((i, j, s));
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    let mut cols = PairColumns::default();
+    for (i, j, s) in rows {
+        cols.i.push(i);
+        cols.j.push(j);
+        cols.shift.push(s);
+        cols.dist2.push(0.0);
+    }
+    Soa::from_columns_ordered(&cols, atoms, sorted)
 }
 
 fn any_bead_wrapped(
@@ -1292,5 +1768,324 @@ mod tests {
             fresh_rows(&moved, &small, 1.0, true)
         );
         assert_eq!(canon(rep.bead(1).unwrap()), want);
+    }
+
+    #[test]
+    fn skew_replica_candidates_cover_the_actual_bead_shift() {
+        let cell = Cell::from_vectors(
+            [0.0, 8.0, 0.0],
+            [-1.0, 64.0, 0.0],
+            [0.0, 0.0, 8.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let d = [-0.125, 8.0, 0.0];
+        let m = [0.125, -8.0, 0.0];
+        let q = [-0.125, 8.0625, 0.0];
+        let cutoff = 0.125;
+        let xyz = [[0.0; 3], q, d, q, m, q];
+        assert_eq!(cell.displacement([0.0; 3], d), d);
+        assert_eq!(cell.dist2_euclidean([0.0; 3], d), 1.0 / 64.0);
+        let list = ReplicaList::build(&xyz, 3, cell, cutoff, 0.0, true).unwrap();
+        let mut direct = PairColumns::default();
+        pairs_within_columns(&xyz[2..4], &cell, cutoff, None, None, true, &mut direct).unwrap();
+        assert_eq!(canon(&direct), vec![(0, 1, [0, 0, 0])]);
+        assert_eq!(canon(list.bead(1).unwrap()), canon(&direct));
+    }
+
+    // Compare full directed rows (including every periodic image), not just atom IDs.
+    fn directed(c: &PairColumns) -> Vec<(i32, i32, [i32; 3])> {
+        let mut a: Vec<_> = (0..c.len()).map(|k| (c.i[k], c.j[k], c.shift[k])).collect();
+        a.sort_unstable();
+        a
+    }
+
+    fn check_direct(rep: &ReplicaList, xyz: &[[f64; 3]], cell: &Cell, cutoff: f64, half: bool) {
+        let atoms = rep.atoms();
+        for b in 0..rep.beads() {
+            let mut out = PairColumns::default();
+            pairs_within_columns(
+                &xyz[b * atoms..(b + 1) * atoms],
+                cell,
+                cutoff,
+                None,
+                None,
+                half,
+                &mut out,
+            )
+            .unwrap();
+            if half {
+                assert_eq!(canon(rep.bead(b).unwrap()), canon(&out), "bead {b}");
+            } else {
+                assert_eq!(directed(rep.bead(b).unwrap()), directed(&out), "bead {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn localized_owner_keeps_skew_witness_and_multiple_images() {
+        let skew = Cell::from_vectors(
+            [0.0, 8.0, 0.0],
+            [-1.0, 64.0, 0.0],
+            [0.0, 0.0, 8.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let xyz = [
+            [0.0; 3],
+            [-0.125, 8.0625, 0.0],
+            [-0.125, 8.0, 0.0],
+            [-0.125, 8.0625, 0.0],
+            [0.125, -8.0, 0.0],
+            [-0.125, 8.0625, 0.0],
+        ];
+        for half in [false, true] {
+            let list = ReplicaList::build_with_mode(
+                &xyz,
+                3,
+                skew,
+                0.125,
+                0.0,
+                half,
+                ReachMode::ForceOwner,
+            )
+            .unwrap();
+            check_direct(&list, &xyz, &skew, 0.125, half);
+            let cell = Cell::ortho(2.0, 3.0, 4.0).unwrap();
+            let points = [
+                [0.1, 0.2, 0.3],
+                [1.0, 1.5, 3.0],
+                [2.1, 0.2, 0.3],
+                [1.0, -1.5, 3.0],
+                [-1.9, 0.2, 0.3],
+                [1.0, 1.5, 7.0],
+            ];
+            let mut list = ReplicaList::build_with_mode(
+                &points,
+                3,
+                cell,
+                3.25,
+                0.35,
+                half,
+                ReachMode::ForceOwner,
+            )
+            .unwrap();
+            check_direct(&list, &points, &cell, 3.25, half);
+            let mut next = points;
+            next[1][0] += 0.05;
+            next[2][1] += 0.04;
+            list.update(&next).unwrap();
+            assert!(list.last_reused());
+            check_direct(&list, &next, &cell, 3.25, half);
+            // Strain at fixed fractional coords, still in the skin.
+            let cell2 = Cell::ortho(2.02, 3.03, 4.04).unwrap();
+            for p in &mut next {
+                for x in p {
+                    *x *= 1.01;
+                }
+            }
+            list.update_in(cell2, &next).unwrap();
+            check_direct(&list, &next, &cell2, 3.25, half);
+        }
+    }
+
+    #[test]
+    fn localized_native_parity_for_repeatable_random_cells() {
+        let mut state = 0x815c_2713_a184_3ee9_u64;
+        let mut rng = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for case in 0..36 {
+            let c = if case % 3 == 0 {
+                Cell::ortho(9.0, 8.0, 7.0).unwrap()
+            } else if case % 3 == 1 {
+                Cell::from_vectors([9.0, 0.0, 0.0], [3.2, 8.0, 0.0], [1.1, -2.2, 7.0], [0.0; 3])
+                    .unwrap()
+            } else {
+                Cell::from_vectors([0.0, 9.0, 0.0], [-8.0, 3.2, 0.0], [2.2, 1.1, 7.0], [0.0; 3])
+                    .unwrap()
+            };
+            let atoms = 9 + case % 4;
+            let beads = 3 + case % 3;
+            let base: Vec<_> = (0..atoms)
+                .map(|_| c.cartesian([rng(), rng(), rng()]))
+                .collect();
+            let mut xyz = Vec::new();
+            for b in 0..beads {
+                for (i, p) in base.iter().enumerate() {
+                    let a = if i == 0 { 1.2 } else { 0.08 };
+                    let mut q = std::array::from_fn(|k| p[k] + (rng() - 0.5) * 2.0 * a);
+                    if case % 2 == 0 && (i + b) % 4 == 0 {
+                        let h = c.lattice_shift((b as i32) % 3 - 1, 1, -1);
+                        for k in 0..3 {
+                            q[k] += h[k];
+                        }
+                    }
+                    xyz.push(q);
+                }
+            }
+            let half = case % 2 == 0;
+            let cutoff = if case % 4 == 0 { 4.6 } else { 2.1 };
+            let skin = 0.5;
+            let mode = if case % 2 == 0 {
+                ReachMode::Localized
+            } else {
+                ReachMode::ForceOwner
+            };
+            let mut rep =
+                ReplicaList::build_with_mode(&xyz, beads, c, cutoff, skin, half, mode).unwrap();
+            check_direct(&rep, &xyz, &c, cutoff, half);
+            for (i, p) in xyz.iter_mut().enumerate() {
+                p[i % 3] += 0.025;
+            }
+            rep.update(&xyz).unwrap();
+            check_direct(&rep, &xyz, &c, cutoff, half);
+        }
+    }
+
+    #[test]
+    fn conservative_pair_rejection_never_drops_exact_boundary_or_inner_ulps() {
+        let c = Cell::ortho(10.0, 10.0, 10.0).unwrap();
+        let r = 1.0_f64;
+        assert!(!definitely_outside(
+            &c,
+            [0.0; 3],
+            [r.next_down(), 0.0, 0.0],
+            [0; 3],
+            r
+        ));
+        assert!(!definitely_outside(&c, [0.0; 3], [r, 0.0, 0.0], [0; 3], r));
+        assert!(definitely_outside(
+            &c,
+            [0.0; 3],
+            [1.000_000_000_1, 0.0, 0.0],
+            [0; 3],
+            r
+        ));
+        for q in [r.next_down(), r, r.next_up()] {
+            let p = [[0.0; 3], [q, 0.0, 0.0], [0.0; 3], [q, 0.0, 0.0]];
+            let list = ReplicaList::build_localized(&p, 2, c, r, 0.0, true).unwrap();
+            check_direct(&list, &p, &c, r, true);
+        }
+    }
+
+    #[test]
+    fn localized_reduces_candidates_on_localized_ring_excursion() {
+        let cell = Cell::ortho(24.0, 24.0, 24.0).unwrap();
+        let side = 8usize;
+        let atoms = side * side * side;
+        let beads = 8usize;
+        let mut base = Vec::with_capacity(atoms);
+        for ix in 0..side {
+            for iy in 0..side {
+                for iz in 0..side {
+                    base.push([
+                        ix as f64 * 3.0 + 0.5,
+                        iy as f64 * 3.0 + 0.5,
+                        iz as f64 * 3.0 + 0.5,
+                    ]);
+                }
+            }
+        }
+        let mut xyz = Vec::with_capacity(beads * atoms);
+        for b in 0..beads {
+            let sign = if b % 2 == 0 { 1.0 } else { -1.0 };
+            for (i, &p) in base.iter().enumerate() {
+                if i == 0 {
+                    xyz.push([p[0] + 2.0 * sign, p[1], p[2]]);
+                } else {
+                    xyz.push([p[0] + 0.02 * sign, p[1], p[2]]);
+                }
+            }
+        }
+        let global = ReplicaList::build(&xyz, beads, cell, 3.2, 0.3, true).unwrap();
+        let local = ReplicaList::build_localized(&xyz, beads, cell, 3.2, 0.3, true).unwrap();
+        assert!(
+            local.candidate_rows() * 5 < global.candidate_rows(),
+            "localized rows {} should be much smaller than global rows {}",
+            local.candidate_rows(),
+            global.candidate_rows()
+        );
+        assert!(!local.used_union());
+        assert!(global.envelope() >= global.spread() - 1e-12);
+        assert!(local.envelope() > 1.9 && local.envelope() <= global.envelope());
+        check_direct(&local, &xyz, &cell, 3.2, true);
+    }
+
+    #[test]
+    fn signed_image_lower_and_envelope_cover_exact_dyadic_oracle() {
+        use num_rational::BigRational as Q;
+        fn f(x: f64) -> Q {
+            Q::from_float(x).unwrap()
+        }
+        fn exact_sq(x: &[Q]) -> Q {
+            x.iter().map(|x| x * x).sum()
+        }
+        let cell = Cell::from_vectors(
+            [0.0, 8.0, 0.0],
+            [-1.0, 64.0, 0.0],
+            [1.125, 0.625, 8.0],
+            [0.0; 3],
+        )
+        .unwrap();
+        let h = cell.h();
+        let mut state = 0x9f36_4da7_1b2e_514d_u64;
+        let mut rand = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut rejects = 0usize;
+        for case in 0..2400 {
+            let s = std::array::from_fn::<_, 3, _>(|_| (rand() as i32) >> (case % 24));
+            let q = std::array::from_fn::<_, 3, _>(|_| {
+                ((rand() >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 16.0
+            });
+            let sh = cell.lattice_shift(s[0], s[1], s[2]);
+            let p = std::array::from_fn::<_, 3, _>(|a| {
+                q[a] + sh[a] + ((rand() >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 8.0
+            });
+            let exact: Vec<Q> = (0..3)
+                .map(|a| f(q[a]) - f(p[a]) + (0..3).map(|j| f(h[j][a]) * f(s[j] as f64)).sum::<Q>())
+                .collect();
+            let direct = cell.dist2_shifted(p, q, sh).sqrt();
+            let r = match case % 4 {
+                0 => direct.next_down(),
+                1 => direct,
+                2 => direct.next_up(),
+                _ => direct * 0.95,
+            };
+            if definitely_outside(&cell, p, q, s, r) {
+                rejects += 1;
+                assert!(exact_sq(&exact) > f(r) * f(r));
+            }
+            let c = [0.125, 0.25, -0.375];
+            let w = step_wrap(&cell, c, p).unwrap();
+            let shift = lattice_shift_wide(&cell, w);
+            let lift = std::array::from_fn::<_, 3, _>(|a| p[a] - shift[a]);
+            let t = [0.0625, -0.125, 0.375];
+            let rad = consistent_radius(&cell, c, p, w, lift, t).unwrap();
+            let actual: Vec<Q> = (0..3).map(|a| f(lift[a]) - f(c[a]) - f(t[a])).collect();
+            assert!(exact_sq(&actual) <= f(rad) * f(rad));
+            #[cfg(feature = "rgsafemath")]
+            {
+                let ideal: Vec<Q> = (0..3)
+                    .map(|a| {
+                        f(p[a])
+                            - f(c[a])
+                            - f(t[a])
+                            - (0..3)
+                                .map(|j| f(h[j][a]) * Q::from_integer(w[j].into()))
+                                .sum::<Q>()
+                    })
+                    .collect();
+                assert!(exact_sq(&ideal) <= f(rad) * f(rad));
+            }
+        }
+        assert!(rejects > 500, "{rejects}");
     }
 }
