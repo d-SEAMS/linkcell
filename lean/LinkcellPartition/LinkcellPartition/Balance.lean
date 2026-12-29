@@ -41,18 +41,18 @@ theorem fm_move_keeps {k : ℕ} {wt : Fin k → ℕ} {src dst : Fin k} {w total 
   by_cases hs : i = src
   · have heq : moved wt src dst w i = wt src - w := by
       unfold moved
-      rw [if_pos hs]
+      rw [ite_eq_left hs]
     rw [heq]
     exact hsrc
   · by_cases hd : i = dst
     · have heq : moved wt src dst w i = wt dst + w := by
         unfold moved
-        rw [if_neg hs, if_pos hd]
+        rw [ite_eq_right hs, ite_eq_left hd]
       rw [heq]
       exact hdst
     · have heq : moved wt src dst w i = wt i := by
         unfold moved
-        rw [if_neg hs, if_neg hd]
+        rw [ite_eq_right hs, ite_eq_right hd]
       rw [heq]
       exact hold i hs hd
 
