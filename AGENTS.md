@@ -26,7 +26,7 @@ cargo test --locked
 cargo test --locked --no-default-features --features cpp
 scripts/regen-capi-headers.sh          # after any change to src/capi.rs
 scripts/regen-capi-headers.sh --check
-python3 scripts/check-llms-txt.py
+python3 scripts/check-site-index.py
 meson setup build && meson compile -C build && meson test -C build
 ```
 

@@ -19,7 +19,6 @@ use minimage::ring_centroid;
 
 use crate::cell::Cell;
 use crate::pairs::PairColumns;
-use crate::replica_exact_predicate;
 use crate::skin::{
     filter_with_wraps, gather_candidates, lattice_shift_wide, lattice_wraps, same_lattice,
     skin_spent, step_wrap, WrapFrame,
@@ -917,20 +916,34 @@ impl ReplicaList {
 }
 
 fn upper_add(a: f64, b: f64) -> f64 {
-    if a == 0.0 {
-        b
-    } else if b == 0.0 {
-        a
-    } else {
-        (a + b).next_up()
+    #[cfg(feature = "rgsafemath")]
+    {
+        rgsafemath_core::outward::add_up(a, b)
+    }
+    #[cfg(not(feature = "rgsafemath"))]
+    {
+        if a == 0.0 {
+            b
+        } else if b == 0.0 {
+            a
+        } else {
+            (a + b).next_up()
+        }
     }
 }
 
 fn upper_mul(a: f64, b: f64) -> f64 {
-    if a == 0.0 || b == 0.0 {
-        0.0
-    } else {
-        (a * b).next_up()
+    #[cfg(feature = "rgsafemath")]
+    {
+        rgsafemath_core::outward::mul_up(a, b)
+    }
+    #[cfg(not(feature = "rgsafemath"))]
+    {
+        if a == 0.0 || b == 0.0 {
+            0.0
+        } else {
+            (a * b).next_up()
+        }
     }
 }
 
@@ -950,11 +963,18 @@ fn upper_norm(components: [f64; 3]) -> f64 {
     let mut s = 0.0;
     for a in components {
         if a != 0.0 {
+            #[cfg(feature = "rgsafemath")]
+            let q = rgsafemath_core::outward::div_up(a, m);
+            #[cfg(not(feature = "rgsafemath"))]
             let q = (a / m).next_up();
             s = upper_add(s, upper_mul(q, q));
         }
     }
-    upper_mul(m, s.sqrt().next_up())
+    #[cfg(feature = "rgsafemath")]
+    let root = rgsafemath_core::outward::sqrt_up(s);
+    #[cfg(not(feature = "rgsafemath"))]
+    let root = s.sqrt().next_up();
+    upper_mul(m, root)
 }
 
 #[cfg_attr(not(feature = "rgsafemath"), allow(unused_variables))]
@@ -1050,13 +1070,14 @@ fn definitely_outside(cell: &Cell, p: [f64; 3], q: [f64; 3], s: [i32; 3], radius
         let l = (v.abs() - err).next_down().max(0.0);
         lower = (lower + (l * l).next_down().max(0.0)).next_down().max(0.0);
     }
-    if lower > radius2 {
-        return true;
+    #[cfg(feature = "rgsafemath")]
+    {
+        lower > radius2 || rgsafemath_core::affine_norm_definitely_outside(p, q, h, s, radius)
     }
-    if let Some(order) = replica_exact_predicate::compare(p, q, h, s, radius) {
-        return order == std::cmp::Ordering::Greater;
+    #[cfg(not(feature = "rgsafemath"))]
+    {
+        lower > radius2
     }
-    false
 }
 
 fn localized_candidates(

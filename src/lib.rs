@@ -198,7 +198,6 @@ mod partition;
 mod place;
 mod pop;
 mod replica;
-mod replica_exact_predicate;
 #[cfg(feature = "request")]
 #[allow(missing_docs, dead_code, clippy::all)]
 #[rustfmt::skip]
