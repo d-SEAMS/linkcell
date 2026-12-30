@@ -572,7 +572,13 @@ void fillOrthoH(double lx, double ly, double lz, double H[9], double Hinv[9]) {
 } // namespace
 
 bool available() {
-  return CUDART::loaded() && NVRTC::loaded();
+  if (!CUDART::loaded() || !NVRTC::loaded()) {
+    return false;
+  }
+  // Both libraries also load on a machine without a device.
+  int devices = 0;
+  return CUDART::instance().cudaGetDeviceCount(&devices) == cudaSuccess &&
+         devices > 0;
 }
 
 void buildStencil(int maxReach, std::vector<int> &dx, std::vector<int> &dy,
@@ -756,7 +762,7 @@ void Workspace::knearest_into_many(const double *xyz, std::size_t n,
                                    bool wait, const double *frameBox,
                                    double *out_d2) {
   if (!available()) {
-    throw Error("CUDA driver or nvrtc not loaded");
+    throw Error(kNoDevice);
   }
   if (n == 0 || nFrames == 0) {
     throw Error("no points");
@@ -882,7 +888,7 @@ void Workspace::knearest_into_many_dcell(
     int cell_n, std::size_t k, int *out, std::size_t out_len, const int *mask,
     double cell_hint, bool wait, double *out_d2) {
   if (!available()) {
-    throw Error("CUDA driver or nvrtc not loaded");
+    throw Error(kNoDevice);
   }
   if (n == 0 || nFrames == 0) {
     throw Error("no points");

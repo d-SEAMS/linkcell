@@ -1188,6 +1188,13 @@ void lc_knn_one_region(void *ctx, int pin, int64_t n_points, int64_t n_bins, int
         nt = team_size(want, dyn);
         pthread_mutex_unlock(&g_team.mu);
         if (nt <= 1) {
+            /* A team of one leaves no worker behind. */
+            pthread_mutex_lock(&g_team.mu);
+            int standing = g_team.state != LC_EMPTY;
+            pthread_mutex_unlock(&g_team.mu);
+            if (standing) {
+                lc_knn_shutdown_impl();
+            }
             run_on_caller(&job);
             return;
         }

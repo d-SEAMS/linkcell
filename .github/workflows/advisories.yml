@@ -16,8 +16,8 @@ permissions:
 env:
   # The sibling crates of a build from the repository. They move with a
   # release, so that a merge over there does not break a build here.
-  MINIMAGE_REF: 6d02da0cb99dfb1694cff1b94b2d284af0b1e8f0 # minimage 0.3.7
-  RGSAFEMATH_REF: f42c0948005dfa9e6150cbfe87b51af55e01d46f # rgsafemath 0.14.0
+  MINIMAGE_REF: f13e29e4dd8b4ada03574c419b0298edf831f3da # minimage 0.4.0
+  RGSAFEMATH_REF: e679f3e38cd1772e31b2cf9b44b15c73b0ae438b # rgsafemath 0.20.5
 
 jobs:
   cargo-deny:

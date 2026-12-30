@@ -3,6 +3,21 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 
+# linkcell does not link minimage's C library. A program that uses both hands
+# the shifts of one to the other, and minimage's C calls count them along the
+# caller's edges since 0.4.0. The check runs at the end of the directory, so
+# the order of the two find_package calls does not matter.
+function(_linkcell_check_minimage)
+  if(minimage_FOUND AND minimage_VERSION VERSION_LESS 0.4.0)
+    message(FATAL_ERROR
+      "linkcell needs minimage 0.4.0 or later, found ${minimage_VERSION}: the "
+      "image shifts of an older one do not fit in a cell with a negative edge")
+  endif()
+endfunction()
+if(NOT CMAKE_VERSION VERSION_LESS 3.19)
+  cmake_language(DEFER CALL _linkcell_check_minimage)
+endif()
+
 set_and_check(LINKCELL_INCLUDE_DIR "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@")
 
 if(WIN32)

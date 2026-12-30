@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "linkcell"
-version = "0.9.1"
+version = "0.10.0"
 description = "Periodic linked-cell cutoff pairs and k-nearest neighbour search"
 readme = "README.md"
 license = { text = "MIT" }
@@ -22,6 +22,7 @@ dependencies = []
 
 [project.optional-dependencies]
 numpy = ["numpy>=1.26"]
+minimage = ["minimage>=0.4.0,<0.5"]
 test = ["pytest>=8.0", "numpy>=1.26"]
 
 [project.urls]

@@ -29,9 +29,16 @@
 //! (LAMMPS dump bounds, a CON angle, a hexagonal prism) is
 //! tilt-reduced in place and the shift is triangular. A general
 //! orientation is Minkowski-reduced. If either reduction fails, the
-//! walk keeps the caller's cell. [`pairs_within`] reports each shift as
-//! an integer combination of the caller's H and searches that basis,
-//! except that a very slanted cell is searched in its short vectors.
+//! walk keeps the caller's cell. [`pairs_within`] searches the vectors of
+//! the cell, except that a very slanted cell is searched in its short
+//! vectors.
+//!
+//! Every shift of a Rust search fits [`Cell::lattice_shift`]: a row is
+//! `r_j - r_i + cell.lattice_shift(s0, s1, s2)` apart, for every cell and
+//! with every set of open axes. So a shift counts along the vectors that
+//! [`Cell::h`] returns. A [`Cell`] built from a box with a negative edge
+//! holds that edge positive, and its shifts count the positive edge. The C
+//! calls and the Python module count along the vectors they were given.
 //!
 //! Pair distances in the walk are not a per-pair minimum-image wrap.
 //! After the fold, a neighbour stencil `(jx, jy, jz)` contributes
@@ -65,10 +72,12 @@
 //! than 1,000,000 bins on one axis, or more than 16,777,216 bins in
 //! the mesh, is [`Error::TooManyCells`].
 //!
-//! [`pairs_within`] searches the caller's basis, or the short vectors of
-//! the same lattice when the cell's volume is at least 8 times the
-//! product of its face widths. The image count is the product of
-//! `2 * ceil(cutoff / width) + 1` over the three axes searched, and
+//! [`pairs_within`] searches the vectors of the [`Cell`], or the short
+//! vectors of the same lattice when the cell's volume is at least 8 times the
+//! product of its face widths. With one open axis [`pairs_within_pbc`] does the
+//! same to the two periodic vectors. A shift that does not fit in `i32` along
+//! the vectors of the cell is [`Error::Overflow`]. The image count is the
+//! product of `2 * ceil(cutoff / width) + 1` over the axes searched, and
 //! a count above 2^24 is [`Error::TooManyImages`]. Those caps, and a
 //! checked reservation of the estimated rows, run before any buffer is
 //! reserved. Rows that do not fit in memory are
@@ -193,15 +202,20 @@ mod replica;
 #[allow(missing_docs, dead_code, clippy::all)]
 #[rustfmt::skip]
 mod neighbor_capnp;
+#[cfg(feature = "parallel")]
+mod pool;
 #[cfg(feature = "request")]
 mod request;
 mod simd;
 mod skin;
 mod skin_simd;
 mod spare;
+mod tally;
 mod team;
 #[cfg(feature = "capi")]
 mod vesin_abi;
+#[doc(hidden)]
+pub use basis::shifts_as_given;
 #[cfg(feature = "capi")]
 pub use vesin_abi::{NeighborCalc, VesinOptions};
 
@@ -308,10 +322,11 @@ pub(crate) fn on_caller() -> bool {
 /// one: asked from outside a pool, rayon builds its global pool at
 /// `RAYON_NUM_THREADS` or the cpu count, and the walk then splits over it.
 ///
-/// One, and no pool, when this thread's slot has already been destroyed.
+/// One, and no pool, when this thread's slot has already been destroyed or
+/// the global pool cannot start.
 #[cfg(feature = "parallel")]
 pub(crate) fn pool_width() -> usize {
-    if on_caller() {
+    if on_caller() || !pool::usable() {
         1
     } else {
         rayon::current_num_threads()

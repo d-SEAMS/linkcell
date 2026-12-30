@@ -15,13 +15,13 @@ RECIPE_URL=https://raw.githubusercontent.com/HaoZeke/staged-recipes/${RECIPE_COM
 log() { printf '%s\n' "$*"; }
 
 crate_version() {
-  curl -fsSL -A 'linkcell-install-check (https://github.com/d-SEAMS/linkcell)' \
+  curl -fsSL --retry 5 -A 'linkcell-install-check (https://github.com/d-SEAMS/linkcell)' \
     https://crates.io/api/v1/crates/linkcell \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["crate"]["max_version"])'
 }
 
 pypi_version() {
-  curl -fsSL https://pypi.org/pypi/linkcell/json \
+  curl -fsSL --retry 5 https://pypi.org/pypi/linkcell/json \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])'
 }
 
@@ -679,7 +679,7 @@ prepare_source() {
   local ver sha tar fields
   mkdir -p "$ROOT/source/recipe"
   if [[ ! -f "$ROOT/source/recipe/recipe.yaml" ]]; then
-    curl -fsSL -o "$ROOT/source/recipe/recipe.yaml" "$RECIPE_URL/recipe.yaml"
+    curl -fsSL --retry 5 -o "$ROOT/source/recipe/recipe.yaml" "$RECIPE_URL/recipe.yaml"
   fi
   fields=$(read_recipe_source "$ROOT/source/recipe/recipe.yaml")
   ver=${fields%%$'\n'*}
@@ -689,7 +689,7 @@ prepare_source() {
   log "recipe version $ver"
   log "recipe sha256 $sha"
   tar=$ROOT/source/linkcell-$ver.tar.gz
-  curl -fsSL -L -o "$tar" "https://github.com/d-SEAMS/linkcell/archive/refs/tags/v${ver}.tar.gz"
+  curl -fsSL --retry 5 -L -o "$tar" "https://github.com/d-SEAMS/linkcell/archive/refs/tags/v${ver}.tar.gz"
   echo "$sha  $tar" | sha256sum -c -
   tar -C "$ROOT/source" -xzf "$tar"
   test -f "$ROOT/source/linkcell-$ver/Cargo.lock"
@@ -854,7 +854,7 @@ route_conda() {
   if [[ -z "$micromamba" ]]; then
     mkdir -p "$ROOT/conda/bin"
     if [[ ! -x "$ROOT/conda/bin/micromamba" ]]; then
-      curl -fsSL -o "$ROOT/conda/micromamba.tar.bz2" https://micro.mamba.pm/api/micromamba/linux-64/latest
+      curl -fsSL --retry 5 -o "$ROOT/conda/micromamba.tar.bz2" https://micro.mamba.pm/api/micromamba/linux-64/latest
       tar -C "$ROOT/conda" -xjf "$ROOT/conda/micromamba.tar.bz2"
     fi
     micromamba=$ROOT/conda/bin/micromamba
@@ -866,7 +866,7 @@ route_conda() {
   mkdir -p "$ROOT/conda/recipe"
   local f
   for f in recipe.yaml build.sh build.bat test_knearest.c test_knearest_csr.cpp; do
-    curl -fsSL -o "$ROOT/conda/recipe/$f" "$RECIPE_URL/$f"
+    curl -fsSL --retry 5 -o "$ROOT/conda/recipe/$f" "$RECIPE_URL/$f"
   done
   chmod +x "$ROOT/conda/recipe/build.sh"
   sha256sum "$ROOT/conda/recipe/"*
@@ -886,7 +886,7 @@ PY
   fi
   # Same compiler and stdlib pins as staged-recipes linux-64 CI.
   # channel_sources is omitted: it conflicts with the explicit conda-forge channel.
-  curl -fsSL -o "$ROOT/conda/linux64.yaml" \
+  curl -fsSL --retry 5 -o "$ROOT/conda/linux64.yaml" \
     "https://raw.githubusercontent.com/HaoZeke/staged-recipes/${RECIPE_COMMIT}/.ci_support/linux64.yaml"
   python3 - << PY
 from pathlib import Path

@@ -12,13 +12,14 @@ use dlpk::sys::{
 use dlpk::DLPackTensor;
 use linkcell::{
     cell_graph, cell_grid, halo, halo_width, knearest_into_d2, knearest_into_many, lc_cell,
-    pairs_open, pairs_within_columns, pairs_within_pbc, partition, stencil_builds, Cell, Method,
-    NeighborCalc, PairColumns, PartRequest, PbcQuery, VesinOptions,
+    pairs_open, pairs_within_columns, pairs_within_pbc, partition, shifts_as_given, stencil_builds,
+    Cell, Method, NeighborCalc, PairColumns, PartRequest, PbcQuery, VesinOptions,
 };
 use ndarray::{Array1, Array2, Array3};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod gpu;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyRuntimeWarning, PyValueError};
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyModule};
@@ -362,6 +363,53 @@ pub(crate) fn parse_cell(buf: &HostF64) -> PyResult<(Cell, lc_cell)> {
     Ok((cell, raw))
 }
 
+/// The lattice rows as the caller gave them, which `S` is counted along.
+fn vectors(c: &lc_cell) -> [[f64; 3]; 3] {
+    [[c.ax, c.ay, c.az], [c.bx, c.by, c.bz], [c.cx, c.cy, c.cz]]
+}
+
+/// Warns once when the shifts of a box with a negative edge can go to an
+/// imported minimage before 0.4.0, whose `filter_shifted` counts them along the
+/// positive edge and drops pairs without an error. `level` counts the Python
+/// frames up to the caller.
+fn warn_of_old_minimage(
+    py: Python<'_>,
+    given: [[f64; 3]; 3],
+    cell: &Cell,
+    level: i32,
+) -> PyResult<()> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let stored = cell.h();
+    let turned = (0..3).any(|a| stored[a][a] * given[a][a] < 0.0);
+    if !turned || WARNED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let modules = py.import("sys")?.getattr("modules")?;
+    let Ok(version) = modules
+        .get_item("minimage")
+        .and_then(|minimage| minimage.getattr("__version__")?.extract::<String>())
+    else {
+        return Ok(());
+    };
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+        return Ok(());
+    };
+    if (major, minor) >= (0, 4) || WARNED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
+    let text = format!(
+        "minimage {version} does not fit linkcell {}: in a cell with a negative edge \
+         minimage.filter_shifted drops pairs that linkcell found. Update minimage to 0.4.0 \
+         or later.",
+        env!("CARGO_PKG_VERSION")
+    );
+    let text = std::ffi::CString::new(text)?;
+    // Under an "error" filter the next search has to raise it again.
+    PyErr::warn(py, &py.get_type::<PyRuntimeWarning>(), &text, level)
+        .inspect_err(|_| WARNED.store(false, Ordering::Relaxed))
+}
+
 fn to_pydlpack<A>(py: Python<'_>, arr: A) -> PyResult<Py<PyAny>>
 where
     DLPackTensor: TryFrom<A>,
@@ -474,8 +522,12 @@ fn knearest<'py>(
 /// `xyz` is float64 `(n, 3)`. `cell` is the same shapes as
 /// [`knearest`]. Each row is one atom-image whose squared distance is
 /// strictly below `cutoff` squared. `S` is the integer shift of the
-/// target in the caller's basis. `half` keeps one side of
-/// `(i, j, S)` and `(j, i, -S)`.
+/// target in the caller's basis: the rows of `cell`, also along a
+/// negative edge. `half` keeps one side of `(i, j, S)` and `(j, i, -S)`.
+///
+/// `S` goes to `minimage.filter_shifted` as it is, with a `minimage.Cell`
+/// from the same rows. This needs minimage 0.4.0: an older one drops the
+/// pairs across a negative edge of a box.
 ///
 /// Returns `(i, j, S, dist2)`. `i` and `j` are int32 `(n_pairs,)`,
 /// `S` is int32 `(n_pairs, 3)`, `dist2` is float64 `(n_pairs,)`.
@@ -508,7 +560,7 @@ fn pairs_within_py<'py>(
         ));
     }
     let cell_buf = take_f64(cell)?;
-    let (sim, _) = parse_cell(&cell_buf)?;
+    let (sim, given) = parse_cell(&cell_buf)?;
     let xyz_buf = take_f64(xyz)?;
     let (pts, n, n_frames) = parse_xyz(&xyz_buf)?;
     if n_frames != 1 {
@@ -521,6 +573,7 @@ fn pairs_within_py<'py>(
         Some(m) => Some(take_mask(m, n)?),
     };
     let hint = cell_hint.filter(|h| *h > 0.0);
+    warn_of_old_minimage(py, vectors(&given), &sim, 1)?;
     let mut cols = PairColumns::default();
     py.detach(|| {
         pairs_within_columns(
@@ -531,7 +584,8 @@ fn pairs_within_py<'py>(
             hint,
             half,
             &mut cols,
-        )
+        )?;
+        shifts_as_given(vectors(&given), &sim, half, &mut cols)
     })
     .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let n_pairs = cols.len();
@@ -925,10 +979,12 @@ fn pairs_within_pbc_py<'py>(
         ));
     }
     let cell_buf = take_f64(cell)?;
-    let sim = match parse_cell(&cell_buf) {
-        Ok((sim, _)) => sim,
+    let (sim, given) = match parse_cell(&cell_buf) {
+        Ok((sim, given)) => (sim, vectors(&given)),
         Err(_) if periodic == [false, false, false] => {
-            Cell::ortho(1.0, 1.0, 1.0).map_err(|e| PyValueError::new_err(e.to_string()))?
+            let unit =
+                Cell::ortho(1.0, 1.0, 1.0).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            (unit, unit.h())
         }
         Err(err) => return Err(err),
     };
@@ -943,10 +999,14 @@ fn pairs_within_pbc_py<'py>(
         .closed(closed)
         .exclude_self_images(exclude_self_images);
     query.mask = mask_vec.as_deref();
+    warn_of_old_minimage(py, given, &sim, 1)?;
     let rows = py
         .detach(|| pairs_within_pbc(&pts, &sim, &query))
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-    pack_columns(py, columns_of(rows)?)
+    let mut cols = columns_of(rows)?;
+    shifts_as_given(given, &sim, half, &mut cols)
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    pack_columns(py, cols)
 }
 
 /// Partner stencils built in this process. A reused stencil does not count.
@@ -1040,7 +1100,12 @@ impl PyNeighborList {
             ));
         }
         let cell_buf = take_f64(cell)?;
-        let (cell, _) = parse_cell(&cell_buf)?;
+        let (cell, given) = parse_cell(&cell_buf)?;
+        let given = vectors(&given);
+        if quantities.contains('S') {
+            // `NeighborList` of the package wraps this call.
+            warn_of_old_minimage(py, given, &cell, 2)?;
+        }
         let opt = VesinOptions::cpu(
             self.cutoff,
             self.full,
@@ -1051,7 +1116,7 @@ impl PyNeighborList {
             quantities.contains('D'),
         )
         .sorted(self.sorted);
-        py.detach(|| self.calc.compute(&pts, &cell, periodic, opt))
+        py.detach(|| self.calc.compute_for(&pts, given, &cell, periodic, opt))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         let mut out = Vec::new();
         for letter in quantities.chars() {

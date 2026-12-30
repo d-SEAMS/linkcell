@@ -119,6 +119,13 @@
 #define LC_STATUS_NON_FINITE 5
 
 /**
+ * The system refused a thread of the default pool, which the call
+ * needs. The geometry is valid, and the call can run after
+ * `lc_set_threads(1)`.
+ */
+#define LC_STATUS_NO_THREADS 11
+
+/**
  * A required pointer is null.
  */
 #define LC_STATUS_NULL -1
@@ -686,7 +693,7 @@ typedef struct lc_row_ops {
      * bin. The other codes: `LC_STATUS_EMPTY` for `n == 0`,
      * `LC_STATUS_BAD_CUTOFF`, `LC_STATUS_BAD_CELL`,
      * `LC_STATUS_NON_FINITE`, `LC_STATUS_UNDECIDED`, `LC_STATUS_TOO_MANY_IMAGES`,
-     * `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NULL`,
+     * `LC_STATUS_OUT_OF_MEMORY`, `LC_STATUS_NO_THREADS`, `LC_STATUS_NULL`,
      * `LC_STATUS_BAD_SIZE`, `LC_STATUS_TOO_LARGE`,
      * `LC_STATUS_BAD_ARGUMENT`, and `LC_STATUS_UNSUPPORTED` for a
      * boundary or an open axis [`lc_caps`] reports as 0.
@@ -1279,6 +1286,7 @@ int lc_nd_within(const struct lc_nd_index *index,
 
 /**
  * Width selected by [`lc_set_threads`], or the global pool when unset.
+ * One when the threads of the global pool cannot start.
  */
 int lc_num_threads(void);
 
@@ -1345,7 +1353,10 @@ int lc_pairs_open(const double *xyz,
  * The next call on that thread takes it when every input is the same
  * bit for bit (`xyz`, the box, `cutoff`, `mask`, `cell_hint`, `half`)
  * and writes the rows without searching again. Any other call drops
- * it. A fill that writes does not keep anything.
+ * it. A fill that writes does not keep anything. A query that finds
+ * more pairs than fit in 32 MiB, and more than 512 for each point in
+ * the half list, only counts them, so its memory does not grow with
+ * the count, and the next call searches again.
  *
  * # Safety
  *
@@ -1447,7 +1458,9 @@ int lc_pairs_within_csr(const double *xyz,
  *
  * Null `out` is a count query. Otherwise `out` holds `cap` rows.
  * A query or a short buffer keeps its rows on the calling thread for
- * the next call with the same inputs bit for bit.
+ * the next call with the same inputs bit for bit. A query that finds
+ * very many rows only counts them, as in [`lc_pairs_within`], and the
+ * next call searches again.
  *
  * # Safety
  *
@@ -1706,6 +1719,12 @@ void lc_set_places(const int *cpus, int n);
  * starts no thread. `n < 0` selects one thread. With more threads, a
  * cutoff search that is too short to pay for waking them still runs on
  * the calling thread. The rows do not depend on it.
+ *
+ * With the width unset, a search that needs threads the system refuses
+ * returns nonzero with "the threads of the pool cannot start" in
+ * `lc_last_error`, or `LC_STATUS_NO_THREADS` from a row-grid call. The
+ * default pool is tried once in a process. A chosen width whose threads
+ * cannot start runs on the calling thread.
  */
 void lc_set_threads(int n);
 

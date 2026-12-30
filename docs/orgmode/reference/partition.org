@@ -11,7 +11,7 @@ With =balance: None=, and with =lc_partition= when =balance <= 0=, the bound is 
 
 =halo_width(cutoff, depth, bin_width)= returns three bin radii for that cell graph. The length is =cutoff * depth=. Direction =i= gets the smallest integer =r= with =r * bin_width[i]= at least that length. =depth= counts the cutoff shells the caller must cover. =halo= lists the cells inside that radius of a domain, periodically, and omits the domain's own cells. The halo fraction is the largest ghost-cell count divided by the owned-cell count. A value above 1 means the ghost set is larger than the owned set.
 
-The device path computes the histogram of bin ids, the curve keys, and the exclusive prefix of the ordered weights. Host-to-device and device-to-host copies sit inside that call. Without a CUDA driver the call returns =NoDevice=. The host process (HOST) leaves the device time out of the log in that case. The log line is =gpu_curve HOST NOT-RUN=.
+The device path computes the histogram of bin ids, the curve keys, and the exclusive prefix of the ordered weights. Host-to-device and device-to-host copies sit inside that call. Without a CUDA driver or a visible CUDA device, the call returns =NoDevice=. The host process (HOST) leaves the device time out of the log in that case. The log line is =gpu_curve HOST NOT-RUN=.
 
 The same device log also records serial Scotch, which uses the system =libscotch= behind =--features scotch=. The feature calls =SCOTCH_graphPart=. The strategy is =SCOTCH_STRATQUALITY= together with =SCOTCH_STRATBALANCE=. The imbalance argument is =balance - 1=. Before the strategy is built, the code calls =SCOTCH_randomReset= and then =SCOTCH_randomSeed(1)=.
 

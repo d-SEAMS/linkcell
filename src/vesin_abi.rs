@@ -15,6 +15,7 @@ use std::os::raw::{c_char, c_void};
 #[cfg(feature = "parallel")]
 use std::sync::Mutex;
 
+use crate::basis::Turned;
 use crate::cell::Cell;
 use crate::pairs::{pairs_within_columns, PairColumns};
 use crate::skin::SkinList;
@@ -171,6 +172,21 @@ impl NeighborCalc {
         xyz: &[[f64; 3]],
         cell: &Cell,
         periodic: [bool; 3],
+        opt: VesinOptions,
+    ) -> Result<(), Error> {
+        self.compute_for(xyz, cell.h(), cell, periodic, opt)
+    }
+
+    /// [`NeighborCalc::compute`] with the shifts counted along `given`, the
+    /// vectors `cell` was built from. A kept skin list holds the shifts of
+    /// the stored cell, so an edge may change its sign between calls.
+    #[doc(hidden)]
+    pub fn compute_for(
+        &mut self,
+        xyz: &[[f64; 3]],
+        given: [[f64; 3]; 3],
+        cell: &Cell,
+        periodic: [bool; 3],
         mut opt: VesinOptions,
     ) -> Result<(), Error> {
         if !periodic[0] || !periodic[1] || !periodic[2] {
@@ -230,7 +246,7 @@ impl NeighborCalc {
                 pairs_within_columns(xyz, cell, opt.cutoff, None, None, half, &mut cols)?;
                 cols
             };
-            self.emit(xyz, cell, &cols, opt)
+            self.emit(xyz, cell, Turned::of(given, cell), &cols, opt)
         })
     }
 
@@ -238,6 +254,7 @@ impl NeighborCalc {
         &mut self,
         xyz: &[[f64; 3]],
         cell: &Cell,
+        turned: Turned,
         cols: &PairColumns,
         opt: VesinOptions,
     ) -> Result<(), Error> {
@@ -253,7 +270,7 @@ impl NeighborCalc {
         self.distances.clear();
         self.vectors.clear();
         if opt.padded_to > 0 {
-            return self.emit_padded(xyz, cell, cols, opt, &cached_vec, n_atoms);
+            return self.emit_padded(xyz, cell, turned, cols, opt, &cached_vec, n_atoms);
         }
         let mut order: Vec<usize> = (0..cols.len()).collect();
         if opt.sorted {
@@ -270,15 +287,17 @@ impl NeighborCalc {
             self.vectors.reserve(order.len());
         }
         for k in order {
-            self.push_row(xyz, cell, cols, k, opt, &cached_vec);
+            self.push_row(xyz, cell, turned, cols, k, opt, &cached_vec)?;
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_padded(
         &mut self,
         xyz: &[[f64; 3]],
         cell: &Cell,
+        turned: Turned,
         cols: &PairColumns,
         opt: VesinOptions,
         cached_vec: &[[f64; 3]],
@@ -311,7 +330,7 @@ impl NeighborCalc {
         }
         for (i, bucket) in buckets.iter().enumerate() {
             for &k in bucket {
-                self.push_row(xyz, cell, cols, k, opt, cached_vec);
+                self.push_row(xyz, cell, turned, cols, k, opt, cached_vec)?;
             }
             for _ in bucket.len()..opt.padded_to {
                 self.pairs.push([i, usize::MAX]);
@@ -329,36 +348,44 @@ impl NeighborCalc {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_row(
         &mut self,
         xyz: &[[f64; 3]],
         cell: &Cell,
+        turned: Turned,
         cols: &PairColumns,
         k: usize,
         opt: VesinOptions,
         cached_vec: &[[f64; 3]],
-    ) {
+    ) -> Result<(), Error> {
         let i = cols.i[k] as usize;
         let j = cols.j[k] as usize;
+        let (shift, other_side) = turned.given(cols.shift[k], !opt.full && i == j)?;
         self.pairs.push([i, j]);
         if opt.return_shifts {
-            self.shifts.push(cols.shift[k]);
+            self.shifts.push(shift);
         }
         if opt.return_distances {
             self.distances.push(cols.dist2[k].sqrt());
         }
         if opt.return_vectors {
-            if !cached_vec.is_empty() {
-                self.vectors.push(cached_vec[k]);
+            let vector = if !cached_vec.is_empty() {
+                cached_vec[k]
             } else {
                 let s = cols.shift[k];
                 let t = cell.lattice_shift(s[0], s[1], s[2]);
                 let p = xyz[i];
                 let q = xyz[j];
-                self.vectors
-                    .push([q[0] + t[0] - p[0], q[1] + t[1] - p[1], q[2] + t[2] - p[2]]);
-            }
+                [q[0] + t[0] - p[0], q[1] + t[1] - p[1], q[2] + t[2] - p[2]]
+            };
+            self.vectors.push(if other_side {
+                vector.map(|v| -v)
+            } else {
+                vector
+            });
         }
+        Ok(())
     }
 }
 
@@ -377,7 +404,7 @@ fn with_threads<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
         } else {
             let Some(pool) = crate::place::build_pool(n) else {
                 drop(slots);
-                return f();
+                return crate::run_on_caller(f);
             };
             slots.push(Slot { n, pool });
             slots.len() - 1
@@ -583,7 +610,7 @@ pub unsafe extern "C" fn lc_vesin_neighbors(
         opaque.opaque = Box::into_raw(boxed).cast();
     }
     let state = unsafe { &mut *(opaque.opaque as *mut Opaque) };
-    if let Err(e) = state.calc.compute(xyz, &cell, periodic, options) {
+    if let Err(e) = state.calc.compute_for(xyz, rows, &cell, periodic, options) {
         unsafe {
             *error_message = set_last(&e.to_string());
         }

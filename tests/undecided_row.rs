@@ -3,6 +3,7 @@
 //! minimage cannot decide this pair.
 //! The grid searches the short vectors of the same lattice and writes every shift in the
 //! caller's basis.
+#![cfg(feature = "capi")]
 
 use linkcell::{
     lc_cell, lc_last_error, lc_row, lc_row_build, lc_row_grid, lc_row_ops, lc_row_ops_get, Cell,

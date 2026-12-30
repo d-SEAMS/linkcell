@@ -28,8 +28,9 @@ use crate::Error;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-fn pair_dist2(simbox: &Cell, p: [f64; 3], q: [f64; 3]) -> f64 {
-    simbox.dist2_euclidean(p, q)
+fn pair_dist2(simbox: &Cell, p: [f64; 3], q: [f64; 3]) -> Result<f64, Error> {
+    let [x, y, z] = simbox.try_displacement_euclidean(p, q)?;
+    Ok(x * x + y * y + z * z)
 }
 
 /// Orthorhombic MIC for every candidate, via minimage's Highway kernel.
@@ -1050,6 +1051,10 @@ fn execute(
             d2.fill(f64::NAN);
         }
         return fused::run(xyz, &walk, k, edge, out_nn, out_d2);
+    }
+    #[cfg(feature = "parallel")]
+    if !crate::team::installed() {
+        crate::pool::check()?;
     }
     let nn = RowsOut(out_nn.as_mut_ptr());
     let dd = out_d2.map(|d| RowsOut(d.as_mut_ptr()));
@@ -2186,9 +2191,13 @@ fn visit_cell<const MODE: u8>(q: &mut CellQuery<'_>, jx: i32, jy: i32, jz: i32, 
 /// differences, one reciprocal per axis, then the Highway wrap
 /// `dr -= box * round(dr / box)`. On a rectangular box that wrap is
 /// the Euclidean nearest image. Any other box stays on
-/// [`Cell::dist2_euclidean`]: Smith half-edge test, then a
+/// [`Cell::try_displacement_euclidean`]: Smith half-edge test, then a
 /// Minkowski-reduced 27-image. A hex-prism body diagonal is a
 /// fractional wrap that is not the nearest image.
+///
+/// Returns [`Error::UndecidedImage`] when the cell is so slanted, or two
+/// points are so many cells apart, that rounding leaves their nearest
+/// image open.
 ///
 /// ```
 /// use linkcell::{knearest, knearest_brute, Cell};
@@ -2237,7 +2246,7 @@ pub fn knearest_brute(
             others
                 .iter()
                 .map(|&j| pair_dist2(simbox, xyz[i], xyz[j]))
-                .collect()
+                .collect::<Result<_, _>>()?
         };
         let mut pairs: Vec<(f64, usize)> = d2.into_iter().zip(others).collect();
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -4087,11 +4096,15 @@ mod graph_tests {
         .unwrap();
         let xyz = [[0.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
         let rows = knearest(&xyz, &cell, 1, None, None).unwrap();
-        let brute = knearest_brute(&xyz, &cell, 1, None).unwrap();
-        for row in rows.iter().chain(&brute) {
+        for row in &rows {
             assert_eq!(row.indices.len(), 1);
             assert!(row.dist2[0].is_finite(), "{:?}", row.dist2);
             assert!((row.dist2[0] - 9.0).abs() < 1e-6, "{:?}", row.dist2);
         }
+        // The all-pairs search names an undecided image instead of keeping it.
+        assert_eq!(
+            knearest_brute(&xyz, &cell, 1, None).err(),
+            Some(Error::UndecidedImage)
+        );
     }
 }
