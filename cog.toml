@@ -29,6 +29,7 @@ ci = { changelog_title = "Changed" }
 chore = { changelog_title = "Changed", omit_from_changelog = true }
 style = { changelog_title = "Changed", omit_from_changelog = true }
 revert = { changelog_title = "Changed", bump_patch = true }
+release = { changelog_title = "Changed", omit_from_changelog = true }
 
 [changelog]
 path = "CHANGELOG.md"
