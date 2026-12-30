@@ -724,9 +724,6 @@ impl ReplicaList {
                 }
                 spread2 = spread2.max(eu);
             }
-            // Any common per-bead translation cancels in every pair; a component
-            // median is robust when only a few atoms have broad bead excursions.
-            // It is only a proposal: the actual residuals are bounded below.
             let common = if self.reach_mode != ReachMode::Global {
                 std::array::from_fn(|axis| {
                     let mut x: Vec<f64> = lifts
@@ -758,9 +755,6 @@ impl ReplicaList {
         }
         let base = upper_add(self.cutoff, self.skin);
         let reach = upper_add(base, upper_add(envelope, envelope));
-        // The owner walk visits directed rows, while the ordinary half walk
-        // amortizes both directions. Use the volume estimate only as a
-        // performance choice: both arms preserve the same envelope logic.
         let ratio: f64 = radii
             .iter()
             .map(|&r| ((base + 2.0 * r) / reach).powi(3))
@@ -786,19 +780,9 @@ impl ReplicaList {
         };
         let (soa, used_union) = match result {
             Ok(s) => (s, false),
-            Err(Error::TooManyImages | Error::TooManyCells | Error::OutOfMemory) => (
-                union_candidates(
-                    xyz,
-                    &centroid,
-                    self.beads,
-                    self.atoms,
-                    &self.cell,
-                    base,
-                    self.half,
-                    self.sorted,
-                )?,
-                true,
-            ),
+            Err(Error::TooManyImages | Error::TooManyCells | Error::OutOfMemory) => {
+                (self.union_candidates(xyz, &centroid, base)?, true)
+            }
             Err(e) => return Err(e),
         };
         let frames = self.filter_beads_from(&soa, &centroid, &self.cell, xyz, xyz)?;
@@ -873,9 +857,65 @@ impl ReplicaList {
         }
         Ok(frames)
     }
+
+    /// Fallback when consistent-lift spread makes the shared stencil unrepresentable:
+    /// union the exact per-bead skin lists in the same reference shift frame.
+    fn union_candidates(
+        &self,
+        xyz: &[[f64; 3]],
+        centroid: &[[f64; 3]],
+        base: f64,
+    ) -> Result<Soa, Error> {
+        let mut rows = Vec::new();
+        for b in 0..self.beads {
+            let p = &xyz[b * self.atoms..(b + 1) * self.atoms];
+            let wraps: Vec<[i64; 3]> = p
+                .iter()
+                .zip(centroid)
+                .map(|(&x, &c)| step_wrap(&self.cell, c, x))
+                .collect::<Result<_, _>>()?;
+            let mut cols = PairColumns::default();
+            crate::pairs::pairs_within_columns(
+                p,
+                &self.cell,
+                base.next_up(),
+                None,
+                None,
+                self.half,
+                &mut cols,
+            )?;
+            for k in 0..cols.len() {
+                let (mut i, mut j) = (cols.i[k], cols.j[k]);
+                let mut s = [0; 3];
+                for a in 0..3 {
+                    let v = i64::from(cols.shift[k][a])
+                        .checked_sub(wraps[i as usize][a])
+                        .and_then(|v| v.checked_add(wraps[j as usize][a]))
+                        .ok_or(Error::Overflow)?;
+                    s[a] = i32::try_from(v).map_err(|_| Error::Overflow)?;
+                }
+                if self.half && (i > j || (i == j && s > [0, 0, 0])) {
+                    std::mem::swap(&mut i, &mut j);
+                    for x in &mut s {
+                        *x = x.checked_neg().ok_or(Error::Overflow)?;
+                    }
+                }
+                rows.push((i, j, s));
+            }
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let mut cols = PairColumns::default();
+        for (i, j, s) in rows {
+            cols.i.push(i);
+            cols.j.push(j);
+            cols.shift.push(s);
+            cols.dist2.push(0.0);
+        }
+        Soa::from_columns_ordered(&cols, self.atoms, self.sorted)
+    }
 }
 
-// Outward positive arithmetic under IEEE-754 binary64 round-to-nearest with gradual underflow.
 fn upper_add(a: f64, b: f64) -> f64 {
     if a == 0.0 {
         b
@@ -907,7 +947,6 @@ fn upper_norm(components: [f64; 3]) -> f64 {
     if m == 0.0 || !m.is_finite() {
         return m;
     }
-    // Scale to avoid squaring a large finite vector.
     let mut s = 0.0;
     for a in components {
         if a != 0.0 {
@@ -927,8 +966,6 @@ fn consistent_radius(
     lift: [f64; 3],
     common: [f64; 3],
 ) -> Result<f64, Error> {
-    // Enclose the translated residual of the actual lift. Both original
-    // subtraction and subtraction of the chosen common offset are bounded.
     let comps = std::array::from_fn(|a| {
         if common[a] == 0.0 {
             return upper_abs_diff(lift[a], centre[a]);
@@ -943,8 +980,6 @@ fn consistent_radius(
     });
     let mut r = upper_norm(comps);
     if w != [0; 3] {
-        // Also enclose the exact-real shifted coordinates, not only the rounded lifted
-        // coordinates. Split large i64 shifts into two exactly represented pieces.
         let h = cell.h();
         const BASE: i64 = 1 << 32;
         let hi = w.map(|v| v / BASE);
@@ -1000,8 +1035,6 @@ fn definitely_outside(cell: &Cell, p: [f64; 3], q: [f64; 3], s: [i32; 3], radius
     for a in 0..3 {
         let x = [q[a], p[a], h[0][a], h[1][a], h[2][a]];
         let y = [1.0, -1.0, s[0] as f64, s[1] as f64, s[2] as f64];
-        // A 5-term standard binary64 dot under RN; use gamma_10 and absolute
-        // product bound, including gradual-underflow allowance.
         let mut v = 0.0_f64;
         let mut mag = 0.0_f64;
         for k in 0..5 {
@@ -1020,7 +1053,6 @@ fn definitely_outside(cell: &Cell, p: [f64; 3], q: [f64; 3], s: [i32; 3], radius
     if lower > radius2 {
         return true;
     }
-    // The interval cannot exclude it: decide the exact dyadic affine norm.
     if let Some(order) = replica_exact_predicate::compare(p, q, h, s, radius) {
         return order == std::cmp::Ordering::Greater;
     }
@@ -1051,11 +1083,8 @@ fn localized_candidates(
             if i != j && (r[i] < r[j] || (r[i] == r[j] && i > j)) {
                 return;
             }
-            if i == j {
-                // Self-image offsets cancel, independent of the atom's spread.
-                if row.shift >= [0, 0, 0] {
-                    return;
-                }
+            if i == j && row.shift >= [0, 0, 0] {
+                return;
             }
             let b = if i == j {
                 base
@@ -1109,60 +1138,6 @@ fn localized_candidates(
         }
     }
     Soa::from_columns_ordered(&cols, xyz.len(), sorted)
-}
-
-/// Fallback when consistent-lift spread makes the shared stencil unrepresentable:
-/// union the exact per-bead skin lists in the same reference shift frame.
-#[allow(clippy::too_many_arguments)]
-fn union_candidates(
-    xyz: &[[f64; 3]],
-    centroid: &[[f64; 3]],
-    beads: usize,
-    atoms: usize,
-    cell: &Cell,
-    base: f64,
-    half: bool,
-    sorted: bool,
-) -> Result<Soa, Error> {
-    let mut rows = Vec::new();
-    for b in 0..beads {
-        let p = &xyz[b * atoms..(b + 1) * atoms];
-        let wraps: Vec<[i64; 3]> = p
-            .iter()
-            .zip(centroid)
-            .map(|(&x, &c)| step_wrap(cell, c, x))
-            .collect::<Result<_, _>>()?;
-        let mut cols = PairColumns::default();
-        crate::pairs::pairs_within_columns(p, cell, base.next_up(), None, None, half, &mut cols)?;
-        for k in 0..cols.len() {
-            let (mut i, mut j) = (cols.i[k], cols.j[k]);
-            let mut s = [0; 3];
-            for a in 0..3 {
-                let v = i64::from(cols.shift[k][a])
-                    .checked_sub(wraps[i as usize][a])
-                    .and_then(|v| v.checked_add(wraps[j as usize][a]))
-                    .ok_or(Error::Overflow)?;
-                s[a] = i32::try_from(v).map_err(|_| Error::Overflow)?;
-            }
-            if half && (i > j || (i == j && s > [0, 0, 0])) {
-                std::mem::swap(&mut i, &mut j);
-                for x in &mut s {
-                    *x = x.checked_neg().ok_or(Error::Overflow)?;
-                }
-            }
-            rows.push((i, j, s));
-        }
-    }
-    rows.sort_unstable();
-    rows.dedup();
-    let mut cols = PairColumns::default();
-    for (i, j, s) in rows {
-        cols.i.push(i);
-        cols.j.push(j);
-        cols.shift.push(s);
-        cols.dist2.push(0.0);
-    }
-    Soa::from_columns_ordered(&cols, atoms, sorted)
 }
 
 fn any_bead_wrapped(
@@ -1793,7 +1768,6 @@ mod tests {
         assert_eq!(canon(list.bead(1).unwrap()), canon(&direct));
     }
 
-    // Compare full directed rows (including every periodic image), not just atom IDs.
     fn directed(c: &PairColumns) -> Vec<(i32, i32, [i32; 3])> {
         let mut a: Vec<_> = (0..c.len()).map(|k| (c.i[k], c.j[k], c.shift[k])).collect();
         a.sort_unstable();
@@ -1877,7 +1851,6 @@ mod tests {
             list.update(&next).unwrap();
             assert!(list.last_reused());
             check_direct(&list, &next, &cell, 3.25, half);
-            // Strain at fixed fractional coords, still in the skin.
             let cell2 = Cell::ortho(2.02, 3.03, 4.04).unwrap();
             for p in &mut next {
                 for x in p {
