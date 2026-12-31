@@ -1,4 +1,4 @@
-# linkcell
+# Linkcell
 
 The Rust crate depends on sibling checkouts of rgsafemath and minimage beside this repository. CI fetches those sibling repositories beside linkcell.
 
@@ -36,7 +36,7 @@ The crate needs Rust 1.91.1 or newer, the `rust-version` in `Cargo.toml`.
 CI builds and tests on exactly that toolchain.
 Building the Python module from source needs Rust 1.91.1 or newer, the `rust-version` in `python/Cargo.toml`.
 
-C and C++ consumers include `linkcell.h` or `linkcell.hpp` and link the installed library.
+Building C and C++ consumers uses `linkcell.h` or `linkcell.hpp` and links the installed library.
 Meson, CMake, and pkg-config install both shared and static CPU libraries.
 The device API is a separate static library with `linkcell_gpu.h` / `linkcell_gpu.hpp`.
 
@@ -44,7 +44,7 @@ The Python library install takes the same search through DLPack (dlpk).
 Any `__dlpack__()` object (numpy, torch, jax, cupy) is a valid `xyz` / `cell`, on any device.
 A CUDA `xyz` stays on device; a CUDA `cell` is inverted on device.
 `torch.from_dlpack` consumes `(indices, dist2)`.
-Wheels: one CPython 3.12 limited-ABI (`abi3`) artifact per platform (GIL, 3.12+), and one `abi3t` artifact (CPython 3.15+ GIL and free-threaded).
+Wheels: one CPython 3.12 limited-ABI (`abi3`) wheel per platform (GIL, 3.12+), and one `abi3t` wheel (CPython 3.15+ GIL and free-threaded).
 
 ```
 pip install linkcell
@@ -52,7 +52,7 @@ pip install linkcell
 
 NumPy is optional.
 Install `linkcell[numpy]`, or `numpy>=1.26`, for ndarray output and the example below.
-Without NumPy, results come back as DLPack arrays.
+Without NumPy, calls return DLPack arrays.
 Building from source needs only maturin.
 
 ```python
@@ -119,7 +119,7 @@ target_link_libraries(device_app PRIVATE linkcell::gpu)
 `linkcell::cpp` carries the C++17 requirement and links the shared library `linkcell_eh`, which owns `linkcell::Error`'s typeinfo. That library stays shared for a Meson subproject and for `default_library=static`. `eh_shared=false` and `LINKCELL_EH_STATIC=ON` are the fully static link: one copy in each final image. `linkcell::linkcell` stays valid in a C-only project.
 The same target names work in the build tree and from an installed prefix.
 
-### pkg-config
+### Package config
 
 ```
 pkg-config --cflags --libs linkcell
@@ -177,7 +177,7 @@ const double xyz[] = {0.0, 0.0, 0.0, 1.0, 0.0, 0.0};
 const linkcell::Neighbours nn = linkcell::knearest(xyz, 2, box, 1);
 ```
 
-`nn` owns the packed `n * k` buffer.
+`nn` manages and frees the packed `n * k` buffer.
 Unused slots are `-1`.
 `nn.neighbour(i, j)` is the j-th neighbour of i.
 Failure throws `linkcell::Error`.
@@ -195,7 +195,7 @@ The documentation is published at [linkcell.dseams.info](https://linkcell.dseams
 | Tutorial | [Two points](docs/orgmode/tutorials/two-points.org) |
 | How-to | [Embed from C](docs/orgmode/how-to/embed-c.org), [Embed from C++](docs/orgmode/how-to/embed-cpp.org), [Embed from Python](docs/orgmode/how-to/embed-python.org), [pkg-config](docs/orgmode/how-to/pkg-config.org) |
 | Reference | [C ABI](docs/orgmode/reference/c-api.org), [Algorithm](docs/orgmode/reference/algorithm.org), [N-dimensional index and DBSCAN](docs/orgmode/reference/nd.org), [Features and instruction-set builds](docs/orgmode/reference/features.org), [Cell partition](docs/orgmode/reference/partition.org) |
-| Explanation | [Minimum image convention (MIC) and cells](docs/orgmode/explanation/mic-and-cells.org), [SIMD paths and dispatch](docs/orgmode/explanation/simd-paths.org) |
+| Explanation | [Minimum image convention (MIC) and cells](docs/orgmode/explanation/mic-and-cells.org), [Single Instruction, Multiple Data (SIMD) paths and dispatch](docs/orgmode/explanation/simd-paths.org) |
 
 Rust API: [docs.rs/linkcell](https://docs.rs/linkcell).
 Map: [docs/orgmode/index.org](docs/orgmode/index.org).
@@ -205,10 +205,10 @@ Map: [docs/orgmode/index.org](docs/orgmode/index.org).
 - The cell is a general parallelepiped: three lattice vectors plus an origin.
   Orthorhombic boxes are `Cell::ortho` / `lc_cell_ortho`.
   Binning is in fractional space, so a sheared dump is not treated as orthogonal.
-- An open axis is not padded into a periodic box.
+- An open direction is left unpadded rather than turned into a periodic box.
   Its row is replaced by a unit normal of the periodic rows, whatever length was stored, and the bins are that periodic sublattice.
   `pairs_open` / `lc_pairs_open` bins the occupied Cartesian cells and returns the half list (`i < j`, shift zero).
-  With every axis open the partner stencil depends on the cutoff and the bin edge alone, so frames in other bins reuse it; with a periodic axis it is rebuilt when the bounding bins change. `lc_stencil_builds` counts the builds.
+  With every direction open the partner stencil depends on the cutoff and the bin edge alone, so frames in other bins reuse it; with a periodic direction it is rebuilt when the bounding bins change. `lc_stencil_builds` counts the builds.
   `pairs_within_pbc` is the same list with a periodicity mask; a fully periodic mask is `pairs_within`.
 - Points fold into the primary cell once.
   Each source then grows a rectangular box of neighbour cells, one direction at a time.

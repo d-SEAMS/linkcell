@@ -51,7 +51,7 @@ The wrap is a nearer image. Replace the coordinates with a pair that wraps:
 The printed pairing is still =0 -> 1= and =1 -> 0=. The image across the a-face (distance 0.8) is nearer than the raw 9.2 vector.
 
 * C++
-Same packed =n * k= contract. =Neighbours= owns the buffer. Failure throws =linkcell::Error=.
+Same packed =n * k= contract. =Neighbours= allocates and frees the buffer. Failure throws =linkcell::Error=.
 
 #+begin_src cpp
 #include "linkcell.hpp"
