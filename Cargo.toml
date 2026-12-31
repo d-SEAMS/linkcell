@@ -54,7 +54,7 @@ ptscotch = []
 # look for an older minimage too.
 minimage = { path = "../minimage", version = "0.5.0", default-features = false }
 capnp = { version = "0.27", optional = true }
-rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = ">=0.25.0, <0.26", optional = true }
+rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = ">=0.25.0, <0.27", optional = true }
 rayon = { version = "1.10", optional = true }
 
 [build-dependencies]
