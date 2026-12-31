@@ -4,12 +4,6 @@ on:
   push:
     branches:
       - main
-      - develop
-      - "perf/**"
-      - "fix/**"
-      - "feat/**"
-      - "ci/**"
-      - "release/**"
     tags: ['v*']
   pull_request:
 
@@ -17,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')) }}
 
 defaults:
   run:
@@ -219,6 +213,17 @@ jobs:
           # `cpp` is `capi` with the error class of linkcell.hpp.
           - name: serial
             flags: --no-default-features --features cpp
+        # Run parallel and serial sequentially on the single macOS runner
+        # below to reuse Homebrew libomp and Cargo build cache.
+        exclude:
+          - os: macos-latest
+            crate:
+              name: parallel
+              flags: --no-default-features --features parallel
+          - os: macos-latest
+            crate:
+              name: serial
+              flags: --no-default-features --features cpp
     name: cargo (${{ matrix.os }}, ${{ matrix.crate.name }})
     runs-on: ${{ matrix.os }}
     defaults:
@@ -301,6 +306,15 @@ jobs:
         shell: bash
         run: cargo test --locked ${{ matrix.crate.flags }} --lib simd_paths_exercised -- --nocapture
       - run: cargo clippy --locked --all-targets ${{ matrix.crate.flags }} -- -D warnings
+      - name: Test and clippy parallel and serial feature sets (macOS)
+        if: runner.os == 'macOS' && matrix.crate.name == 'default'
+        shell: bash
+        run: |
+          for flags in "--no-default-features --features parallel" "--no-default-features --features cpp"; do
+            cargo test --locked $flags
+            cargo test --locked $flags --lib simd_paths_exercised -- --nocapture
+            cargo clippy --locked --all-targets $flags -- -D warnings
+          done
 
   scalar-lib:
     runs-on: ubuntu-latest
@@ -679,6 +693,32 @@ jobs:
           echo "$libs"
           libomp_prefix=$(brew --prefix libomp) || exit 1
           grep -F -- "$libomp_prefix/lib/libomp.dylib" <<<"$libs"
+      - name: Installed headers and libraries
+        shell: bash
+        run: |
+          prefix="$PWD/prefix"
+          test -f "$prefix/include/linkcell.h"
+          test -f "$prefix/include/linkcell.hpp"
+          test -f "$prefix/include/linkcell_gpu.h"
+          test -f "$prefix/include/linkcell_gpu.hpp"
+          test -f "$prefix/lib/liblinkcell.dylib"
+          test -f "$prefix/lib/liblinkcell.a"
+          test -f "$prefix/lib/liblinkcell_gpu.a"
+          test -f "$prefix/lib/liblinkcell_eh.dylib"
+      - name: pkg-config after meson install
+        run: |
+          prefix="$PWD/prefix"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          pkg-config --exists --print-errors linkcell
+          pkg-config --modversion linkcell
+          pkg-config --cflags --libs linkcell
+          pkg-config --exists --print-errors linkcell-gpu
+          pkg-config --modversion linkcell-gpu
+          gpu_flags_line=$(pkg-config --cflags --libs linkcell-gpu) || exit 1
+          read -ra gpu_flags <<<"$gpu_flags_line"
+          c++ -std=c++17 tests/cmake-consumer/gpu.cpp \
+            "${gpu_flags[@]}" \
+            -o build/installed-gpu-consumer
 
   # Clang's -print-file-name does not search LIBRARY_PATH. A libomp the
   # compiler reaches only through LIBRARY_PATH and CPATH, as a sanitizer
@@ -901,7 +941,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS Meson build, install, and pkg-config checks run in clang-homebrew-libomp.
+        os: [ubuntu-latest, windows-latest]
     name: meson (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     defaults:
