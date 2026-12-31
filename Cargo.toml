@@ -1,6 +1,6 @@
 [package]
 name = "linkcell"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.91.1"
 description = "Periodic linked-cell cutoff pairs and k-nearest neighbour search"
@@ -52,7 +52,7 @@ ptscotch = []
 # linkcell does. With an older one `filter_shifted` drops pairs that linkcell
 # found across a negative edge. `linkcellConfig.cmake` and the Python module
 # look for an older minimage too.
-minimage = { path = "../minimage", version = "0.4.0", default-features = false }
+minimage = { path = "../minimage", version = "0.5.0", default-features = false }
 capnp = { version = "0.27", optional = true }
 rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = ">=0.25.0, <0.26", optional = true }
 rayon = { version = "1.10", optional = true }
