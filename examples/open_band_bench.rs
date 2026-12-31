@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Open-cell contact queries on small molecules and on band frames.
 //!
 //! Each point times `OPEN_BAND_CALLS` (default 20000) calls of

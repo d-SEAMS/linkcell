@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! One-call k-nearest timings.
 //!
 //! The lattice matches `knn_scale`: spacing 3.125, orthorhombic box,

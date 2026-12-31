@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Head-to-head on the periodic cell grid.
 //!
 //! The graph is built once per system. The clock covers `partition_graph`

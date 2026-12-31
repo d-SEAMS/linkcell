@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Tight k-nearest loop for perf / cachegrind / roofline.
 //!
 //! Env: `KNN_HOT_N` (default 4096), `KNN_HOT_K` (default 4),

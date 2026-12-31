@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Why a 2-rank slab is slower than the full list: counts, faults, core.
 
 use std::fs;

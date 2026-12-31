@@ -943,6 +943,7 @@ fn write_offsets(offsets: Shared<i32>, start: &[usize], blocks: usize) {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 

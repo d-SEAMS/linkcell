@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Cutoff CSR rows through the C ABI against the pair rows they replace.
 //!
 //! A random box at water density (0.0334 per cubic angstrom), cutoff

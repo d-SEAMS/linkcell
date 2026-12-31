@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Time k-nearest search under the selected SIMD path.
 //!
 //! `SIMD_BENCH_N` (default 10000), `SIMD_BENCH_K` (default 4),
