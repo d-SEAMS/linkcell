@@ -576,7 +576,7 @@ fn default_edge(simbox: &Cell, n: usize, cutoff: f64) -> f64 {
         let cells = (width / cutoff).floor().clamp(1.0, 1.0e7);
         per /= cells;
     }
-    let k = (per / (2.0 * VISIT_COST)).powf(0.25);
+    let k = (per / (2.0 * VISIT_COST)).sqrt().sqrt();
     let k = if k.is_finite() {
         k.round().clamp(1.0, 6.0)
     } else {

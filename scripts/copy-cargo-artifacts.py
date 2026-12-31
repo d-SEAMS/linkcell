@@ -49,6 +49,23 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def fit_lock(cargo: str, source: Path) -> None:
+    """Let Cargo.lock name the versions of the crates beside this one.
+
+    The lock file names one rgsafemath-core and one minimage. Beside other
+    accepted versions those entries are updated, and every other crate keeps
+    its locked version.
+    """
+    tree = [cargo, "tree", "--locked", "--depth", "0", "--quiet"]
+    quiet = subprocess.DEVNULL
+    if subprocess.call(tree, cwd=source, stdout=quiet, stderr=quiet) == 0:
+        return
+    update = [cargo, "update", "-p", "rgsafemath-core", "-p", "minimage"]
+    if os.environ.get("CARGO_NET_OFFLINE") == "true":
+        update.append("--offline")
+    subprocess.call(update, cwd=source)
+
+
 def main() -> None:
     args = parse_args()
     # ThreadSanitizer does not see Rayon's futex join unless std and rayon
@@ -74,7 +91,8 @@ def main() -> None:
     ]
     if tsan:
         command += ["-Zbuild-std", "--target", "x86_64-unknown-linux-gnu"]
-    if (args.source / "Cargo.lock").is_file() and not tsan:
+    if not tsan and (args.source / "Cargo.lock").is_file():
+        fit_lock(cargo, args.source)
         command.append("--locked")
     if args.profile == "release":
         command.append("--release")

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Time `pairs_within` on one mask written by `pairs_ranks`.
 //!
 //! Env: `PAIRS_N`, `PAIRS_BOX`, `PAIRS_MASK` (path of a `u8` mask).

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Strong-scaling probe for one fixed problem.
 //!
 //! The box grows with `n` so the spacing stays 3.125, the cubic hot-path

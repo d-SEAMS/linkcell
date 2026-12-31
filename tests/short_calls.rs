@@ -1,4 +1,5 @@
 #![cfg(feature = "capi")]
+#![allow(clippy::disallowed_methods)]
 //! A C API call on several threads enters the pool only when its search is
 //! long enough. The rows, their order, and their bits are the same on both
 //! sides of that length, and so are those of a call that takes the search

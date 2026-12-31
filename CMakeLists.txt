@@ -93,7 +93,24 @@ else()
   set(LINKCELL_CARGO_PROFILE release)
   set(LINKCELL_CARGO_ARGS --release)
 endif()
+# Cargo.lock names one rgsafemath-core and one minimage. Beside other accepted
+# versions, those entries are updated, and every other crate keeps its locked
+# version.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock")
+  execute_process(
+    COMMAND "${CARGO_EXECUTABLE}" tree --locked --depth 0 --quiet
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    RESULT_VARIABLE _linkcell_lock_differs
+    OUTPUT_QUIET ERROR_QUIET)
+  if(NOT _linkcell_lock_differs EQUAL 0)
+    set(_linkcell_offline "")
+    if("$ENV{CARGO_NET_OFFLINE}" STREQUAL "true")
+      set(_linkcell_offline --offline)
+    endif()
+    execute_process(
+      COMMAND "${CARGO_EXECUTABLE}" update -p rgsafemath-core -p minimage ${_linkcell_offline}
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+  endif()
   list(APPEND LINKCELL_CARGO_ARGS --locked)
 endif()
 set(LINKCELL_CARGO_OUT "${LINKCELL_CARGO_DIR}/${LINKCELL_CARGO_PROFILE}")

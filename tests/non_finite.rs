@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Every k-nearest entry rejects a NaN or infinite coordinate, and a
 //! non-finite cell origin, as [`Error::NonFinite`] before any search.
 

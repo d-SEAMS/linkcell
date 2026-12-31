@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Cutoff-list probe for the periodic 18 Å cube at a 4 Å cutoff.
 //!
 //! Env: `PAIRS_N` (default 4096), `PAIRS_REPS` (default 5),

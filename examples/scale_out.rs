@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! One RCB of the million-point frame, then `pairs_within` on each rank.
 //!
 //! The clock splits into the cell partition, the halo masks, and each

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! RCB domains of the million-point frame, then `pairs_within` on each
 //! rank's owned cells plus one cutoff of halo. Masks are written so the
 //! public main binary can time the same subsets.

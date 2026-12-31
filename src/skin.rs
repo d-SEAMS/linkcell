@@ -948,6 +948,7 @@ fn sort_columns_in_place(cols: &mut PairColumns, vectors: &mut [[f64; 3]], want_
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use crate::pairs::pairs_within_columns;

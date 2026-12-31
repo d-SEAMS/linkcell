@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Larger cutoff-list probe. The 18 Å cube hides a method gap inside a
 //! two-millisecond call. This frame holds about a million points in a
 //! wider orthorhombic cell, so the bin columns miss the 2 MB cache and

@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! Phase clocks for one RCB of the million-point frame.
 //!
 //! The cell-count pass is the link-cell bin. The split is

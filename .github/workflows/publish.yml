@@ -30,13 +30,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OmniPotentRPC/rgsafemath
-          ref: e679f3e38cd1772e31b2cf9b44b15c73b0ae438b # rgsafemath 0.20.5
+          ref: 2c8a68806ce65a8ac48bc3cc6cad4849c93183a1 # rgsafemath 0.25.0
           path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lode-org/minimage
-          ref: f13e29e4dd8b4ada03574c419b0298edf831f3da # minimage 0.4.0
+          ref: faf2c4414733d464571a72cedf9d3865d1713870 # minimage 0.5.0
           path: minimage
       - name: The tag names the version
         if: github.ref_type == 'tag'

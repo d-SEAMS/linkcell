@@ -10,6 +10,19 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
 
 <!-- towncrier release notes start -->
 
+## [0.11.0] - 2026-12-31
+
+### Changed
+
+- Replace the `f64::powf(0.25)` heuristic in `default_edge` with exact IEEE-754 `.sqrt().sqrt()` and enforce `disallowed-methods` in `clippy.toml` against host `f64` elementary math in production code.
+- linkcell requires minimage 0.5.0 and rgsafemath-core 0.25.
+
+### Fixed
+
+- The Meson and CMake builds accept every rgsafemath-core and minimage that the manifest permits.
+  Earlier builds stopped when the workspace held a version outside `Cargo.lock`, such as rgsafemath 0.20.6 beside linkcell 0.10.0.
+
+
 ## [0.10.0] - 2026-12-28
 
 Version 0.9.1 was never published. Its changes are part of this release.
