@@ -112,7 +112,7 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "linkcell"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "capnp",
  "cc",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "linkcell-python"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cc",
  "dlpk",
@@ -148,9 +148,9 @@ dependencies = [
 
 [[package]]
 name = "minimage"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e3d3493206db75d4b829b77681941b4254cb2605ef089a47f6a16d8f9821fd2"
+checksum = "3364b96ad33a6fcf5b1b664f11b76e5f7379015a8c267982efcc3d50f15c85c8"
 dependencies = [
  "rgsafemath-core",
 ]

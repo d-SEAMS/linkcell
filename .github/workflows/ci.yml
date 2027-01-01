@@ -26,7 +26,7 @@ defaults:
 
 env:
   # The Python interop and static link tests also build the public minimage API.
-  MINIMAGE_REF: d041639f4b2dc54d59b89e0a4bfd3ffe163a3694 # minimage 0.6.0
+  MINIMAGE_REF: 8b18dcdd3ff0f60a4bd5351ca3e23fe67636a120 # minimage 0.6.1
 
 jobs:
   fmt:
