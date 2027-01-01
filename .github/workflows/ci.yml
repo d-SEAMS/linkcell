@@ -24,12 +24,9 @@ defaults:
   run:
     shell: bash
 
-# Sibling checkouts: the sibling changes used here must land on those remotes first.
 env:
-  # The sibling crates of a build from the repository. They move with a
-  # release, so that a merge over there does not break a build here.
-  MINIMAGE_REF: faf2c4414733d464571a72cedf9d3865d1713870 # minimage 0.5.0
-  RGSAFEMATH_REF: 2c8a68806ce65a8ac48bc3cc6cad4849c93183a1 # rgsafemath 0.25.0
+  # The Python interop and static link tests also build the public minimage API.
+  MINIMAGE_REF: d041639f4b2dc54d59b89e0a4bfd3ffe163a3694 # minimage 0.6.0
 
 jobs:
   fmt:
@@ -41,18 +38,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: rustfmt
@@ -77,18 +62,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -140,18 +113,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       # Pin matches the version comment cbindgen writes into include/linkcell.h.
       - run: cargo install cbindgen --version 0.29.4
@@ -166,12 +127,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,18 +221,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: clippy
@@ -333,18 +276,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -381,18 +312,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           targets: ${{ matrix.target }}
@@ -444,18 +363,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - name: rust-version
         id: msrv
         run: |
@@ -496,18 +403,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - name: rust-version
         id: msrv
         run: |
@@ -557,18 +452,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           components: clippy
@@ -657,18 +540,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -743,18 +614,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -843,18 +702,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -901,18 +748,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -958,18 +793,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Configure MSVC
         if: runner.os == 'Windows'
@@ -1086,18 +909,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: Configure MSVC
         if: runner.os == 'Windows'
@@ -1194,18 +1005,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -1238,12 +1037,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
       - name: Check out minimage beside linkcell
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1264,18 +1057,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkcell
-      - name: Check out rgsafemath beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: OmniPotentRPC/rgsafemath
-          ref: ${{ env.RGSAFEMATH_REF }}
-          path: rgsafemath
-      - name: Check out minimage beside linkcell
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: lode-org/minimage
-          ref: ${{ env.MINIMAGE_REF }}
-          path: minimage
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - name: CPU flags
         run: |
