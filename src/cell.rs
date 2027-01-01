@@ -51,10 +51,7 @@ pub(crate) fn periodic_face_collapsed(cell: &Cell, periodic: [bool; 3]) -> bool 
     false
 }
 
-/// The rgsafemath-core batch kernels serve this call: the feature is on and
-/// [`crate::simd::select`] picked the path they run on. Any other path, a
-/// forced one included, takes the code below them.
-#[cfg(feature = "rgsafemath")]
+/// Respect the caller's SIMD selection before taking the wide kernels.
 #[inline]
 fn batch_kernels() -> bool {
     crate::simd::select() == crate::simd::Path::Avx512
@@ -77,7 +74,6 @@ pub fn open_dist2_many(
     qs: &[[f64; 3]],
     out: &mut [f64],
 ) -> Result<(), crate::Error> {
-    #[cfg(feature = "rgsafemath")]
     if out.len() == qs.len() && batch_kernels() {
         rgsafemath_core::batchgeom::open_dist2_many(p, qs, out);
         return Ok(());
@@ -87,8 +83,8 @@ pub fn open_dist2_many(
 
 /// Open Euclidean distance matrix of packed rows, `n x n` row-major.
 ///
-/// `out[i * n + j] = |r[i] - r[j]|`. The AVX-512 path runs
-/// `rgsafemath_core::batchgeom`; every path stores the same bits.
+/// `out[i * n + j] = |r[i] - r[j]|`. Both kernels in
+/// `rgsafemath_core::batchgeom` store the same bits.
 ///
 /// # Errors
 ///
@@ -96,25 +92,13 @@ pub fn open_dist2_many(
 #[inline]
 pub fn open_pair_distances(r: &[[f64; 3]], out: &mut [f64]) -> Result<(), crate::Error> {
     let n = r.len();
-    if out.len() != n * n {
+    if n.checked_mul(n) != Some(out.len()) {
         return Err(crate::Error::BufferSize);
     }
-    #[cfg(feature = "rgsafemath")]
-    if batch_kernels() {
-        if rgsafemath_core::batchgeom::open_pair_distances_on_lanes(n) {
-            rgsafemath_core::batchgeom::open_pair_distances(r, out);
-        } else {
-            rgsafemath_core::batchgeom::short_open_pair_distances(r, out);
-        }
-        return Ok(());
-    }
-    for i in 0..n {
-        for j in 0..n {
-            let x = r[i][0] - r[j][0];
-            let y = r[i][1] - r[j][1];
-            let z = r[i][2] - r[j][2];
-            out[i * n + j] = ((x * x + y * y) + z * z).sqrt();
-        }
+    if batch_kernels() && rgsafemath_core::batchgeom::open_pair_distances_on_lanes(n) {
+        rgsafemath_core::batchgeom::open_pair_distances(r, out);
+    } else {
+        rgsafemath_core::batchgeom::short_open_pair_distances(r, out);
     }
     Ok(())
 }
