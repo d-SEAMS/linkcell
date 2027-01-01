@@ -4,11 +4,6 @@ on:
   push:
     branches:
       - main
-      - "perf/**"
-      - "fix/**"
-      - "feat/**"
-      - "ci/**"
-      - "release/**"
     tags: ["v*"]
   pull_request:
     paths:
