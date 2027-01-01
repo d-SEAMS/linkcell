@@ -10,7 +10,7 @@ def _pair(xyz, cell, k, **kwargs):
 
 
 def test_version():
-    assert linkcell.__version__ == "0.11.0"
+    assert linkcell.__version__ == "0.12.0"
 
 
 def test_periodic_image():

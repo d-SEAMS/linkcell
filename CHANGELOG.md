@@ -10,6 +10,14 @@ Unreleased notes live in [`changelog.d/`](https://github.com/d-SEAMS/linkcell/tr
 
 <!-- towncrier release notes start -->
 
+## [0.12.0] - 2027-01-01
+
+### Changed
+
+- All builds use rgsafemath-core for pair distances and directed rounding of replica bounds. Cargo resolves minimage and rgsafemath-core from the registry.
+- CMake, Meson and the wheel builds use the published geometry crates in Cargo.lock. Configuring a consumer leaves the lock file unchanged.
+
+
 ## [0.11.0] - 2026-12-31
 
 ### Changed
