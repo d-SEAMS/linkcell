@@ -1,6 +1,6 @@
 # Linkcell
 
-The Rust crate depends on sibling checkouts of rgsafemath and minimage beside this repository. CI fetches those sibling repositories beside linkcell.
+Cargo resolves minimage and rgsafemath-core from crates.io. The native builds use the workspace lock file.
 
 <p align="center">
   <img src="assets/branding/linkcell-logo-light.svg" width="360" alt="linkcell">
