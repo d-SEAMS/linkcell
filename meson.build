@@ -425,20 +425,43 @@ if get_option('with_tests')
   endif
   test('nd-capi-smoke-c', nd_capi_smoke, env: _meson_test_env)
   # Optimized tests keep debug assertions and avoid timing out on the
-  # dyadic neighbour checks. Compile the test profile before Meson starts
-  # the execution timer, including in cold offline builds.
+  # dyadic neighbour checks. Every build ends before Meson starts the
+  # execution timer, including in cold offline builds.
   _cargo_test_env = {
     'LINKCELL_OPENMP': _use_openmp ? '1' : '0',
+    # The same for both profiles, so that the libraries which some tests ask
+    # Cargo for share their dependencies with the test programs.
+    'CARGO_PROFILE_DEV_OPT_LEVEL': '3',
+    'CARGO_PROFILE_DEV_DEBUG': '0',
     'CARGO_PROFILE_TEST_OPT_LEVEL': '3',
     'CARGO_PROFILE_TEST_DEBUG': '0',
     'OMP_NUM_THREADS': '2',
   }
   _cargo_test_args = ['--manifest-path', _msproot / 'Cargo.toml']
+  # Some tests have Cargo build the library, once as a C or C++ host loads it
+  # and once against a stub of OpenMP. Running these two makes both builds. The
+  # test programs come after them: Cargo has one file name for the library with
+  # every set of features, and builds a program again that is older than it.
+  _cargo_test_libraries = custom_target(
+    'cargo-test-libraries',
+    output: 'cargo-test-libraries.log',
+    command: [cargo_prog, 'test', '--lib', '--test', 'row_grid_hosts']
+      + _cargo_test_args
+      + [
+        '--', '--exact',
+        'the_cdylib_path_is_the_profile_library_cargo_reports',
+        'knearest::fused_agree::team_follows_omp_set_num_threads_and_joins_on_shutdown',
+      ],
+    env: _cargo_test_env,
+    capture: true,
+    build_always_stale: true,
+  )
   _cargo_test_binaries = custom_target(
     'cargo-test-binaries',
     output: 'cargo-test-binaries.log',
     command: [cargo_prog, 'test', '--no-run'] + _cargo_test_args,
     env: _cargo_test_env,
+    depends: _cargo_test_libraries,
     capture: true,
     build_always_stale: true,
   )

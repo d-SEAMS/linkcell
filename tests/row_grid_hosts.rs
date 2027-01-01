@@ -79,7 +79,7 @@ fn host_lib() -> HostLib {
     static BUILD: Once = Once::new();
     static LIB: OnceLock<HostLib> = OnceLock::new();
     BUILD.call_once(|| {
-        let shared = cdylib_from_messages(&cargo_lib_messages(None));
+        let shared = cdylib_from_messages(&cargo_lib_messages());
         let dir = shared
             .parent()
             .unwrap_or_else(|| panic!("linkcell cdylib has no directory: {}", shared.display()))
@@ -102,7 +102,7 @@ fn profile_is_release() -> bool {
     env!("LINKCELL_PROFILE") == "release"
 }
 
-fn cargo_build_command(isolated: Option<&Path>) -> Command {
+fn cargo_build_command() -> Command {
     let mut features = vec!["capi"];
     if cfg!(feature = "parallel") {
         features.push("parallel");
@@ -125,14 +125,11 @@ fn cargo_build_command(isolated: Option<&Path>) -> Command {
     if profile_is_release() {
         cmd.arg("--release");
     }
-    if let Some(dir) = isolated {
-        cmd.env("CARGO_TARGET_DIR", dir);
-    }
     cmd
 }
 
-fn cargo_lib_messages(isolated: Option<&Path>) -> String {
-    run(&mut cargo_build_command(isolated))
+fn cargo_lib_messages() -> String {
+    run(&mut cargo_build_command())
 }
 
 fn cdylib_from_messages(stdout: &str) -> PathBuf {
@@ -648,8 +645,17 @@ impl Drop for RemoveDir {
 fn a_missing_cdylib_file_fails_without_a_fallback() {
     let dir = scratch("missing-cdylib");
     let _remove = RemoveDir(dir.clone());
-    let stdout = cargo_lib_messages(Some(&dir));
+    // Cargo's message about the library of the other tests, with a copy in the
+    // directory that the message then names. The library itself stays in place.
+    let lib = host_lib();
+    let profile = dir.join(env!("LINKCELL_PROFILE"));
+    std::fs::create_dir_all(&profile).expect("profile directory");
+    let file = lib.shared.file_name().expect("library name");
+    std::fs::copy(&lib.shared, profile.join(file)).expect("library copy");
+    let named = |dir: &Path| dir.to_str().expect("UTF-8 path").to_owned();
+    let stdout = cargo_lib_messages().replace(&named(&lib.dir), &named(&profile));
     let path = cdylib_artifact(&stdout);
+    assert!(path.starts_with(&dir), "{}", path.display());
     assert!(path.is_file(), "{}", path.display());
     let decoy = dir.join("decoy");
     std::fs::create_dir_all(&decoy).expect("decoy directory");
@@ -780,7 +786,7 @@ fn a_release_directory_in_the_path_keeps_the_compiled_profile() {
             "debug"
         };
         assert_eq!(selected, compiled, "{}", exe.display());
-        let rendered = format!("{:?}", cargo_build_command(None));
+        let rendered = format!("{:?}", cargo_build_command());
         assert!(
             !rendered.contains("--target-dir"),
             "nested cargo received a target dir: {rendered}"
