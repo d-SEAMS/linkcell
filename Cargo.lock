@@ -148,7 +148,9 @@ dependencies = [
 
 [[package]]
 name = "minimage"
-version = "0.5.0"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e3d3493206db75d4b829b77681941b4254cb2605ef089a47f6a16d8f9821fd2"
 dependencies = [
  "rgsafemath-core",
 ]
@@ -384,7 +386,9 @@ dependencies = [
 
 [[package]]
 name = "rgsafemath-core"
-version = "0.25.0"
+version = "0.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80fff26f3a5f7bc5859d3a9ffff4748564de3f5e5ab9cb97725855f877b93654"
 
 [[package]]
 name = "shlex"
