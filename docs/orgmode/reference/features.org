@@ -23,7 +23,7 @@ minimage is a dependency with =default-features = false=. The default link of =l
 
 =request= compiles the =build_request= operation of =lc_row_ops=, which reads the neighbour declaration as a Cap'n Proto =NeighborRequest=, and adds the =capnp= crate. It is on by default. Without it the operations table has a null =build_request= and =lc_caps= reports =request_fields == 0=. =src/neighbor_capnp.rs= is generated from =schema/neighbor.capnp= by =scripts/regen-neighbor-capnp.sh= and shipped, so a build needs no Cap'n Proto compiler.
 
-The crate =rust-version= is 1.91.1, and so is that of the Python module in =python/Cargo.toml=. The =rgsafemath-core= crate of the =rgsafemath= feature requires 1.89, the =capnp= crate of the =request= feature 1.81. The features of the module are =scotch= (passes through to the crate), =abi3= (CPython 3.12+ stable ABI), and =abi3t= (CPython 3.15+ free-threaded ABI).
+The crate =rust-version= is 1.91.1, and so is that of the Python module in =python/Cargo.toml=. Every build uses =rgsafemath-core= for distances, bounds and exact comparisons. The =request= feature adds =capnp=. The features of the module are =scotch= (passes through to the crate), =abi3= (CPython 3.12+ stable ABI), and =abi3t= (CPython 3.15+ free-threaded ABI).
 
 * Instruction-set builds
 =build.rs= passes no =-C target-cpu= and no crate-wide =target-feature=. Each wide kernel carries its own =target_feature= and is called only after =simd::select()=. =isa-allow.toml= names the symbols allowed to contain those instructions. The release-library audit in CI checks the object code against that list.

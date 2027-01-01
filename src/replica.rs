@@ -16,6 +16,7 @@
 //! rebuilds the shared candidates from the stored bead coordinates.
 
 use minimage::ring_centroid;
+use rgsafemath_core::outward::{add_up as upper_add, div_up, mul_up as upper_mul, sqrt_up, sub_up};
 
 use crate::cell::Cell;
 use crate::pairs::PairColumns;
@@ -915,43 +916,11 @@ impl ReplicaList {
     }
 }
 
-fn upper_add(a: f64, b: f64) -> f64 {
-    #[cfg(feature = "rgsafemath")]
-    {
-        rgsafemath_core::outward::add_up(a, b)
-    }
-    #[cfg(not(feature = "rgsafemath"))]
-    {
-        if a == 0.0 {
-            b
-        } else if b == 0.0 {
-            a
-        } else {
-            (a + b).next_up()
-        }
-    }
-}
-
-fn upper_mul(a: f64, b: f64) -> f64 {
-    #[cfg(feature = "rgsafemath")]
-    {
-        rgsafemath_core::outward::mul_up(a, b)
-    }
-    #[cfg(not(feature = "rgsafemath"))]
-    {
-        if a == 0.0 || b == 0.0 {
-            0.0
-        } else {
-            (a * b).next_up()
-        }
-    }
-}
-
 fn upper_abs_diff(a: f64, b: f64) -> f64 {
-    if a == b {
-        0.0
+    if a >= b {
+        sub_up(a, b)
     } else {
-        (a - b).abs().next_up()
+        sub_up(b, a)
     }
 }
 
@@ -963,21 +932,13 @@ fn upper_norm(components: [f64; 3]) -> f64 {
     let mut s = 0.0;
     for a in components {
         if a != 0.0 {
-            #[cfg(feature = "rgsafemath")]
-            let q = rgsafemath_core::outward::div_up(a, m);
-            #[cfg(not(feature = "rgsafemath"))]
-            let q = (a / m).next_up();
+            let q = div_up(a, m);
             s = upper_add(s, upper_mul(q, q));
         }
     }
-    #[cfg(feature = "rgsafemath")]
-    let root = rgsafemath_core::outward::sqrt_up(s);
-    #[cfg(not(feature = "rgsafemath"))]
-    let root = s.sqrt().next_up();
-    upper_mul(m, root)
+    upper_mul(m, sqrt_up(s))
 }
 
-#[cfg_attr(not(feature = "rgsafemath"), allow(unused_variables))]
 fn consistent_radius(
     cell: &Cell,
     centre: [f64; 3],
@@ -1019,24 +980,9 @@ fn consistent_radius(
             let values = [
                 p[a], centre[a], common[a], h[0][a], h[0][a], h[1][a], h[1][a], h[2][a], h[2][a],
             ];
-            #[cfg(feature = "rgsafemath")]
-            {
-                rgsafemath_core::exact_dot_f64(&weights, &values)
-                    .abs()
-                    .next_up()
-            }
-            #[cfg(not(feature = "rgsafemath"))]
-            {
-                let mut v = 0.0_f64;
-                let mut mag = 0.0_f64;
-                for k in 0..9 {
-                    let prod = weights[k] * values[k];
-                    v += prod;
-                    mag = upper_add(mag, prod.abs());
-                }
-                let err = upper_add(upper_mul(1.0e-14, mag), upper_mul(64.0, f64::from_bits(1)));
-                upper_add(v.abs(), err)
-            }
+            rgsafemath_core::exact_dot_f64(&weights, &values)
+                .abs()
+                .next_up()
         });
         r = r.max(upper_norm(bound));
     }
@@ -1070,14 +1016,7 @@ fn definitely_outside(cell: &Cell, p: [f64; 3], q: [f64; 3], s: [i32; 3], radius
         let l = (v.abs() - err).next_down().max(0.0);
         lower = (lower + (l * l).next_down().max(0.0)).next_down().max(0.0);
     }
-    #[cfg(feature = "rgsafemath")]
-    {
-        lower > radius2 || rgsafemath_core::affine_norm_definitely_outside(p, q, h, s, radius)
-    }
-    #[cfg(not(feature = "rgsafemath"))]
-    {
-        lower > radius2
-    }
+    lower > radius2 || rgsafemath_core::affine_norm_definitely_outside(p, q, h, s, radius)
 }
 
 fn localized_candidates(
@@ -2065,7 +2004,6 @@ mod tests {
             let rad = consistent_radius(&cell, c, p, w, lift, t).unwrap();
             let actual: Vec<Q> = (0..3).map(|a| f(lift[a]) - f(c[a]) - f(t[a])).collect();
             assert!(exact_sq(&actual) <= f(rad) * f(rad));
-            #[cfg(feature = "rgsafemath")]
             {
                 let ideal: Vec<Q> = (0..3)
                     .map(|a| {

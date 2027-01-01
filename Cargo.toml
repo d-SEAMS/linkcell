@@ -1,6 +1,6 @@
 [package]
 name = "linkcell"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 rust-version = "1.91.1"
 description = "Periodic linked-cell cutoff pairs and k-nearest neighbour search"
@@ -21,9 +21,7 @@ name = "linkcell"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
-default = ["capi", "parallel", "request", "rgsafemath"]
-# Batch distance and wrap kernels call rgsafemath-core.
-rgsafemath = ["dep:rgsafemath-core", "minimage/rgsafemath"]
+default = ["capi", "parallel", "request"]
 capi = []
 # minimage's C ABI (minimage_*). Off by default so static consumers can
 # link minimage separately without duplicate symbols (for example
@@ -52,9 +50,9 @@ ptscotch = []
 # linkcell does. With an older one `filter_shifted` drops pairs that linkcell
 # found across a negative edge. `linkcellConfig.cmake` and the Python module
 # look for an older minimage too.
-minimage = { path = "../minimage", version = "0.5.0", default-features = false }
+minimage = { version = "0.6.1", default-features = false }
 capnp = { version = "0.27", optional = true }
-rgsafemath-core = { path = "../rgsafemath/crates/rgsafemath-core", version = ">=0.25.0, <0.27", optional = true }
+rgsafemath-core = "0.27.1"
 rayon = { version = "1.10", optional = true }
 
 [build-dependencies]
