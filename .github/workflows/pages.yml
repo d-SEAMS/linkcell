@@ -78,6 +78,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           path: linkcell/_site
+          include-hidden-files: true
   deploy:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
