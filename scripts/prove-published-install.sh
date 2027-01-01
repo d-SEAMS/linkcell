@@ -802,35 +802,64 @@ copy_tree() {
   tar -C "$src" --exclude target --exclude .git --exclude build -cf - . | tar -C "$dest" -xf -
 }
 
+# Meson and CMake of the tree $2, built and installed under $1.
+prove_tree() {
+  local dir=$1
+  local tree=$2
+  local ver
+  ver=$(repo_version "$tree/Cargo.toml")
+  log "tree $tree version $ver CC=${CC:-cc}"
+  "${CC:-cc}" --version | head -1
+  export CARGO_HOME=$dir/meson-cargo
+  export CARGO_TARGET_DIR=$dir/meson-target
+  copy_tree "$tree" "$dir/meson-tree"
+  rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$dir/meson-prefix"
+  meson setup "$dir/meson-tree/build" "$dir/meson-tree" --prefix "$dir/meson-prefix"
+  meson compile -C "$dir/meson-tree/build"
+  meson install -C "$dir/meson-tree/build"
+  run_c_consumers "$dir/meson-prefix" "$ver"
+  export CARGO_HOME=$dir/cmake-cargo
+  export CARGO_TARGET_DIR=$dir/cmake-target
+  copy_tree "$tree" "$dir/cmake-tree"
+  rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$dir/cmake-prefix"
+  cmake -S "$dir/cmake-tree" -B "$dir/cmake-tree/build" -DCMAKE_INSTALL_PREFIX="$dir/cmake-prefix"
+  cmake --build "$dir/cmake-tree/build"
+  cmake --install "$dir/cmake-tree/build"
+  run_c_consumers "$dir/cmake-prefix" "$ver"
+}
+
 # Meson and CMake of this tree, not the published tag. This is the
 # regression check for a compiler the published tarball does not link.
 route_checkout() {
-  local repo ver src prefix csrc cprefix
   require_cmd meson cmake pkg-config python3 tar cc c++
+  prove_tree "$ROOT/checkout" "$(cd "$SCRIPT_DIR/.." && pwd)"
+}
+
+# The source archive of HEAD, as GitHub serves it for a tag, unpacked where
+# nothing lies beside it: the crate and the Python module with the locked
+# dependencies, then Meson and CMake. PROVE_ARCHIVE names a downloaded .tar.gz
+# to build instead.
+route_archive() {
+  local repo dir tree venv
+  require_cmd cargo meson cmake pkg-config python3 tar cc c++
   repo=$(cd "$SCRIPT_DIR/.." && pwd)
-  ver=$(repo_version "$repo/Cargo.toml")
-  log "checkout $repo version $ver CC=${CC:-cc}"
-  "${CC:-cc}" --version | head -1
-  src=$ROOT/checkout/tree
-  prefix=$ROOT/checkout/meson-prefix
-  copy_tree "$repo" "$src"
-  export CARGO_HOME=$ROOT/checkout/meson-cargo
-  export CARGO_TARGET_DIR=$ROOT/checkout/meson-target
-  rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$prefix"
-  meson setup "$src/build" "$src" --prefix "$prefix"
-  meson compile -C "$src/build"
-  meson install -C "$src/build"
-  run_c_consumers "$prefix" "$ver"
-  csrc=$ROOT/checkout/cmake-tree
-  cprefix=$ROOT/checkout/cmake-prefix
-  copy_tree "$repo" "$csrc"
-  export CARGO_HOME=$ROOT/checkout/cmake-cargo
-  export CARGO_TARGET_DIR=$ROOT/checkout/cmake-target
-  rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$cprefix"
-  cmake -S "$csrc" -B "$csrc/build" -DCMAKE_INSTALL_PREFIX="$cprefix"
-  cmake --build "$csrc/build"
-  cmake --install "$csrc/build"
-  run_c_consumers "$cprefix" "$ver"
+  dir=$ROOT/archive
+  tree=$dir/source/linkcell
+  rm -rf "$dir"
+  mkdir -p "$tree"
+  if [[ -n "${PROVE_ARCHIVE:-}" ]]; then
+    tar -C "$tree" --strip-components 1 -xzf "$PROVE_ARCHIVE"
+  else
+    git -C "$repo" archive --format tar HEAD | tar -C "$tree" -xf -
+  fi
+  export CARGO_HOME=$dir/cargo
+  export CARGO_TARGET_DIR=$dir/target
+  (cd "$tree" && cargo build --locked --workspace --all-targets)
+  venv=$dir/venv
+  python3 -m venv "$venv"
+  MATURIN_PEP517_ARGS=--locked "$venv/bin/python" -m pip install "$tree" numpy
+  (cd "$dir" && "$venv/bin/python" -I "$CHECKS/periodic.py" "$(repo_version "$tree/Cargo.toml")")
+  prove_tree "$dir" "$tree"
 }
 
 route_conda() {
@@ -969,6 +998,7 @@ main() {
     source) dispatch source route_source ;;
     conda) dispatch conda-recipe route_conda ;;
     checkout) dispatch checkout route_checkout ;;
+    archive) dispatch archive route_archive ;;
     all)
       dispatch crates-io route_crates
       dispatch pypi-wheel route_pypi
@@ -976,7 +1006,7 @@ main() {
       dispatch conda-recipe route_conda
       ;;
     *)
-      log "usage: $0 [crates|pypi|source|conda|checkout|all]"
+      log "usage: $0 [crates|pypi|source|conda|checkout|archive|all]"
       exit 2
       ;;
   esac
