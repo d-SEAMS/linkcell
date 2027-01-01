@@ -1,0 +1,1 @@
+**Breaking in Rust:** `linkcell::Cell` is `minimage::Cell` of minimage 0.6, which Rust takes for another type than that of minimage 0.5. A program that hands linkcell a `minimage::Cell` of its own has to move to minimage 0.6 at the same time.
